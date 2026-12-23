@@ -1,10 +1,8 @@
 //! Audio tracks: one app (with its child processes) or the default microphone, encoded to AAC as it comes in.
 //! Every track is continuous. Time without sound, or without the app, is filled with silence.
-use crate::{
-    clock, media,
-    ring::{Packet, Ring},
-};
+use crate::{clock, media, ring::Ring};
 use rustysteel_common::log;
+use rustysteel_media::sound::AacEncoder;
 use std::{
     mem::ManuallyDrop,
     sync::{
@@ -14,10 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{implement, Interface, Ref, Result, GUID, HRESULT},
+    core::{implement, Interface, Ref, Result, HRESULT},
     Win32::{
         Foundation::CloseHandle,
-        Media::{Audio::*, MediaFoundation::*},
+        Media::Audio::*,
         System::{
             Com::{StructuredStorage::*, *},
             Diagnostics::ToolHelp::*,
@@ -28,7 +26,6 @@ use windows::{
 
 const RATE: i64 = 48_000;
 const BLOCK: usize = 1024; // frames in one AAC packet
-const AAC_ENCODER: GUID = GUID::from_u128(0x93af0c51_2275_45d2_a35b_f2ba21caed00);
 /// Clock steps smaller than this are jitter and are left alone.
 const TOLERANCE: i64 = RATE * 30 / 1000;
 /// Packets may arrive this late, so silence is only added for time older than this.
@@ -68,9 +65,9 @@ pub fn start(
     let thread = std::thread::spawn(move || {
         // SAFETY: COM is started for this thread and stays up until it ends.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let mut enc = match Aac::new() {
+        let mut enc = match AacEncoder::new(192) {
             Ok((e, t)) => {
-                let _ = tx.send(Ok(t));
+                let _ = tx.send(Ok(media::Type(t)));
                 e
             }
             Err(e) => {
@@ -88,7 +85,7 @@ pub fn start(
     Ok((ty, thread))
 }
 
-fn run(name: &str, source: Source, enc: &mut Aac, ring: &Mutex<Ring>, stop: &AtomicBool) -> Result<()> {
+fn run(name: &str, source: Source, enc: &mut AacEncoder, ring: &Mutex<Ring>, stop: &AtomicBool) -> Result<()> {
     let origin = clock::now();
     let frames_at = |t: i64| (t - origin) * RATE / clock::SECOND;
     let mut written = 0i64;
@@ -313,71 +310,6 @@ fn process_client(pid: u32) -> Result<IAudioClient> {
         op.GetActivateResult(&mut hr, &mut client)?;
         hr.ok()?;
         client.ok_or_else(windows::core::Error::empty)?.cast()
-    }
-}
-
-struct Aac {
-    mft: IMFTransform,
-    out: IMFSample,
-    buffer: IMFMediaBuffer,
-}
-
-impl Aac {
-    fn new() -> Result<(Self, media::Type)> {
-        // SAFETY: plain Media Foundation setup, all objects are owned here.
-        unsafe {
-            let mft: IMFTransform = CoCreateInstance(&AAC_ENCODER, None, CLSCTX_INPROC_SERVER)?;
-            let ty = |sub: &GUID, bytes: u32| -> Result<IMFMediaType> {
-                let t = MFCreateMediaType()?;
-                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                t.SetGUID(&MF_MT_SUBTYPE, sub)?;
-                t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32)?;
-                t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes)?;
-                Ok(t)
-            };
-            let input = ty(&MFAudioFormat_PCM, RATE as u32 * 4)?;
-            input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-            mft.SetInputType(0, &input, 0)?;
-            mft.SetOutputType(0, &ty(&MFAudioFormat_AAC, 24_000)?, 0)?; // 192 kbit/s
-            let full = mft.GetOutputCurrentType(0)?;
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            let buffer = MFCreateMemoryBuffer(mft.GetOutputStreamInfo(0)?.cbSize.max(8192))?;
-            let out = MFCreateSample()?;
-            out.AddBuffer(&buffer)?;
-            Ok((Self { mft, out, buffer }, media::Type(full)))
-        }
-    }
-
-    fn encode(&mut self, block: &[[i16; 2]], time: i64, mut f: impl FnMut(Packet)) -> Result<()> {
-        // SAFETY: the byte view covers exactly the samples, and the output sample is used by one call at a time.
-        unsafe {
-            let bytes = std::slice::from_raw_parts(block.as_ptr().cast::<u8>(), size_of_val(block));
-            let s = media::sample(bytes, time, block.len() as i64 * clock::SECOND / RATE)?;
-            self.mft.ProcessInput(0, &s, 0)?;
-            loop {
-                self.buffer.SetCurrentLength(0)?;
-                let mut o = [MFT_OUTPUT_DATA_BUFFER {
-                    pSample: ManuallyDrop::new(Some(self.out.clone())),
-                    ..Default::default()
-                }];
-                let mut status = 0;
-                let r = self.mft.ProcessOutput(0, &mut o, &mut status);
-                ManuallyDrop::drop(&mut o[0].pSample);
-                ManuallyDrop::drop(&mut o[0].pEvents);
-                match r {
-                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
-                    r => r?,
-                }
-                f(Packet {
-                    data: media::bytes(&self.buffer)?,
-                    time: self.out.GetSampleTime()?,
-                    duration: self.out.GetSampleDuration()?,
-                    key: true,
-                });
-            }
-        }
     }
 }
 
