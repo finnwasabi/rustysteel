@@ -5,6 +5,7 @@ mod autostart;
 mod children;
 mod overlay;
 mod programs;
+mod routes;
 mod sound;
 mod switcher;
 mod tray;

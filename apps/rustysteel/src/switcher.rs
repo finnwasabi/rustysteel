@@ -49,29 +49,36 @@ fn running(games: &[Game]) -> Option<Seen> {
         .map(|g| squeezed(g.exe.rsplit(['\\', '/']).next().unwrap_or_default()))
         .collect();
     let mut found = None;
+    processes(|name, pid| {
+        if names.contains(&squeezed(name)) {
+            found = programs::path(pid).and_then(|path| {
+                let game = games.iter().find(|g| g.is_exe(&path))?.exe.clone();
+                Some(Seen { game, pid, path })
+            });
+        }
+        found.is_none()
+    });
+    found
+}
+
+/// Tells the file name and number of every process, until `each` answers false.
+pub fn processes(mut each: impl FnMut(&str, u32) -> bool) {
     // SAFETY: the entry has its size set, and the snapshot is closed here.
     unsafe {
-        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
         let mut e = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut more = Process32FirstW(all, &mut e);
-        while more.is_ok() && found.is_none() {
+        let mut more = Process32FirstW(all, &mut e).is_ok();
+        while more {
             let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-            let name = squeezed(&String::from_utf16_lossy(&e.szExeFile[..end]));
-            if names.contains(&name) {
-                let pid = e.th32ProcessID;
-                found = programs::path(pid).and_then(|path| {
-                    let game = games.iter().find(|g| g.is_exe(&path))?.exe.clone();
-                    Some(Seen { game, pid, path })
-                });
-            }
-            more = Process32NextW(all, &mut e);
+            more = each(&String::from_utf16_lossy(&e.szExeFile[..end]), e.th32ProcessID) && Process32NextW(all, &mut e).is_ok();
         }
         let _ = CloseHandle(all);
     }
-    found
 }
 
 /// Programs that have a window now, as games that could be added

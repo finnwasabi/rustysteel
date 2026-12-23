@@ -1,14 +1,14 @@
 //! Turns the sound settings into plans for the engine.
-use crate::{programs, switcher};
+use crate::switcher;
 use rustysteel_audio::{
-    device::{self, Com},
+    device::{self, Choice, Com},
     engine::{Channel, Engine},
-    presets, takeover,
+    presets, takeover, tones,
 };
 use rustysteel_common::{
     config,
     games::Game,
-    ipc::{self, AppEntry, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
+    ipc::{self, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
     log,
 };
 use rustysteel_dsp::{
@@ -21,7 +21,7 @@ use serde::Deserialize;
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
 };
 
 /// Endpoint names and channel numbers, in the order the engine gets them.
@@ -91,25 +91,36 @@ fn chat_mix(mix: f32, channel: u32) -> f64 {
     (1.0 - away.clamp(0.0, 1.0) as f64).powf(1.745)
 }
 
-/// Programs that are connected to each virtual channel
-pub fn apps() -> io::Result<Response> {
+/// Channel number of a virtual device, 0 for any other
+pub fn number(d: &device::Device) -> u32 {
+    NAMES.iter().find(|(name, _)| d.is_virtual() && d.name == *name).map_or(0, |(_, n)| *n)
+}
+
+/// Switches a channel on that Sonar has hidden, and takes Sonar's effect off it when the others have none either.
+pub fn add_channel(dir: &Path, channel: u32) -> io::Result<()> {
     let _com = Com::new()?;
-    let all = device::list()?;
-    let mut apps: Vec<AppEntry> = vec![];
-    for (name, channel) in NAMES {
-        let Some(d) = all.iter().find(|d| d.is_virtual() && d.name == name) else {
-            continue;
-        };
-        for (pid, active) in device::sessions(&d.id)? {
-            let Some(name) = programs::name(pid) else { continue };
-            // A program often has several sessions. It is one entry, heard when any of them is.
-            match apps.iter_mut().find(|a| a.channel == channel && a.name == name) {
-                Some(a) => a.active |= active,
-                None => apps.push(AppEntry { channel, name, active }),
-            }
-        }
+    let name = NAMES.iter().find(|(_, n)| *n == channel).map(|(name, _)| *name).unwrap_or_default();
+    takeover::add_channel(name)?;
+    log!("added {name}");
+    if takeover::taken(dir) {
+        takeover::take(dir)?;
     }
-    Ok(Response::Apps { apps })
+    Ok(())
+}
+
+/// Plays the test sounds of the speakers, on a thread of its own. The test ends when `stop` is set.
+pub fn test_speakers(channel: u32, stop: Arc<AtomicBool>) -> io::Result<()> {
+    let id = {
+        let _com = Com::new()?;
+        endpoint(channel)?
+    };
+    std::thread::spawn(move || {
+        let played = Com::new().and_then(|_com| tones::play(&id, tones::QUIET, &stop));
+        if let Err(e) = played {
+            log!("speaker test: {e}");
+        }
+    });
+    Ok(())
 }
 
 pub fn outputs() -> io::Result<Response> {
@@ -118,11 +129,12 @@ pub fn outputs() -> io::Result<Response> {
     Ok(Response::Outputs {
         outputs: real.map(|d| (d.id, format!("{} ({})", d.name, d.adapter))).collect(),
         heads: head::names(),
+        hidden: device::hidden()?.iter().map(number).filter(|n| *n != 0).collect(),
     })
 }
 
 /// Endpoint id of a channel. COM must be ready on this thread.
-fn endpoint(channel: u32) -> io::Result<String> {
+pub fn endpoint(channel: u32) -> io::Result<String> {
     let name = NAMES.iter().find(|(_, n)| *n == channel).map(|(name, _)| *name).unwrap_or_default();
     let found = device::list()?.into_iter().find(|d| d.is_virtual() && d.name == name);
     found
@@ -156,18 +168,26 @@ impl Sound {
         }
         let mut config = config.clone();
         let mut used = vec![];
-        let plans: Vec<Plan> = NAMES
+        let channels: Vec<Channel> = NAMES
             .iter()
             .map(|(name, number)| {
-                let id = channel(&mut config, *number).map(|c| c.preset.clone()).unwrap_or_default();
-                self.plan(name, &id, &config.head, chat_mix(config.chat_mix, *number), &mut used)
+                let c = channel(&mut config, *number).cloned().unwrap_or_default();
+                Channel {
+                    name: name.to_string(),
+                    plan: self.plan(name, &c.preset, &config.head, chat_mix(config.chat_mix, *number), &mut used),
+                    output: c.output,
+                }
             })
             .collect();
+        let outputs = Choice {
+            wanted: config.outputs.clone(),
+            excluded: config.excluded.clone(),
+            strict: !config.fallback,
+        };
         self.filters = used;
         match &self.engine {
             Some(e) => {
-                e.set_outputs(config.outputs.clone());
-                e.set(plans);
+                e.set(channels, outputs);
                 e.set_master(master(&config));
             }
             None => {
@@ -179,11 +199,7 @@ impl Sound {
                 if let Some(e) = &self.problem {
                     log!("Sonar's effect is still on: {e}");
                 }
-                let channels = NAMES.iter().zip(plans).map(|((name, _), plan)| Channel {
-                    name: name.to_string(),
-                    plan,
-                });
-                self.engine = Some(Engine::start(channels.collect(), config.outputs.clone(), master(&config)));
+                self.engine = Some(Engine::start(channels, outputs, master(&config)));
             }
         }
     }
@@ -245,6 +261,17 @@ impl Sound {
     pub fn set_volume(&self, channel: u32, volume: f32) -> io::Result<()> {
         let _com = Com::new()?;
         Ok(device::set_volume(&endpoint(channel)?, volume)?)
+    }
+
+    /// Moves every channel by as much as this one moves.
+    pub fn set_volumes(&self, channel: u32, volume: f32) -> io::Result<()> {
+        let _com = Com::new()?;
+        let step = volume - device::volume(&endpoint(channel)?)?.0;
+        for d in device::list()?.iter().filter(|d| number(d) != 0) {
+            let to = if number(d) == channel { volume } else { device::volume(&d.id)?.0 + step };
+            device::set_volume(&d.id, to.clamp(0.0, 1.0))?;
+        }
+        Ok(())
     }
 
     /// Volume and mute of a channel, as on its slider
@@ -349,11 +376,24 @@ impl Sound {
             let s = e.stats();
             ipc::Sound {
                 output: s.output,
+                outputs: s.outputs.into_iter().map(|(i, id)| (NAMES[i].1, id)).collect(),
                 underruns: s.underruns,
                 problem: self.problem.clone(),
             }
         })
     }
+}
+
+/// Outputs with the next or previous device in front, or nothing when there is no other. `all` are the devices that may be used.
+pub fn step(all: &[String], outputs: &[String], now: Option<&String>, next: bool) -> Option<Vec<String>> {
+    let at = all.iter().position(|d| Some(d) == now);
+    let to = match (at, next) {
+        (Some(i), true) => (i + 1) % all.len(),
+        (Some(i), false) => (i + all.len() - 1) % all.len(),
+        (None, _) => 0,
+    };
+    let first = all.get(to).filter(|_| at != Some(to))?;
+    Some(std::iter::once(first).chain(outputs.iter().filter(|o| *o != first)).cloned().collect())
 }
 
 #[cfg(test)]
@@ -367,5 +407,18 @@ mod tests {
         assert_eq!(both(1.0), (0.0, 1.0, 1.0));
         assert_eq!(both(-1.0), (1.0, 0.0, 1.0));
         assert!((0.2..0.4).contains(&both(0.5).0));
+    }
+
+    #[test]
+    fn devices_go_round() {
+        let ids = |t: &str| t.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let all = ids("a b c");
+        let now = |s: &str| s.to_string();
+        assert_eq!(step(&all, &ids("a gone"), Some(&now("a")), true), Some(ids("b a gone")));
+        assert_eq!(step(&all, &ids("a b"), Some(&now("a")), false), Some(ids("c a b")));
+        assert_eq!(step(&all, &ids("c a"), Some(&now("c")), true), Some(ids("a c")));
+        assert_eq!(step(&all, &ids("gone"), None, true), Some(ids("a gone")));
+        assert_eq!(step(&ids("a"), &ids("a"), Some(&now("a")), true), None);
+        assert_eq!(step(&[], &[], None, true), None);
     }
 }

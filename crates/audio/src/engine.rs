@@ -40,7 +40,7 @@ const RATE: u32 = 48_000;
 /// How often to look for devices that came or went.
 const LOOK: Duration = Duration::from_millis(500);
 const SLOWEST: Duration = Duration::from_secs(10);
-const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+pub(crate) const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
 /// One virtual channel: the name of its endpoint, and what to do with its sound.
 #[derive(Clone, Default)]
@@ -326,7 +326,7 @@ fn setups(all: &[Device], channels: &[Channel], outputs: &Choice) -> Vec<Setup> 
     found
 }
 
-fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
+pub(crate) fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
     let mut f = WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {
             wFormatTag: 0xFFFE,
@@ -345,7 +345,7 @@ fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
     f
 }
 
-fn client(id: &str) -> Result<IAudioClient> {
+pub(crate) fn client(id: &str) -> Result<IAudioClient> {
     // SAFETY: plain COM activation.
     unsafe { device::open(id)?.Activate(CLSCTX_ALL, None) }
 }

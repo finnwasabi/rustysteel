@@ -5,9 +5,10 @@ use windows::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
         Foundation::PROPERTYKEY,
         Media::Audio::{
-            eRender, AudioSessionStateActive, AudioSessionStateExpired,
+            eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired,
             Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
-            IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+            IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
+            DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
     },
@@ -73,9 +74,26 @@ unsafe fn take(p: PWSTR) -> String {
 
 /// Every active device that plays sound.
 pub fn list() -> Result<Vec<Device>> {
+    find(DEVICE_STATE_ACTIVE)
+}
+
+/// Virtual channels that Sonar has switched off
+pub fn hidden() -> Result<Vec<Device>> {
+    let mut all = find(DEVICE_STATE_DISABLED)?;
+    all.retain(Device::is_virtual);
+    Ok(all)
+}
+
+/// Id of the device that Windows gives to programs without a choice of their own
+pub fn default() -> Result<String> {
+    // SAFETY: plain COM calls, and the id is freed once.
+    unsafe { Ok(take(enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?.GetId()?)) }
+}
+
+fn find(state: DEVICE_STATE) -> Result<Vec<Device>> {
     // SAFETY: plain COM calls on interfaces that live through this block.
     unsafe {
-        let all = enumerator()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let all = enumerator()?.EnumAudioEndpoints(eRender, state)?;
         let mut out = vec![];
         for i in 0..all.GetCount()? {
             let d = all.Item(i)?;

@@ -1,0 +1,184 @@
+//! Which channel each program plays on, and keeping it there.
+use crate::{programs, sound, switcher};
+use rustysteel_audio::{
+    device::{self, Com},
+    routing::Router,
+};
+use rustysteel_common::{
+    ipc::{AppEntry, Response},
+    log,
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+};
+
+/// Parts of Windows, SteelSeries GG and this app, which nobody wants to move
+const LEFT_OUT: [&str; 17] = [
+    "audiodg.exe",
+    "electron.exe",
+    "rundll32.exe",
+    "rustysteel.exe",
+    "rustysteel-capture.exe",
+    "rustysteel-ui.exe",
+    "searchapp.exe",
+    "steelseriescapturesvc.exe",
+    "steelseriescvgamesense.exe",
+    "steelseriesengine.exe",
+    "steelseriesgg.exe",
+    "steelseriesggclient.exe",
+    "steelseriesprism.exe",
+    "steelseriessonar.exe",
+    "svchost.exe",
+    "systemsettings.exe",
+    "steelseriesggez.exe",
+];
+/// Programs with a device setting of their own, which can win over the one of Windows
+const STUBBORN: [&str; 5] = ["discord.exe", "itunes.exe", "ms-teams.exe", "msteams.exe", "teams.exe"];
+
+/// `chrome.exe` for its whole path, the name that settings remember. Updates often change the folder.
+fn file(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase()
+}
+
+/// Where a program is: what it plays on now, else what Windows was told, else where everything goes.
+fn place(playing: &[u32], told: Option<u32>, default: u32) -> u32 {
+    match told {
+        Some(c) if playing.is_empty() || playing.contains(&c) => c,
+        _ => playing.first().copied().unwrap_or(default),
+    }
+}
+
+/// Every program that is connected to a device, once, with its channel. 0 stands for all real devices.
+pub fn apps() -> io::Result<Response> {
+    #[derive(Default)]
+    struct Found {
+        name: String,
+        playing: Vec<u32>,
+        told: Option<u32>,
+    }
+    let _com = Com::new()?;
+    let router = Router::new()?;
+    let all = device::list()?;
+    let number = |id: &str| all.iter().find(|d| d.id == id).map_or(0, sound::number);
+    let mut found: BTreeMap<String, Found> = BTreeMap::new();
+    for d in &all {
+        // A device that has just been unplugged is no reason to show nothing.
+        for (pid, active) in device::sessions(&d.id).unwrap_or_default() {
+            let Some(exe) = programs::path(pid).map(|p| file(&p)) else { continue };
+            if LEFT_OUT.contains(&exe.as_str()) {
+                continue;
+            }
+            let f = found.entry(exe).or_default();
+            if f.name.is_empty() {
+                f.name = programs::name(pid).unwrap_or_default();
+            }
+            f.told = f.told.or_else(|| router.device(pid).ok().flatten().map(|id| number(&id)));
+            if active {
+                f.playing.push(sound::number(d));
+            }
+        }
+    }
+    let default = device::default().map_or(0, |id| number(&id));
+    let entry = |(exe, f): (String, Found)| AppEntry {
+        channel: place(&f.playing, f.told, default),
+        name: f.name,
+        active: !f.playing.is_empty(),
+        stubborn: STUBBORN.contains(&exe.as_str()),
+        exe,
+    };
+    Ok(Response::Apps {
+        apps: found.into_iter().map(entry).collect(),
+    })
+}
+
+/// Moves a program that runs, and answers how many of its processes followed. COM must be ready on this thread.
+fn send(router: &Router, exe: &str, device: Option<&str>) -> usize {
+    let mut pids = vec![];
+    switcher::processes(|name, pid| {
+        if name.eq_ignore_ascii_case(exe) {
+            pids.push(pid);
+        }
+        true
+    });
+    // Windows refuses processes that have not used sound.
+    pids.retain(|pid| router.set(*pid, device).is_ok());
+    pids.len()
+}
+
+/// Puts a program on a channel, or with 0 on the default device of Windows.
+pub fn route(exe: &str, channel: u32) -> io::Result<()> {
+    let _com = Com::new()?;
+    let device = if channel == 0 { None } else { Some(sound::endpoint(channel)?) };
+    let moved = send(&Router::new()?, exe, device.as_deref());
+    log!("{exe}: channel {channel}, {moved} processes");
+    if moved == 0 && channel == 0 {
+        // Windows would keep sending it to the old channel, so do not say that it is done.
+        return Err(io::Error::other("start the program first, then try again"));
+    }
+    Ok(())
+}
+
+/// Windows remembers a choice for the file of a program. This one remembers its name, so that it still holds after an update
+/// has put the program in another folder.
+#[derive(Default)]
+pub struct Keeper {
+    /// Files that are where they belong, and their channel. What the user changes in Windows later is left alone.
+    done: HashMap<String, u32>,
+}
+
+impl Keeper {
+    /// COM must be ready on this thread.
+    pub fn look(&mut self, routes: &BTreeMap<String, u32>) {
+        if routes.is_empty() {
+            return;
+        }
+        let mut here = vec![];
+        switcher::processes(|name, pid| {
+            if let Some(channel) = routes.get(&name.to_lowercase()) {
+                here.push((pid, *channel));
+            }
+            true
+        });
+        for (pid, channel) in here {
+            let Some(path) = programs::path(pid) else { continue };
+            if self.done.get(&path) == Some(&channel) {
+                continue;
+            }
+            let moved = Router::new().map_err(io::Error::from).and_then(|r| {
+                let device = sound::endpoint(channel)?;
+                if r.device(pid)?.as_ref() != Some(&device) {
+                    r.set(pid, Some(&device))?;
+                    log!("{path}: channel {channel}");
+                }
+                Ok(())
+            });
+            // Most often it has not used sound yet. Then the next look tries again.
+            if moved.is_ok() {
+                self.done.insert(path, channel);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_is_in_one_place() {
+        // Connected everywhere but quiet: where Windows was told, or the default
+        assert_eq!(place(&[], Some(4), 1), 4);
+        assert_eq!(place(&[], None, 1), 1);
+        assert_eq!(place(&[4, 1], None, 1), 4);
+        assert_eq!(place(&[1, 4], Some(4), 1), 4);
+        // It does not listen to Windows
+        assert_eq!(place(&[0], Some(3), 1), 0);
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(file(r"C:\Program Files\Google\Chrome.exe"), "chrome.exe");
+        assert!(LEFT_OUT.iter().chain(&STUBBORN).all(|n| *n == n.to_lowercase()));
+    }
+}

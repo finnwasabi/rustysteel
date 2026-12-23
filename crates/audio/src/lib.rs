@@ -5,3 +5,4 @@ pub mod mix;
 pub mod presets;
 pub mod routing;
 pub mod takeover;
+pub mod tones;

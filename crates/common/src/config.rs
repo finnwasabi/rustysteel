@@ -1,7 +1,7 @@
 //! User settings, stored as TOML. A missing key falls back to its default, a broken file is set aside, never overwritten.
 use crate::games::Game;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 pub const FILE: &str = "config.toml";
 
@@ -67,6 +67,15 @@ pub struct Sound {
     pub master_mute: String,
     /// Device ids, best first. When none of them is there, any real device is used.
     pub outputs: Vec<String>,
+    /// Devices that are never used
+    pub excluded: Vec<String>,
+    /// Play on the next device when the chosen one is gone. Otherwise the sound waits for it.
+    pub fallback: bool,
+    /// Hotkeys that change the first of `outputs`
+    pub next_output: String,
+    pub previous_output: String,
+    /// The sliders of all channels move together.
+    pub linked: bool,
     /// Measured head for virtual surround
     pub head: String,
     pub game: Channel,
@@ -74,6 +83,8 @@ pub struct Sound {
     pub media: Channel,
     pub aux: Channel,
     pub profiles: Profiles,
+    /// Channel number of each program that has one, by its file name in small letters
+    pub routes: BTreeMap<String, u32>,
 }
 
 /// Presets for the Game channel that follow the game being played
@@ -112,12 +123,18 @@ impl Default for Sound {
             master_down: "Ctrl+F14".into(),
             master_mute: String::new(),
             outputs: vec![],
+            excluded: vec![],
+            fallback: true,
+            next_output: String::new(),
+            previous_output: String::new(),
+            linked: false,
             head: "D1".into(),
             game: Channel::default(),
             chat: Channel::default(),
             media: Channel::default(),
             aux: Channel::default(),
             profiles: Profiles::default(),
+            routes: BTreeMap::new(),
         }
     }
 }
@@ -128,6 +145,8 @@ impl Default for Sound {
 pub struct Channel {
     /// Id of a preset in the `presets` folder. Empty leaves the sound as it is.
     pub preset: String,
+    /// Id of a device for this channel alone. Empty means the same as Master.
+    pub output: String,
     /// Hotkeys, empty means none
     pub up: String,
     pub down: String,
@@ -212,6 +231,7 @@ mod tests {
         let d = dir("round");
         let mut c = Config::default();
         c.capture.clip_seconds = 45;
+        c.sound.routes.insert("my game.exe".into(), 4);
         c.save(&d).unwrap();
         assert_eq!(Config::load(&d), (c, None));
     }

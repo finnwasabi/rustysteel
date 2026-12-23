@@ -26,6 +26,7 @@ fn main() {
                 device::format(&d.id)
             );
         }
+        println!("hidden: {:?}", device::hidden());
         return;
     }
     let plan = Plan {
