@@ -4,12 +4,15 @@ use crate::{
     chime,
     overlay::{self, Note},
 };
-use rustysteel_common::{config::General, hotkey, log};
+use rustysteel_common::{
+    config::{Config, General},
+    hotkey, log,
+};
 use std::{
     cell::RefCell,
     collections::HashMap,
     sync::{
-        atomic::{AtomicIsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst},
         Arc,
     },
 };
@@ -51,6 +54,8 @@ const PROFILES: usize = 100;
 const CHORES: u32 = 1000;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Somebody asked to quit, maybe before there was a window
+static QUITTING: AtomicBool = AtomicBool::new(false);
 
 struct State {
     app: Arc<App>,
@@ -64,6 +69,10 @@ thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) 
 
 /// Ends the message loop. Safe to call from any thread.
 pub fn quit() {
+    QUITTING.store(true, SeqCst);
+    if WINDOW.load(SeqCst) == 0 {
+        return; // `run` looks at the flag
+    }
     // SAFETY: posting to a window that is already gone only fails.
     unsafe {
         let _ = PostMessageW(Some(HWND(WINDOW.load(SeqCst) as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -138,6 +147,9 @@ pub fn run(app: &Arc<App>) -> Result<()> {
             keys: Default::default(),
         }));
         WINDOW.store(hwnd.0 as isize, SeqCst);
+        if QUITTING.load(SeqCst) {
+            quit();
+        }
         SetTimer(Some(hwnd), 1, CHORES, None);
         hotkeys(hwnd);
         let mut m = MSG::default();
@@ -195,6 +207,21 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             LRESULT(0)
         }
+        // Signing out or shutting down: the process ends as soon as this returns. The effect must not stay off, because the
+        // next start of Windows may be without this program.
+        WM_ENDSESSION if wp.0 != 0 => {
+            if let Some(app) = find(&|s| Some(s.app.clone())) {
+                log!("Windows is shutting down");
+                app.stop();
+                // On another thread, because this one is not ready for the calls in there.
+                let _ = std::thread::spawn(move || {
+                    app.stop_sound();
+                    app.save_volume();
+                })
+                .join();
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             // SAFETY: called on the thread that runs the loop.
             unsafe { PostQuitMessage(0) };
@@ -216,8 +243,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
 fn hotkeys(hwnd: HWND) {
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
-        let capture = s.app.config().capture;
-        let c = s.app.config().sound;
+        let Config { capture, sound: c, .. } = s.app.config();
         let all = [
             (0, c.master_up, c.master_down, c.master_mute),
             (1, c.game.up, c.game.down, c.game.mute),
@@ -312,9 +338,10 @@ fn menu(hwnd: HWND, app: &App) {
         OPEN => open(app),
         RESTART => app.restart_capture(),
         AUTOSTART => {
-            let mut c = app.config();
-            c.general.start_with_windows = !auto;
-            if let Err(e) = app.set_config(c) {
+            if let Err(e) = app.update(|c| {
+                c.general.start_with_windows = !auto;
+                Ok(())
+            }) {
                 log!("settings not saved: {e}");
             }
         }

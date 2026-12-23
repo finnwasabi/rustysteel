@@ -1,18 +1,26 @@
 //! Render endpoints: Sonar's virtual channels, and the real devices to play on.
 use windows::{
-    core::{Interface, Result, HSTRING, PWSTR},
+    core::{implement, Interface, Result, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
         Foundation::{CloseHandle, PROPERTYKEY},
         Media::Audio::{
-            eCapture, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow,
+            eCapture, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow, ERole,
             Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
-            IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
-            DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
+            IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+            IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
     },
+};
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 const VIRTUAL: &str = "SteelSeries Sonar Virtual Audio Device";
@@ -115,6 +123,84 @@ fn find(flow: EDataFlow, state: DEVICE_STATE) -> Result<Vec<Device>> {
     }
 }
 
+#[implement(IMMNotificationClient)]
+struct Bell(Arc<AtomicBool>);
+
+impl Bell_Impl {
+    fn ring(&self) -> Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+}
+
+impl IMMNotificationClient_Impl for Bell_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        self.ring()
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        self.ring()
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        self.ring()
+    }
+    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        self.ring()
+    }
+}
+
+/// Says when devices came, went or changed, because listing them takes long. Windows tells about it.
+pub struct Watch {
+    all: IMMDeviceEnumerator,
+    bell: IMMNotificationClient,
+    rung: Arc<AtomicBool>,
+    looked: Option<Instant>,
+}
+
+impl Watch {
+    /// Look again after this time anyway, in case Windows forgot to tell.
+    const SURE: Duration = Duration::from_secs(10);
+
+    pub fn new() -> Result<Self> {
+        let rung = Arc::new(AtomicBool::new(false));
+        let (all, bell) = (enumerator()?, Bell(rung.clone()).into());
+        // SAFETY: `bell` is taken back when this value goes.
+        unsafe { all.RegisterEndpointNotificationCallback(&bell)? };
+        Ok(Self {
+            all,
+            bell,
+            rung,
+            looked: None,
+        })
+    }
+
+    /// True when it is time to list the devices again.
+    pub fn changed(&mut self) -> bool {
+        let rung = self.rung.swap(false, Relaxed);
+        let look = rung || self.looked.is_none_or(|t| t.elapsed() > Self::SURE);
+        if look {
+            self.looked = Some(Instant::now());
+        }
+        look
+    }
+
+    /// Makes the next `changed` say yes.
+    pub fn doubt(&mut self) {
+        self.looked = None;
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // SAFETY: registered in `new`.
+        unsafe {
+            let _ = self.all.UnregisterEndpointNotificationCallback(&self.bell);
+        }
+    }
+}
+
 /// Volume of a device: linear slider position, the same in dB, and whether it is muted.
 pub fn volume(id: &str) -> Result<(f32, f32, bool)> {
     // SAFETY: plain COM calls on an interface that lives through this block.
@@ -175,6 +261,12 @@ impl Gauge {
         unsafe { Ok((self.volume.GetMasterVolumeLevelScalar()?, self.volume.GetMute()?.as_bool())) }
     }
 
+    /// Volume in dB
+    pub fn decibels(&self) -> Result<f32> {
+        // SAFETY: as above.
+        unsafe { self.volume.GetMasterVolumeLevel() }
+    }
+
     pub fn peak(&self) -> Result<f32> {
         // SAFETY: as above.
         unsafe { self.meter.GetPeakValue() }
@@ -183,22 +275,37 @@ impl Gauge {
 
 /// Process id of every program connected to a device, and whether it plays now.
 pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
-    // SAFETY: plain COM calls on interfaces that live through this block.
-    unsafe {
-        let all = open(id)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
-        let mut out = vec![];
-        for i in 0..all.GetCount()? {
-            let Ok(s) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else {
-                continue;
-            };
-            let state = s.GetState()?;
-            // The pid is 0 for the system sounds.
-            let pid = s.GetProcessId().unwrap_or_default();
-            if pid != 0 && state != AudioSessionStateExpired {
-                out.push((pid, state == AudioSessionStateActive));
+    Programs::new(id)?.list()
+}
+
+/// The programs of one device, kept open for whoever asks several times a second
+pub struct Programs(IAudioSessionManager2);
+
+impl Programs {
+    pub fn new(id: &str) -> Result<Self> {
+        // SAFETY: plain COM calls on an interface that lives through this block.
+        unsafe { Ok(Self(open(id)?.Activate(CLSCTX_ALL, None)?)) }
+    }
+
+    /// See `sessions`.
+    pub fn list(&self) -> Result<Vec<(u32, bool)>> {
+        // SAFETY: plain COM calls on interfaces that live through this block.
+        unsafe {
+            let all = self.0.GetSessionEnumerator()?;
+            let mut out = vec![];
+            for i in 0..all.GetCount()? {
+                let Ok(s) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else {
+                    continue;
+                };
+                let state = s.GetState()?;
+                // The pid is 0 for the system sounds.
+                let pid = s.GetProcessId().unwrap_or_default();
+                if pid != 0 && state != AudioSessionStateExpired {
+                    out.push((pid, state == AudioSessionStateActive));
+                }
             }
+            Ok(out)
         }
-        Ok(out)
     }
 }
 

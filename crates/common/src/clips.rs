@@ -57,12 +57,18 @@ fn file(dir: &Path) -> PathBuf {
 
 /// Notes by the full path of the clip
 pub fn notes(dir: &Path) -> HashMap<String, Note> {
-    match fs::read(file(dir)) {
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-            crate::log!("clips.json: {e}");
-            HashMap::new()
-        }),
-        Err(_) => HashMap::new(),
+    try_notes(dir).unwrap_or_else(|e| {
+        crate::log!("clips.json: {e}");
+        HashMap::new()
+    })
+}
+
+/// The same, for whoever would do damage when there seem to be no notes.
+pub fn try_notes(dir: &Path) -> io::Result<HashMap<String, Note>> {
+    match crate::patiently(|| fs::read(file(dir))) {
+        Ok(b) => Ok(serde_json::from_slice(&b)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e),
     }
 }
 
@@ -71,16 +77,20 @@ pub fn edit(dir: &Path, clip: &Path, change: impl FnOnce(&mut Note)) -> io::Resu
     let lock = fs::File::create(dir.join("clips.lock"))?;
     lock.lock()?; // let go when it is closed
     let path = clip.display().to_string();
-    let mut all = notes(dir);
+    let mut all = match try_notes(dir) {
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+            let kept = crate::set_aside(&file(dir))?;
+            crate::log!("clips.json is broken, kept as {}: {e}", kept.display());
+            HashMap::new()
+        }
+        r => r?,
+    };
     let note = all.entry(path.clone()).or_default();
     change(note);
     if *note == Note::default() {
         all.remove(&path);
     }
-    // Another file first, so a crash cannot leave half of it.
-    let part = file(dir).with_extension("part");
-    fs::write(&part, serde_json::to_vec_pretty(&all)?)?;
-    fs::rename(part, file(dir))
+    crate::write(&file(dir), &serde_json::to_vec_pretty(&all)?)
 }
 
 /// Automatic clips without a star that are more than `keep`, the oldest ones. Clips that are gone do not count.
@@ -156,5 +166,17 @@ mod tests {
         edit(&d, &d.join("5.mp4"), |n| *n = Note::default()).unwrap();
         assert_eq!(notes(&d).len(), 5);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn broken_notes_are_kept_and_not_overwritten() {
+        let d = std::env::temp_dir().join(format!("rustysteel-notes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(file(&d), "{ half").unwrap();
+        assert!(try_notes(&d).is_err());
+        edit(&d, Path::new("a.mp4"), |n| n.starred = true).unwrap();
+        assert!(notes(&d)["a.mp4"].starred);
+        assert_eq!(fs::read_to_string(d.join("clips.broken-1.json")).unwrap(), "{ half");
     }
 }

@@ -7,11 +7,47 @@ pub mod ipc;
 pub mod logging;
 pub mod single;
 
-use std::path::PathBuf;
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// Suffix that keeps a test run apart from the installed app (pipe, mutex, autostart entry).
 pub fn instance() -> String {
     std::env::var("RUSTYSTEEL_INSTANCE").map(|v| format!("-{v}")).unwrap_or_default()
+}
+
+/// Writes a small file so that neither a crash nor a power cut can leave half of it: another file first, all the way to the
+/// disk, then the name. A virus scanner may hold the old file for a moment, so this is tried a few times.
+pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+    let part = path.with_extension("part");
+    let mut f = fs::File::create(&part)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    patiently(|| fs::rename(&part, path))
+}
+
+/// Does it again for a while when it fails for a reason that may pass. A missing file stays missing.
+pub fn patiently<T>(mut what: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..8 {
+        match what() {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(50)),
+            r => return r,
+        }
+    }
+    what()
+}
+
+/// Gives a file that cannot be used another name, so that nothing overwrites it. Says what it is called now.
+pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let end = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let kept = (1..).map(|n| path.with_extension(format!("broken-{n}.{end}"))).find(|p| !p.exists());
+    let kept = kept.expect("there is always another number");
+    patiently(|| fs::rename(path, &kept))?;
+    Ok(kept)
 }
 
 /// `%APPDATA%\RustySteelGG`, or `RUSTYSTEEL_DATA` when set.

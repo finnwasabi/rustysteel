@@ -18,8 +18,8 @@ export async function review() {
   } catch (e) { fail('Clips not shown')(e); } finally { open = false; }
 }
 
-async function show(clips) {
-  const drop = new Set();
+/// `drop` are the clips that were switched off already.
+async function show(clips, drop = new Set()) {
   let look;
   const answer = await dialog('picker review', close => {
     const done = make('button', { className: 'main', onclick: () => close(true) });
@@ -37,7 +37,8 @@ async function show(clips) {
       const row = make('div', { className: 'row' }, make('button', { className: 'shot', ariaLabel: `Open ${c.label}`, onclick: () => { look = c; close(); } }, img, time),
         make('div', {}, make('h3', { className: 'cut', textContent: c.label }), make('p', { textContent: `${ago(c.date)}, ${megabytes(c.size)}` })),
         star(c), square('share', `Share ${c.label}`, () => details(c.id).then(d => share(c, d.seconds))),
-        toggle(`Keep ${c.label}`, true, on => { on ? drop.delete(c) : drop.add(c); row.classList.toggle('off', !on); label(); }));
+        toggle(`Keep ${c.label}`, !drop.has(c), on => { on ? drop.delete(c) : drop.add(c); row.classList.toggle('off', !on); label(); }));
+      row.classList.toggle('off', drop.has(c));
       return row;
     });
     label();
@@ -45,7 +46,15 @@ async function show(clips) {
       make('p', { textContent: 'Switch off what you do not want to keep. It goes to the recycle bin.' }),
       make('div', { className: 'match' }, ...rows), make('div', { className: 'buttons' }, done)];
   });
-  if (look) { dispatchEvent(new CustomEvent('go', { detail: { page: 'moments', then: () => play(look) } })); return; }
+  if (look) {
+    dispatchEvent(new CustomEvent('go', { detail: { page: 'moments', then: () => play(look) } }));
+    // Back to the choice once it was watched
+    addEventListener('watched', () => {
+      const left = clips.filter(c => library.clips.includes(c));
+      if (left.length) show(left, new Set([...drop].filter(c => left.includes(c))));
+    }, { once: true });
+    return;
+  }
   if (!answer || !drop.size) return;
   let gone = 0;
   for (const c of drop) try { await invoke('delete_clip', { id: c.id }); gone++; } catch (e) { fail(`${c.label} not deleted`)(e); }

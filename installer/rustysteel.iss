@@ -45,7 +45,7 @@ begin
   if not FileExists(ExpandConstant('{app}\rustysteel.exe')) then exit;
   Exec(ExpandConstant('{app}\rustysteel.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
   // The answer comes before the process has ended, so wait for its mutex to go.
-  for I := 1 to 50 do begin
+  for I := 1 to 150 do begin
     if not CheckForMutexes('Local\RustySteelGG') then break;
     Sleep(100);
   end;
@@ -55,6 +55,8 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   QuitRunning;
   Result := '';
+  if CheckForMutexes('Local\RustySteelGG') then
+    Result := 'RustySteel GG is still running. Quit it from its icon next to the clock, then try again.';
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

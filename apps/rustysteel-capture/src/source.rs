@@ -24,7 +24,7 @@ use windows::{
             Direct3D11::*,
             Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
             Dxgi::{Common::*, *},
-            Gdi::{ClientToScreen, HMONITOR},
+            Gdi::{ClientToScreen, GetMonitorInfoW, HMONITOR, MONITORINFO},
         },
         System::{
             Com::{CoInitializeEx, COINIT_MULTITHREADED},
@@ -52,7 +52,18 @@ impl Target {
     /// `Closed` can come late or never, so the window itself is asked.
     pub fn gone(&self) -> bool {
         // SAFETY: a stale handle is fine here.
-        matches!(self, Self::Window(w) if !unsafe { IsWindow(Some(*w)) }.as_bool())
+        unsafe {
+            match self {
+                Self::Window(w) => !IsWindow(Some(*w)).as_bool(),
+                Self::Screen(m) => {
+                    let mut info = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    !GetMonitorInfoW(*m, &mut info).as_bool()
+                }
+            }
+        }
     }
 
     fn in_front(&self) -> bool {
@@ -65,12 +76,12 @@ impl Target {
 pub struct Image {
     pub texture: ID3D11Texture2D,
     pub part: RECT,
-    turned: Turned,
+    pub turned: Turned,
 }
 
 /// A screen that stands on its side gives pictures that lie. This is how they were turned, clockwise, and the size of the screen.
-#[derive(Debug, Clone, Copy, Default)]
-struct Turned {
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Turned {
     quarters: i32,
     width: i32,
     height: i32,
@@ -109,6 +120,8 @@ enum Way {
 
 pub struct Source {
     way: Way,
+    /// Worked before, and may only have been silent because nothing moved. It is used again with its next picture.
+    spare: Option<Graphics>,
     dev: ID3D11Device,
     target: Target,
     cursor: bool,
@@ -169,6 +182,7 @@ impl Source {
         };
         Ok(Self {
             way,
+            spare: None,
             dev: dev.clone(),
             target,
             cursor: cfg.cursor,
@@ -189,25 +203,40 @@ impl Source {
 
     /// The newest picture, when there is a new one
     pub fn next(&mut self) -> Result<Option<Image>> {
-        // SAFETY: used on the thread that made it.
-        let got = unsafe {
-            match &mut self.way {
-                Way::Graphics(g) => g.next(&self.target)?,
-                Way::Duplicate(d) => match d.next(&self.target) {
-                    Ok(i) => i,
-                    Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
-                        // The screen changed its mode, or a protected window is shown. It can take a while until it is back.
-                        match Duplicate::open(&self.dev, &self.target, self.fps) {
-                            Ok(new) => {
-                                log!("the screen was lost and is back: {e}");
-                                *d = new;
+        let mut got = match &mut self.spare {
+            // SAFETY: used on the thread that made it.
+            Some(s) => unsafe { s.next(&self.target)? },
+            None => None,
+        };
+        if let (Some(_), Some(s)) = (&got, self.spare.take_if(|_| got.is_some())) {
+            log!("Windows Graphics Capture has a new picture, going on with it");
+            self.way = Way::Graphics(s);
+        }
+        got = if got.is_some() {
+            got
+        } else {
+            // SAFETY: as above.
+            unsafe {
+                match &mut self.way {
+                    Way::Graphics(g) => g.next(&self.target)?,
+                    Way::Duplicate(d) => match d.next(&self.target) {
+                        Ok(i) => i,
+                        Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
+                            // The screen changed its mode, or a protected window is shown. It can take a while until it is back.
+                            // Windows wants the old one gone first.
+                            d.copy = None;
+                            match Duplicate::open(&self.dev, &self.target, self.fps) {
+                                Ok(new) => {
+                                    log!("the screen was lost and is back: {e}");
+                                    *d = new;
+                                }
+                                Err(_) => std::thread::sleep(Duration::from_millis(5)),
                             }
-                            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                            None
                         }
-                        None
-                    }
-                    Err(e) => return Err(e),
-                },
+                        Err(e) => return Err(e),
+                    },
+                }
             }
         };
         let now = clock::now();
@@ -251,8 +280,15 @@ impl Source {
                     "desktop duplication"
                 };
                 log!("no new picture after {}, going on with {name}", self.count);
-                self.close();
-                self.way = w;
+                match std::mem::replace(&mut self.way, w) {
+                    Way::Graphics(g) if self.count > 0 => self.spare = Some(g),
+                    Way::Graphics(g) => g.close(),
+                    Way::Duplicate(_) => {
+                        if let Some(g) = self.spare.take() {
+                            g.close();
+                        }
+                    }
+                }
                 self.count = 0;
             }
             Err(e) => log!("the other way to capture failed: {e}"),
@@ -261,8 +297,10 @@ impl Source {
 
     pub fn close(&self) {
         if let Way::Graphics(g) = &self.way {
-            let _ = g.session.Close();
-            let _ = g.pool.Close();
+            g.close();
+        }
+        if let Some(g) = &self.spare {
+            g.close();
         }
     }
 }
@@ -291,6 +329,11 @@ struct Graphics {
 }
 
 impl Graphics {
+    fn close(&self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+
     /// On a thread of its own, because these calls never come back when Windows' capture service is stuck.
     fn start(dev: &ID3D11Device, target: &Target, cursor: bool, fps: u32) -> Result<Self> {
         // SAFETY: the device is alive.
@@ -390,7 +433,8 @@ impl Graphics {
 }
 
 struct Duplicate {
-    copy: IDXGIOutputDuplication,
+    /// Nothing while the screen is lost
+    copy: Option<IDXGIOutputDuplication>,
     /// The screen's place on the desktop
     area: RECT,
     turned: Turned,
@@ -421,7 +465,7 @@ impl Duplicate {
         }
         let (_, o, d) = best.ok_or(DXGI_ERROR_NOT_FOUND)?;
         Ok(Self {
-            copy: o.cast::<IDXGIOutput1>()?.DuplicateOutput(dev)?,
+            copy: Some(o.cast::<IDXGIOutput1>()?.DuplicateOutput(dev)?),
             area: d.DesktopCoordinates,
             turned: Turned {
                 quarters: (d.Rotation.0 - 1).max(0),
@@ -444,8 +488,8 @@ impl Duplicate {
     }
 
     unsafe fn release(&mut self) -> Result<()> {
-        if std::mem::take(&mut self.held) {
-            self.copy.ReleaseFrame()?;
+        if let (true, Some(c)) = (std::mem::take(&mut self.held), &self.copy) {
+            c.ReleaseFrame()?;
         }
         Ok(())
     }
@@ -468,7 +512,8 @@ impl Duplicate {
             return Ok(None);
         }
         let (mut info, mut frame) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-        match self.copy.AcquireNextFrame(self.wait, &mut info, &mut frame) {
+        let copy = self.copy.as_ref().ok_or(DXGI_ERROR_ACCESS_LOST)?;
+        match copy.AcquireNextFrame(self.wait, &mut info, &mut frame) {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             r => r?,
         }

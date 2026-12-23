@@ -1,6 +1,6 @@
 // The frame: title bar, pages and theme.
 import { icon } from './icons.js';
-import { $, change, invoke, menu, onRefresh, refresh, state, toast } from './ui.js';
+import { $, change, invoke, menu, onRefresh, refresh, settled, state, toast } from './ui.js';
 import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as moments from './moments.js';
@@ -10,6 +10,7 @@ import { review } from './review.js';
 const pages = { home, sonar, moments, settings };
 
 export function go(name) {
+  $('viewer')?.close();
   for (const p in pages) $(p).hidden = p !== name;
   for (const b of document.querySelectorAll('#rail [data-page]')) b.ariaCurrent = b.dataset.page === name ? 'page' : null;
   localStorage.page = name;
@@ -52,6 +53,13 @@ onRefresh(() => {
   clip = now;
 });
 onRefresh(() => { review(); });
+// The window waits for this before it goes, but not for long.
+addEventListener('closing', async () => {
+  document.activeElement?.blur(); // a text is saved when it is left
+  $('viewer')?.leave();
+  await Promise.allSettled([moments.saved(), settled()]);
+  invoke('window', { action: 'gone' });
+});
 addEventListener('error', e => toast('Something went wrong in the window', e.message, true));
 addEventListener('unhandledrejection', e => toast('Something went wrong in the window', String(e.reason), true));
 

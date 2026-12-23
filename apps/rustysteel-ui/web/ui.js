@@ -13,6 +13,12 @@ export function make(tag, { icon: name, data, css, ...props } = {}, ...children)
   e.append(...children.filter(c => c !== undefined && c !== null && c !== false));
   return e;
 }
+/// Fills a part of the page anew. Whoever uses the keyboard stays on the same control.
+export function redraw(box, ...children) {
+  const name = e => e.ariaLabel || e.textContent, now = document.activeElement, was = box.contains(now) && name(now);
+  box.replaceChildren(...children);
+  if (was) [...box.querySelectorAll('button, input, select, [tabindex]')].find(e => name(e) === was)?.focus({ preventScroll: true });
+}
 export const text = (className, ...t) => make('span', { className }, ...t);
 /// A button that is only an icon, so it needs a name for people who cannot see it.
 export const square = (name, label, onclick, className = 'square plain') => make('button', { icon: name, ariaLabel: label, title: label, onclick, className });
@@ -55,6 +61,9 @@ export const change = edit => queue = queue.then(async () => {
   } catch (e) { toast('Setting not saved', e, true); }
   await refresh();
 });
+
+/// Ends when all settings are saved
+export const settled = () => queue;
 
 export const fail = what => e => toast(what, e, true);
 
@@ -161,8 +170,8 @@ export const question = ({ title, detail, action, bad, value }) => dialog('', cl
 
 /// A slider whose colour starts at `zero`. `write` gives the text beside it.
 export function slider({ least, most, step = 1, value, zero = least, label, write, oninput }) {
-  const at = v => (v - least) / (most - least);
-  const input = make('input', { type: 'range', min: least, max: most, step, ariaLabel: label, css: { '--z': at(zero) } });
+  const at = v => (v - least) / (most - least); // a zero between the ends is always in the middle
+  const input = make('input', { type: 'range', min: least, max: most, step, ariaLabel: label, className: zero > least && zero < most ? 'middle' : '', css: { '--o': zero === least ? '0%' : zero === most ? '100%' : '50%' } });
   const out = write && make('output');
   input.set = v => {
     input.value = v;

@@ -1,6 +1,6 @@
 //! What the editor of clips needs besides the library: sound for the preview, stickers, and the process that exports.
 use crate::library::{id, Library};
-use rustysteel_common::data_dir;
+use rustysteel_common::{clips, data_dir};
 use rustysteel_media::{
     export::{self, Done, Job, Said},
     mp4::Mp4,
@@ -112,7 +112,10 @@ pub fn add_sticker(kind: &str, data: &[u8]) -> io::Result<String> {
 
 /// Removes pictures that no clip uses any more, such as texts that were drawn for an export. Young ones may still be needed.
 pub fn tidy() {
-    let used = fs::read_to_string(data_dir().join("clips.json")).unwrap_or_default();
+    // Without the notes every sticker would look unused.
+    let Ok(used) = clips::try_notes(&data_dir()).and_then(|n| Ok(serde_json::to_string(&n)?)) else {
+        return;
+    };
     for file in fs::read_dir(stickers()).into_iter().flatten().flatten() {
         let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if age.is_some_and(|a| a.as_secs() > 86_400) && !used.contains(&*file.file_name().to_string_lossy()) {

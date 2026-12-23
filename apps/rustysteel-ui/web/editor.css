@@ -46,6 +46,7 @@ textarea::placeholder { color: var(--dim); }
 #viewer .controls > div { display: flex; align-items: center; gap: 6px; }
 #viewer .controls .left { justify-content: flex-end; }
 #viewer .controls .left input { flex: 0 1 110px; }
+#viewer .controls .left output { width: 40px; font-size: 13px; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
 #viewer .controls .right { justify-content: flex-end; gap: 8px; }
 #viewer .controls .play { width: 44px; height: 44px; border-radius: 22px; margin: 0 6px; padding: 0; }
 
@@ -57,6 +58,8 @@ textarea::placeholder { color: var(--dim); }
 .timeline .name { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 0 10px; border-radius: 6px; background: var(--raised); font-size: 13px; line-height: 18px; }
 .timeline .name.sound { color: var(--c); }
 .timeline .name.sound > div { display: flex; align-items: center; gap: 4px; margin-left: -4px; color: var(--ink); }
+.timeline .name.sound > div:first-child { margin-left: 0; justify-content: space-between; color: var(--c); }
+.timeline .name.sound output { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .timeline .name.sound button { width: 24px; height: 22px; }
 .timeline .name.sound button .icon { width: 16px; height: 16px; }
 .timeline .name[data-id], .timeline .lane.thin { height: 32px; }

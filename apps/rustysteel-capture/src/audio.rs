@@ -26,6 +26,9 @@ use windows::{
 
 const RATE: i64 = 48_000;
 const BLOCK: usize = 1024; // frames in one AAC packet
+const KBPS: u32 = 192;
+/// Behind by more than this, the PC was asleep.
+const ASLEEP: i64 = RATE * 5;
 /// Clock steps smaller than this are jitter and are left alone.
 const TOLERANCE: i64 = RATE * 30 / 1000;
 /// Packets may arrive this late, so silence is only added for time older than this.
@@ -73,7 +76,7 @@ pub fn start(
     let thread = crate::named(name, move || {
         // SAFETY: COM is started for this thread and stays up until it ends.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let mut enc = match SteadyEncoder::new(192) {
+        let mut enc = match SteadyEncoder::new(KBPS) {
             Ok((e, t)) => {
                 let _ = tx.send(Ok(media::Type(t)));
                 e
@@ -103,6 +106,13 @@ fn run(name: &str, source: Source, enc: &mut SteadyEncoder, ring: &Mutex<Ring>, 
     let mut said = String::new();
     let mic = matches!(source, Source::Microphone);
     while !stop.load(Relaxed) {
+        // After a sleep of the PC, what was missed is not made up for. The encoder counts its packets, so it has to be a new one.
+        let now = frames_at(clock::now());
+        if now - written - pcm.len() as i64 > ASLEEP {
+            pcm.clear();
+            written = (now - LATENESS) / BLOCK as i64 * BLOCK as i64;
+            *enc = SteadyEncoder::new(KBPS)?.0;
+        }
         if input.is_none() && Instant::now() >= retry {
             retry = Instant::now() + Duration::from_secs(2);
             match Input::open(&source) {
@@ -121,7 +131,7 @@ fn run(name: &str, source: Source, enc: &mut SteadyEncoder, ring: &Mutex<Ring>, 
                 Err(_) => {}
             }
         }
-        let mut lost = input.as_ref().is_some_and(|i| i.gone());
+        let mut lost = input.as_mut().is_some_and(Input::gone);
         while let (Some(i), false) = (&input, lost) {
             let got = i.read(|samples, silent, frames, time| {
                 let at = frames_at(time);
@@ -169,6 +179,9 @@ struct Input {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     process: Option<u32>,
+    /// Programs that are to be left out as soon as one of them runs
+    left_out: Vec<String>,
+    asked: Instant,
 }
 
 impl Input {
@@ -184,6 +197,10 @@ impl Input {
             },
             Source::Rest(names) => Some(root_process(names)?.unwrap_or_else(std::process::id)),
             Source::Microphone => None,
+        };
+        let left_out = match source {
+            Source::Rest(names) if process == Some(std::process::id()) => names.clone(),
+            _ => vec![],
         };
         let mode = if matches!(source, Source::Rest(_)) {
             PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
@@ -212,13 +229,24 @@ impl Input {
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200 * 10_000, 0, &format, None)?;
             let capture = client.GetService()?;
             client.Start()?;
-            Ok(Some(Self { client, capture, process }))
+            Ok(Some(Self {
+                client,
+                capture,
+                process,
+                left_out,
+                asked: Instant::now(),
+            }))
         }
     }
 
     /// Process capture goes quiet without an error when the app ends.
-    fn gone(&self) -> bool {
+    fn gone(&mut self) -> bool {
+        if self.asked.elapsed() < Duration::from_secs(1) {
+            return false;
+        }
+        self.asked = Instant::now();
         self.process.is_some_and(|p| crate::game::process_path(p).is_none())
+            || !self.left_out.is_empty() && matches!(root_process(&self.left_out), Ok(Some(_)))
     }
 
     /// Hands over one packet: samples, silent flag, frame count, time of the first frame. False when there is none.

@@ -13,7 +13,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Condvar, Mutex, MutexGuard},
     time::UNIX_EPOCH,
 };
 use tauri::http::{header, Request, Response, StatusCode};
@@ -96,7 +96,11 @@ pub struct Listing {
 
 /// Clips by id. Only files that were listed can be read, played or deleted by the page.
 #[derive(Default)]
-pub struct Library(Mutex<HashMap<String, PathBuf>>);
+pub struct Library {
+    listed: Mutex<HashMap<String, PathBuf>>,
+    /// Files that were made here. They may be in a folder that is never listed.
+    made: Mutex<HashMap<String, PathBuf>>,
+}
 
 /// COM for the current thread, for as long as this value lives.
 struct Com;
@@ -114,6 +118,11 @@ impl Drop for Com {
         // SAFETY: matches the successful call in `new`.
         unsafe { CoUninitialize() }
     }
+}
+
+/// Drops all notes about a file.
+pub fn forget(path: &Path) -> io::Result<()> {
+    clips::edit(&data_dir(), path, |note| *note = Note::default())
 }
 
 /// Changes the note of a clip.
@@ -164,17 +173,21 @@ pub fn folder(videos: &Path, config: &Capture) -> PathBuf {
 
 impl Library {
     fn known(&self) -> MutexGuard<'_, HashMap<String, PathBuf>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.listed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn made(&self) -> MutexGuard<'_, HashMap<String, PathBuf>> {
+        self.made.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn path(&self, id: &str) -> io::Result<PathBuf> {
-        let found = self.known().get(id).cloned();
+        let found = self.known().get(id).cloned().or_else(|| self.made().get(id).cloned());
         found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this clip is not in the library any more"))
     }
 
-    /// A new clip that can be used before the next listing
+    /// A new file, which can be used without being listed
     pub fn add(&self, path: &Path) {
-        self.known().insert(id(path), path.to_path_buf());
+        self.made().insert(id(path), path.to_path_buf());
     }
 
     pub fn list(&self, videos: &Path, config: &Capture) -> Listing {
@@ -246,6 +259,7 @@ impl Library {
     pub fn delete(&self, id: &str) -> io::Result<()> {
         clips::recycle(&self.path(id)?)?;
         self.known().remove(id);
+        self.made().remove(id);
         Ok(())
     }
 
@@ -263,10 +277,13 @@ impl Library {
         let range = request.headers().get(header::RANGE).and_then(|r| r.to_str().ok());
         let file = if kind == "sticker" { editor::sticker(id) } else { self.path(id) };
         let answer = file.and_then(|path| match kind {
-            "thumb" => Ok(Response::builder()
-                .header(header::CONTENT_TYPE, "image/bmp")
-                .header(header::CACHE_CONTROL, "max-age=3600")
-                .body(thumb(&path)?)),
+            "thumb" => {
+                let _turn = Turn::take();
+                Ok(Response::builder()
+                    .header(header::CONTENT_TYPE, "image/bmp")
+                    .header(header::CACHE_CONTROL, "max-age=3600")
+                    .body(thumb(&path)?))
+            }
             "video" => video(&path, range),
             "peaks" => Ok(whole("application/octet-stream", editor::peaks(&path, number() as usize)?)),
             "sound" => {
@@ -289,6 +306,26 @@ impl Library {
         let page = header::HeaderValue::from_static("http://tauri.localhost");
         r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, page);
         r
+    }
+}
+
+/// Windows may have to make a picture first, which is work for the whole processor. So only a few are made at a time.
+struct Turn;
+
+static TURNS: (Mutex<u32>, Condvar) = (Mutex::new(4), Condvar::new());
+
+impl Turn {
+    fn take() -> Self {
+        let free = TURNS.0.lock().unwrap_or_else(|e| e.into_inner());
+        *TURNS.1.wait_while(free, |n| *n == 0).unwrap_or_else(|e| e.into_inner()) -= 1;
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TURNS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        TURNS.1.notify_one();
     }
 }
 
@@ -441,7 +478,7 @@ fn to_bmp(picture: HBITMAP, clear: bool) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Asks where to save a video. `None` when the user does not want to.
+/// Asks where to save a video, also whether to replace one. `None` when the user does not want to.
 pub fn save_as(owner: HWND, folder: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     let _com = Com::new()?;
     // SAFETY: plain calls on a dialog of this thread, and all texts live through them.
@@ -458,10 +495,6 @@ pub fn save_as(owner: HWND, folder: &Path, name: &str) -> io::Result<Option<Path
             let _ = d.SetDefaultFolder(&f);
         }
         let Some(path) = chosen(&d.cast()?, owner)? else { return Ok(None) };
-        if path.exists() {
-            // The dialog asked already. The bin keeps the old file.
-            clips::recycle(&path)?;
-        }
         Ok(Some(path))
     }
 }

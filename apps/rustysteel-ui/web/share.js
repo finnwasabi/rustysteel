@@ -1,6 +1,6 @@
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
 import { choose, dialog, fail, invoke, make, menu, segments, square, text, toast } from './ui.js';
-import { address, clock, edit, library, megabytes, show } from './moments.js';
+import { address, clock, edit, library, megabytes, renew, show } from './moments.js';
 
 // Texts and pictures on a video
 
@@ -42,7 +42,8 @@ export const addSticker = async (kind, data) => invoke('add_sticker', new Uint8A
 export async function part(c, e = c.edit || {}, clean = false) {
   const p = { path: c.id, from: e.from || 0, to: e.to || 0 };
   if (clean) return p;
-  p.gains = (e.gains || []).map((g, i) => e.muted?.[i] ? 0 : g);
+  // A track can be muted without ever having had its volume changed.
+  p.gains = Array.from({ length: Math.max(e.gains?.length || 0, e.muted?.length || 0) }, (_, i) => e.muted?.[i] ? 0 : e.gains?.[i] ?? 1);
   if (e.crop !== undefined) p.crop = e.crop;
   p.stickers = [];
   const items = (e.items || []).filter(i => i.sticker || i.text?.trim());
@@ -58,7 +59,7 @@ export async function part(c, e = c.edit || {}, clean = false) {
   }
   return p;
 }
-export const isEdited = (e = {}) => !!(e.from || e.to || e.tall || e.items?.length || e.gains?.some((g, i) => g !== 1 || e.muted?.[i]) || e.muted?.some(Boolean));
+export const isEdited = (e = {}) => !!(e.from || e.to || e.tall || e.items?.length || e.gains?.some(g => (g ?? 1) !== 1) || e.muted?.some(Boolean));
 
 let running;
 /// Runs the job that `build` gives and shows how far it is. Answers what was made, or nothing when it was stopped.
@@ -74,7 +75,9 @@ export async function run(label, build, purpose, name) {
   const progress = new window.__TAURI__.core.Channel();
   progress.onmessage = v => { bar.value = v; share.textContent = `${Math.round(v * 100)}%`; };
   try {
-    return await invoke('export_clip', { job: await build(), purpose, name, progress }) || undefined;
+    const made = await invoke('export_clip', { job: await build(), purpose, name, progress }) || undefined;
+    if (made) renew(made.id);
+    return made;
   } catch (e) {
     if (e !== 'stopped') fail(`${label} did not work`)(e);
   } finally {
@@ -188,7 +191,7 @@ export function montage(chosen) {
       go.disabled = list.length < 2;
       rows.replaceChildren(...list.map((c, i) => {
         const e = c.edit || {}, length = text('number dim', e.to || e.from ? 'Trimmed' : '');
-        invoke('clip_details', { id: c.id }).then(d => { length.textContent = clock((e.to || d.seconds) - (e.from || 0)); });
+        invoke('clip_details', { id: c.id }).then(d => { if (d.seconds) length.textContent = clock((e.to || d.seconds) - (e.from || 0)); });
         const li = make('li', { draggable: true, tabIndex: 0, ariaLabel: `${c.label}, ${i + 1} of ${list.length}. Arrow keys move it.` }, text('number', i + 1), make('img', { src: address('thumb', c.id), alt: '', draggable: false }), text('cut', c.label), length, square('close', `Leave out ${c.label}`, () => { list = list.filter(x => x !== c); paint(); }));
         li.ondragstart = e => { held = c; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); };
         li.ondragover = e => { if (!held) return; e.preventDefault(); if (held !== c) { li.classList.add('here'); } };

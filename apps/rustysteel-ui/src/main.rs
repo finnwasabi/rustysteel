@@ -7,12 +7,12 @@ mod share;
 use editor::{Exports, Made, Purpose};
 use library::{Details, Library, Listing, Patch};
 use rustysteel_common::{
-    data_dir, instance,
+    clips, data_dir, instance,
     ipc::{connect, pipe_name, Conn, Request, Response, Role},
     log, logging,
     single::Single,
 };
-use std::{sync::Mutex, time::Duration};
+use std::{path::Path, sync::Mutex, time::Duration};
 use tauri::{Manager, State, WebviewWindow};
 use windows::{
     core::w,
@@ -132,6 +132,14 @@ fn snapshot(window: WebviewWindow, library: State<Library>, request: tauri::ipc:
     Ok(library::id(&path))
 }
 
+/// Whether two paths are one file, also when they are written differently. When Windows cannot tell, they are.
+fn same(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => true,
+    }
+}
+
 /// Makes a new file out of clips. `progress` hears how far it is, from 0 to 1.
 #[tauri::command(async)]
 fn export_clip(
@@ -149,21 +157,40 @@ fn export_clip(
         other => return Err(format!("unexpected answer: {other:?}")),
     };
     let folder = library::folder(&videos, &config.capture);
+    let mut replaced = None;
     job.out = match purpose {
         Purpose::Trim | Purpose::Montage => editor::free_name(&folder, name, "mp4"),
         Purpose::Share => editor::free_name(&folder.join("Shared"), name, "mp4"),
         Purpose::Export => {
             let owner = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).unwrap_or_default();
             match text(library::save_as(owner, &videos, name))? {
+                Some(path) if path.exists() => {
+                    if job.parts.iter().any(|p| same(&p.path, &path)) {
+                        return Err("The clip itself cannot be replaced. Choose another name.".into());
+                    }
+                    // Written next to it, so the old one is only gone when the new one is good.
+                    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let free = editor::free_name(path.parent().unwrap_or(&videos), &name, "mp4");
+                    replaced = Some(path);
+                    free
+                }
                 Some(path) => path,
                 None => return Ok(None),
             }
         }
     };
-    let done = text(app.state::<Exports>().run(&job, |p| {
+    let mut done = text(app.state::<Exports>().run(&job, |p| {
         let _ = progress.send(p);
     }))?;
+    if let Some(old) = replaced {
+        // The dialog asked already. The bin keeps the old file.
+        text(clips::recycle(&old))?;
+        text(std::fs::rename(&done.path, &old))?;
+        done.path = old;
+    }
     library.add(&done.path);
+    // There may be notes about a deleted clip that had this name.
+    text(library::forget(&done.path))?;
     if purpose == Purpose::Trim {
         text(library::annotate(&done.path, Patch::trimmed()))?;
     }
@@ -223,8 +250,10 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
         // The user was asked, and does not want to wait for the export.
         "leave" => {
             exports.stop();
-            window.close()
+            farewell(&window);
+            Ok(())
         }
+        "gone" => window.destroy(),
         // The page is painted, so there is no white flash.
         // Tests run while someone works at this PC: out of sight and without taking the keyboard.
         "show" if std::env::var_os("RUSTYSTEEL_UNSEEN").is_some() => window
@@ -239,6 +268,16 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
         _ => return Err(format!("unknown action {action}")),
     };
     r.map_err(|e| e.to_string())
+}
+
+/// Lets the page save what was changed a moment ago, and closes the window then. A page that hangs is not waited for.
+fn farewell(window: &WebviewWindow) {
+    let _ = window.eval("dispatchEvent(new Event('closing'))");
+    let window = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = window.destroy();
+    });
 }
 
 fn main() {
@@ -264,11 +303,12 @@ fn main() {
         .manage(Exports::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let Some(page) = window.get_webview_window(window.label()) else { return };
+                api.prevent_close();
                 if window.state::<Exports>().busy() {
-                    api.prevent_close();
-                    if let Some(w) = window.get_webview_window(window.label()) {
-                        let _ = w.eval("dispatchEvent(new Event('leave'))");
-                    }
+                    let _ = page.eval("dispatchEvent(new Event('leave'))");
+                } else {
+                    farewell(&page);
                 }
             }
         })

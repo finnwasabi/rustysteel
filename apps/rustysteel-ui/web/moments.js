@@ -3,7 +3,7 @@ import { icon } from './icons.js';
 import { rules } from './auto.js';
 import { play } from './editor.js';
 import { exportClip, grab, isEdited, montage, share, siteName } from './share.js';
-import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, onRefresh, popover, question, search, segments, square, state, text, toast, toggle } from './ui.js';
+import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, onRefresh, popover, question, redraw, search, segments, square, state, text, toast, toggle } from './ui.js';
 
 export let library = { clips: [], folder: '', free: 0, total: 0 }, loaded = false;
 const view = { wanted: '', game: '', starred: false, source: '', tag: '', state: '', sort: 'new', rows: localStorage.rows === '1' };
@@ -14,9 +14,19 @@ export async function show() {
   try { await load(); } catch (e) { fail('Clips not loaded')(e); }
 }
 export async function load() {
-  library = await invoke('clips');
+  let next, before;
+  // A note that was saved meanwhile may be missing in the answer.
+  do { before = edits; next = await invoke('clips'); } while (before !== edits);
+  // The same clip stays the same object, because an open editor or dialog holds on to it.
+  const old = new Map(library.clips.map(c => [c.id, c]));
+  next.clips = next.clips.map(n => {
+    const c = old.get(n.id);
+    if (!c) return Object.assign(n, read(n));
+    for (const k in c) if (!(k in n)) delete c[k];
+    return Object.assign(c, n, read(n));
+  });
+  library = next;
   loaded = true;
-  for (const c of library.clips) Object.assign(c, read(c));
   bar();
   fill();
 }
@@ -51,7 +61,8 @@ let shown;
 function bar() {
   if (!state.config) return;
   const c = state.config.capture, game = state.status.game, now = JSON.stringify([c, game, state.status.capture_pid]);
-  if (now === shown) return;
+  // A popup beside one of these buttons would lose its place, so that waits until it is closed.
+  if (now === shown || top.querySelector('[aria-expanded]')) return;
   shown = now;
   const facts = make('button', { className: 'facts', ariaLabel: 'Clip settings', onclick: () => clipSettings(facts) }, ...[clock(c.clip_seconds), `${c.height}p`, `${c.fps} fps`, `${c.bitrate_kbps / 1000} Mbit/s`].map(t => text('', t)));
   const keys = make('button', { icon: 'clip', ariaLabel: `Key that saves a clip: ${c.save_hotkey || 'none'}`, onclick: () => popover(keys, 'wide', make('h2', { textContent: 'Save a clip' }),
@@ -62,7 +73,7 @@ function bar() {
     null,
     [c.enabled ? 'Turn off recording' : 'Turn on recording', 'power', () => change(c => { c.capture.enabled = !c.capture.enabled; })]]), 'square');
   const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));
-  top.replaceChildren(make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : game ? `Recording ${game}` : c.desktop ? 'Starting' : 'Ready, waiting for a game'),
+  redraw(top, make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : game ? `Recording ${game}` : c.desktop ? 'Starting' : 'Ready, waiting for a game'),
     make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), make('div', { className: 'auto' }, auto, toggle('Auto-clipping', c.auto.enabled, v => change(c => { c.capture.auto.enabled = v; }))), facts, keys, more);
 }
 
@@ -123,11 +134,17 @@ const lengths = new IntersectionObserver(all => {
   }
 }, { rootMargin: '300px' });
 export function details(id) {
-  if (!known.has(id)) known.set(id, invoke('clip_details', { id }).catch(() => ({})));
+  // Windows needs a moment before it knows a new clip, so nothing is kept of an empty answer.
+  if (!known.has(id)) known.set(id, invoke('clip_details', { id }).catch(() => ({})).then(d => { if (!d.seconds) known.delete(id); return d; }));
   return known.get(id);
 }
+/// The file is a new one, even when it has the name of one that was deleted.
+export const renew = id => known.delete(id);
 
-export const edit = (c, what) => invoke('edit_clip', { id: c.id, what }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail('Not saved'));
+let edits = 0, saving = Promise.resolve();
+/// Ends when all notes are saved
+export const saved = () => saving;
+export const edit = (c, what) => { edits++; return saving = invoke('edit_clip', { id: c.id, what }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail('Not saved')).finally(() => { edits++; }); };
 export async function discard(c) {
   if (!await question({ title: `Delete ${c.label}?`, detail: `The clip goes to the recycle bin${c.gg ? ', and SteelSeries Moments loses it too' : ''}.`, action: 'Delete clip', bad: true })) return false;
   try { await invoke('delete_clip', { id: c.id }); } catch (e) { fail('Not deleted')(e); return false; }

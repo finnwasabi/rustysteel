@@ -15,6 +15,10 @@ use windows::{
 };
 
 pub const FILE: &str = "sonar-effects.json";
+/// The same again, never deleted. For when the first one is damaged.
+const COPY: &str = "sonar-effects.copy.json";
+/// What Windows says about a device that it does not know (ERROR_NOT_FOUND)
+const GONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
 const NOTHING: &str = "{00000000-0000-0000-0000-000000000000}";
 const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 
@@ -156,15 +160,21 @@ fn change(policy: &Policy, wanted: &[Effect]) -> Result<()> {
             result = Err(x);
         }
     }
-    for (role, id) in before {
-        policy.set_default(&id, role)?;
-    }
-    result
+    result.and(restore(policy, &before))
+}
+
+/// Every role is tried, also after one has failed.
+fn restore(policy: &Policy, before: &[(ERole, String)]) -> Result<()> {
+    before.iter().map(|(role, id)| policy.set_default(id, *role)).fold(Ok(()), Result::and)
 }
 
 fn read(dir: &Path) -> io::Result<Vec<Effect>> {
-    match fs::read(dir.join(FILE)) {
-        Ok(b) => Ok(serde_json::from_slice(&b)?),
+    let load = |name: &str| rustysteel_common::patiently(|| fs::read(dir.join(name)));
+    match load(FILE) {
+        Ok(b) => serde_json::from_slice(&b).or_else(|e| {
+            log!("{FILE}: {e}, so its copy is used");
+            Ok(serde_json::from_slice(&load(COPY)?)?)
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e),
     }
@@ -178,10 +188,7 @@ pub fn add_channel(name: &str) -> io::Result<()> {
     let policy = Policy::new()?;
     let before = defaults();
     policy.show(&d.id)?;
-    for (role, id) in before {
-        policy.set_default(&id, role)?;
-    }
-    Ok(())
+    Ok(restore(&policy, &before)?)
 }
 
 /// True when Sonar's effect is off because of us.
@@ -192,7 +199,11 @@ pub fn taken(dir: &Path) -> bool {
 /// Takes the effect off every virtual channel that has one. Returns how many had one. COM must be ready on this thread.
 pub fn take(dir: &Path) -> io::Result<usize> {
     let policy = Policy::new()?;
-    let mut saved = read(dir)?;
+    // When both files are lost there is nothing to give back anyway, and what is on now gets written down below.
+    let mut saved = read(dir).unwrap_or_else(|e| {
+        log!("{FILE}: {e}");
+        vec![]
+    });
     let mut now = vec![];
     for d in device::list()?.iter().filter(|d| d.is_virtual()) {
         if let Some(class) = policy.effect(&d.id)?.filter(|c| c != NOTHING) {
@@ -208,19 +219,27 @@ pub fn take(dir: &Path) -> io::Result<usize> {
         return Ok(0);
     }
     fs::create_dir_all(dir)?;
-    let part = dir.join("sonar-effects.part");
-    fs::write(&part, serde_json::to_vec_pretty(&saved)?)?;
-    fs::rename(part, dir.join(FILE))?;
+    let data = serde_json::to_vec_pretty(&saved)?;
+    rustysteel_common::write(&dir.join(COPY), &data)?;
+    rustysteel_common::write(&dir.join(FILE), &data)?;
     change(&policy, &now)?;
     Ok(now.len())
 }
 
 /// Puts back what `take` found. Does nothing when nothing was taken.
 pub fn give_back(dir: &Path) -> io::Result<usize> {
-    let saved = read(dir)?;
+    let mut saved = read(dir)?;
     if saved.is_empty() {
         return Ok(0);
     }
+    // A new driver brings new devices, with their effects on.
+    saved.retain(|e| {
+        let gone = device::open(&e.device).is_err_and(|x| x.code() == GONE);
+        if gone {
+            log!("{} is not there any more", e.device);
+        }
+        !gone
+    });
     let policy = Policy::new()?;
     change(&policy, &saved)?;
     for e in &saved {

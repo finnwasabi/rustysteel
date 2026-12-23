@@ -54,6 +54,8 @@ onRefresh(() => {
   const [title, detail] = trouble || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels();
+  // A game has brought another preset along, and changes must not go to the old one.
+  else if (!$('sonar').hidden && id !== undefined && id !== s[key(page)].preset) load().catch(fail('Preset not loaded'));
 });
 
 // Mixer
@@ -61,14 +63,15 @@ onRefresh(() => {
 const strips = new Map();
 function strip(number) {
   const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
-  const s = { held: 0, meter: make('i'), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
+  const s = { held: 0, meter: make('i'), fill: make('b'), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
   s.slider = make('input', { type: 'range', min: 0, max: 100, step: 1, ariaLabel: `${name} volume` });
-  s.slider.oninput = () => { s.held = Date.now(); s.value.textContent = s.slider.value; send(s.slider.value / 100); };
+  s.show = v => { s.slider.value = v; s.value.textContent = v; s.fill.style.scale = `1 ${v / 100}`; };
+  s.slider.oninput = () => { s.held = Date.now(); s.show(s.slider.value); send(s.slider.value / 100); };
   s.mute = square('sound', `Mute ${name}`, () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).then(meters).catch(fail('Not changed')), 'square');
   const head = (label, onclick, name2) => make('header', {}, make('h2', { icon: symbol(number) }, name), square(name2, label, onclick));
   const front = [head(`${name} keys`, () => flip(true), 'settings'),
     make('button', { className: 'choice', icon: number ? undefined : 'device', onclick: e => number ? favourites(e.currentTarget, number) : output(e.currentTarget, 0) }, s.choice, icon('down')),
-    make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.meter), s.slider),
+    make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.fill, s.meter), s.slider),
     make('div', { className: 'level' }, s.mute, s.value),
     number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), s.apps].filter(Boolean);
   const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute };
@@ -113,11 +116,16 @@ async function input(anchor) {
 
 let names = [], hidden = [];
 const lookup = () => Promise.all([devices(), ask({ type: 'inputs' })]).then(([d, i]) => { names = [...d.outputs, ...i.inputs]; hidden = d.hidden; }).catch(() => {});
-let looked = lookup();
+let looked = lookup(), when = Date.now();
 async function labels() {
   if ($('sonar').hidden || !strips.size) return;
   await looked;
   const s = state.config.sound, id = state.status.sound?.output || s.outputs[0];
+  // Something was plugged in since the last look.
+  if (Date.now() - when > 5000 && [id, state.status.sound?.mic?.input, ...[...strips.keys()].filter(Boolean).map(n => s[key(n)].output)].some(i => i && !names.some(d => d[0] === i))) {
+    when = Date.now();
+    await (looked = lookup());
+  }
   const called = id => names.find(d => d[0] === id)?.[1] || 'Device not connected';
   strips.get(0).choice.textContent = id ? called(id) : 'Any device';
   for (const [n, x] of strips) if (n) {
@@ -190,8 +198,11 @@ async function addAux() {
   await looked;
 }
 
-const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: 'ChatMix, from game to chat', oninput: latest(v => change(c => { c.sound.chat_mix = v; })) });
-const chatmix = make('div', { id: 'chatmix' }, make('h3', { textContent: 'ChatMix' }), icon('game'), mix, icon('chat'));
+const chatmix = make('div', { id: 'chatmix' });
+const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: 'ChatMix, from game to chat',
+  write: v => { const side = Math.abs(v) < 0.01 ? '' : v < 0 ? 'game' : 'chat'; if (side) chatmix.dataset.channel = side; else delete chatmix.dataset.channel; return side ? `${Math.round(Math.abs(v) * 100)}% to ${named(side === 'game' ? 1 : 3)}` : 'Even'; },
+  oninput: latest(v => change(c => { c.sound.chat_mix = v; })) });
+chatmix.append(make('h3', {}, 'ChatMix', mix.out), icon('game'), mix, icon('chat'));
 
 async function meters() {
   if (page || $('sonar').hidden || document.hidden || !state.config) return;
@@ -213,7 +224,7 @@ async function meters() {
   for (const a of all) {
     const s = strips.get(a.channel);
     // Do not move the slider under the hand.
-    if (Date.now() - s.held > 600) { s.slider.value = Math.round(a.volume * 100); s.value.textContent = s.slider.value; }
+    if (Date.now() - s.held > 600) s.show(Math.round(a.volume * 100));
     if (s.mute.ariaPressed !== String(a.muted)) {
       s.mute.ariaPressed = a.muted;
       s.mute.replaceChildren(icon(a.muted ? 'muted' : 'sound'));
@@ -359,13 +370,22 @@ function equaliser() {
   const dots = Array.from({ length: 10 }, (_, i) => {
     const n = i + 1, b = make('button', { textContent: n });
     b.onfocus = () => { band = n; paint(); };
-    b.onpointerdown = e => { b.focus(); b.setPointerCapture(e.pointerId); };
+    let from; // where it was taken, and how far from its middle
+    b.onpointerdown = e => {
+      b.focus();
+      b.setPointerCapture(e.pointerId);
+      const r = b.getBoundingClientRect();
+      from = { x: e.clientX, y: e.clientY, dx: e.clientX - r.left - r.width / 2, dy: e.clientY - r.top - r.height / 2 };
+    };
     b.onpointermove = e => {
       if (!b.hasPointerCapture(e.pointerId)) return;
-      const r = graph.getBoundingClientRect(), f = bandOf(n);
+      // A click only chooses the band.
+      if (!from.moved && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 4) return;
+      from.moved = true;
+      const r = graph.getBoundingClientRect(), f = bandOf(n), x = e.clientX - from.dx, y = e.clientY - from.dy;
       f.enabled = true;
-      f.frequency = Math.round(20 * 1000 ** within((e.clientX - r.left) / r.width, 0, 1));
-      f.gain = within(Math.round((0.5 - within((e.clientY - r.top) / r.height, 0, 1)) * 2 * SCALE * 10) / 10, -RANGE, RANGE);
+      f.frequency = Math.round(20 * 1000 ** within((x - r.left) / r.width, 0, 1));
+      f.gain = within(Math.round((0.5 - within((y - r.top) / r.height, 0, 1)) * 2 * SCALE * 10) / 10, -RANGE, RANGE);
       moved();
     };
     b.onkeydown = e => {
@@ -472,7 +492,7 @@ function space() {
     speakers[k] = b;
     ring.append(b);
   }
-  const room = slider({ least: -12, most: 0, step: 0.5, value: data.reverbGainDB, zero: -12, label: 'From performance to immersion', oninput: v => { data.reverbGainDB = v; edited(); } });
+  const room = slider({ least: -12, most: 0, step: 0.5, value: data.reverbGainDB, zero: -12, label: 'From performance to immersion', write: v => `${Math.round((v + 12) / 0.12)}%`, oninput: v => { data.reverbGainDB = v; edited(); } });
   // Sonar keeps the distance as one gain for all speakers: 12 dB more is as near as it gets.
   const gains = SPEAKERS.map(([k]) => channels[k].gain);
   const distance = slider({ least: 0, most: 100, value: 100 - gains.reduce((a, b) => a + b, 0) / gains.length / 12 * 100, zero: 100, label: 'Distance of the speakers', write: v => `${Math.round(v)}`,
@@ -494,7 +514,7 @@ function space() {
     make('div', { className: 'space' }, ring, make('div', {},
       make('div', { className: 'spacebar' }, segments('What you listen with', [['headphones', 'Headphones'], ['speakers', 'Speakers']], data.formFactor, v => { data.formFactor = v; form(v); edited(); }), play),
       about,
-      make('div', { className: 'ends' }, room, text('', 'Performance'), text('', 'Immersion')),
+      make('div', { className: 'ends' }, room, text('', 'Performance'), room.out, text('', 'Immersion')),
       make('label', { className: 'slide' }, text('', 'Distance'), distance, distance.out))));
   p.classList.toggle('off', !data.virtualSurroundState);
   return p;

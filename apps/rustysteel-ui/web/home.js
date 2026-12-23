@@ -1,5 +1,5 @@
 // Game profiles: each game brings its own preset for the Game channel, like QuickSet.
-import { $, ask, change, dialog, empty, fail, hotkey, invoke, make, onRefresh, question, search, square, state, text, toggle } from './ui.js';
+import { $, ask, change, dialog, empty, fail, hotkey, invoke, make, onRefresh, question, redraw, search, square, state, text, toggle } from './ui.js';
 import { icon } from './icons.js';
 import { pick, presets, tile } from './presets.js';
 
@@ -36,7 +36,7 @@ async function draw() {
   const set = edit => change(c => { chosen ? edit(profile(c, chosen)) : edit({ set preset(v) { c.sound.profiles.desktop = v; }, set key(v) { c.sound.profiles.desktop_key = v; } }); });
   const inUse = g.preset && g.preset === state.config.sound.game.preset;
 
-  $('home').replaceChildren(
+  redraw($('home'),
     make('div', { className: 'head' }, make('h1', { textContent: 'Game profiles' })),
     make('p', { className: 'lead', textContent: 'Start a game and its preset goes on the Game channel by itself. Leave it and the desktop preset comes back.' }),
     make('div', { className: 'box row profiles' }, make('div', {}, make('h3', { textContent: 'Follow the game I play' }), make('p', { textContent: 'Looking at another window during a game changes nothing.' })),

@@ -1,5 +1,5 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, invoke, make, menu, onRefresh, question, refresh, segments, slider, square, state, text, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, invoke, latest, make, menu, onRefresh, question, redraw, refresh, segments, slider, square, state, text, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
@@ -100,17 +100,17 @@ function draw() {
   };
   const mic = s.inputs[0] || '', mics = [['', 'Any microphone'], ...inputs];
   if (!mics.some(d => d[0] === mic)) mics.push([mic, 'Chosen microphone, not connected']);
-  const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: set('sound', 'boost') });
+  const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: latest(set('sound', 'boost')) });
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
 
   const record = (title, name) => row(title, '', hotkey(title, () => state.config.capture[name], (c, v) => { c.capture[name] = v; }));
-  const chime = slider({ least: 0, most: 1, step: 0.05, value: capture.notify_volume, label: 'Loudness of that sound', write: v => `${Math.round(v * 100)}%`, oninput: set('capture', 'notify_volume') });
+  const chime = slider({ least: 0, most: 1, step: 0.05, value: capture.notify_volume, label: 'Loudness of that sound', write: v => `${Math.round(v * 100)}%`, oninput: latest(set('capture', 'notify_volume')) });
   const displays = [['', 'Main screen'], ...screens.filter(s => !s[3]).map(([name, w, h]) => [name, `${name.replace(/^\W+DISPLAY/i, 'Screen ')}, ${w} by ${h}`])];
   if (!displays.some(d => d[0] === capture.screen)) displays.push([capture.screen, 'Chosen screen, not connected']);
 
   const at = $('settings').scrollTop;
-  $('settings').replaceChildren(make('div', {}, make('h1', { textContent: 'Settings' }),
+  redraw($('settings'), make('div', {}, make('h1', { textContent: 'Settings' }),
     group('General',
       row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], ['light', 'dark'].includes(general.theme) ? general.theme : '', set('general', 'theme'))),
       row('Start with Windows', 'Runs quietly in the tray, so the volume knob and clips always work.', toggle('Start with Windows', general.start_with_windows, set('general', 'start_with_windows')))),

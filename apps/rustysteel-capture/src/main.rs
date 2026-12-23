@@ -29,7 +29,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -50,6 +50,8 @@ use windows::Win32::{
 
 /// Between two questions to the main process. The hotkey does not wait for it.
 const TICK: u32 = 200;
+/// Questions without a sign of life of the recording, after which it is given up: 8 s
+const STUCK: u32 = 40;
 const SAVE: usize = 1;
 const MIC: usize = 2;
 
@@ -159,6 +161,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut director = title.map(|t| Director::new(t, keep));
 
     let picture = new_ring(1);
+    let beat = Arc::new(AtomicU32::new(0));
     let (ready, got_type) = mpsc::channel();
     let target = match &game {
         Some(g) => source::Target::Window(g.window),
@@ -169,6 +172,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         cfg: cfg.clone(),
         ring: picture.clone(),
         stop: stop.clone(),
+        beat: beat.clone(),
         ready,
         look,
     };
@@ -202,8 +206,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut saves: Vec<Save> = vec![];
     let mut clipped: Vec<String> = vec![];
     let mut looked = Instant::now();
+    let (mut last_beat, mut silent) = (0, 0);
     let ended = loop {
         let keys = wait_for_keys();
+        let mut stopped = false;
         let mut plans: Vec<Option<Plan>> = vec![];
         if keys.contains(&SAVE) {
             plans.push(None);
@@ -221,7 +227,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             })?;
         }
         match main.ask(&Request::Poll) {
-            Ok(Response::Stop) => break Ok(()),
+            Ok(Response::Stop) => stopped = true, // after what is still to be saved
             Ok(Response::SaveClip) => plans.push(None),
             Ok(_) => {}
             Err(e) => break Err(e),
@@ -229,7 +235,14 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         if picture_type.is_none() {
             picture_type = got_type.try_recv().ok().map(Arc::new);
         }
-        let over = video.is_finished();
+        // Counted and not timed, because the PC may have been asleep.
+        let now = beat.load(Relaxed);
+        silent = if now == last_beat { silent + 1 } else { 0 };
+        last_beat = now;
+        if silent == STUCK {
+            log!("the recording is stuck");
+        }
+        let over = stopped || silent >= STUCK || video.is_finished();
         if let Some(d) = &mut director {
             for e in happened.try_iter() {
                 plans.extend(d.add(&e, &cfg.auto).map(Some));
@@ -278,10 +291,16 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             detail: clipped.join(", "),
         });
     }
-    for t in threads {
-        let _ = t.join();
+    // Not for ever: a call into a driver may never come back. This process ends soon, and they with it.
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && !(video.is_finished() && threads.iter().all(|t| t.is_finished())) {
+        std::thread::sleep(Duration::from_millis(10));
     }
-    let result = video.join().unwrap_or_else(|_| Err(windows::Win32::Foundation::E_UNEXPECTED.into()));
+    let result = if video.is_finished() {
+        video.join().unwrap_or_else(|_| Err(windows::Win32::Foundation::E_UNEXPECTED.into()))
+    } else {
+        Err(windows::Win32::Foundation::E_ABORT.into())
+    };
     let _ = main.ask(&Request::Recording { game: None });
     if let Some(g) = game.filter(|_| gone) {
         let _ = main.ask(&Request::GameOver { pid: g.pid });
@@ -363,7 +382,7 @@ fn save_clip(tracks: Vec<Track>, keep: i64, span: Option<(i64, i64)>, folder: &P
         let _ = std::fs::remove_file(&part);
         e.to_string()
     })?;
-    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    rustysteel_common::patiently(|| std::fs::rename(&part, &path)).map_err(|e| e.to_string())?;
     log!("{seconds:.2} s written");
     Ok(path.display().to_string())
 }
@@ -379,11 +398,16 @@ fn free_name(folder: &Path, game: &str) -> PathBuf {
         "{game} {:04}-{:02}-{:02} {:02}-{:02}-{:02}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     );
-    let taken = |p: &PathBuf| p.exists() || p.with_extension("part.mp4").exists();
-    std::iter::once(folder.join(format!("{base}.mp4")))
+    // Two clips can be written at the same time, and then neither file is there yet.
+    static GIVEN: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+    let mut given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    let taken = |p: &PathBuf| given.contains(p) || p.exists() || p.with_extension("part.mp4").exists();
+    let path = std::iter::once(folder.join(format!("{base}.mp4")))
         .chain((2..).map(|n| folder.join(format!("{base} {n}.mp4"))))
         .find(|p| !taken(p))
-        .unwrap()
+        .expect("there is always another number");
+    given.push(path.clone());
+    path
 }
 
 fn clip_folder(cfg: &Capture) -> PathBuf {
@@ -400,4 +424,20 @@ fn clip_folder(cfg: &Capture) -> PathBuf {
         })
     };
     PathBuf::from(videos.unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_default() + r"\Videos")).join("RustySteelGG")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_clips_of_the_same_second_get_two_names() {
+        let folder = std::env::temp_dir().join("rustysteel-no-such-folder");
+        let names: Vec<_> = (0..20).map(|_| free_name(&folder, "A:B")).collect();
+        let mut one_of_each = names.clone();
+        one_of_each.sort();
+        one_of_each.dedup();
+        assert_eq!(one_of_each.len(), names.len());
+        assert!(names.iter().all(|n| n.file_name().unwrap().to_string_lossy().starts_with("A_B ")));
+    }
 }

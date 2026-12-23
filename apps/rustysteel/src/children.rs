@@ -1,4 +1,5 @@
-//! A job object that ends the child processes when this process goes, even after a crash.
+//! A job object that ends the child processes when this process goes, even after a crash. What they start is not in it, because
+//! that can be the browser of the user.
 use std::{os::windows::io::AsRawHandle, process::Child};
 use windows::{
     core::Result,
@@ -6,7 +7,7 @@ use windows::{
         Foundation::{CloseHandle, HANDLE},
         System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
         },
     },
 };
@@ -24,7 +25,7 @@ impl Job {
         unsafe {
             let job = Self(CreateJobObjectW(None, None)?);
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
             SetInformationJobObject(
                 job.0,
                 JobObjectExtendedLimitInformation,

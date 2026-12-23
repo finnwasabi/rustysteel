@@ -16,6 +16,7 @@ use windows::{
         System::Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
         },
+        System::RemoteDesktop::ProcessIdToSessionId,
     },
 };
 
@@ -304,7 +305,11 @@ pub struct Mic {
 }
 
 pub fn pipe_name() -> String {
-    format!(r"\\.\pipe\RustySteelGG{}", crate::instance())
+    // Pipes are shared by everybody who is signed in to this PC, and each of them can run the program.
+    let mut session = 0;
+    // SAFETY: the number lives through the call. Without it, one user at a time still works.
+    let _ = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+    format!(r"\\.\pipe\RustySteelGG{}-s{session}", crate::instance())
 }
 
 /// One end of a connection.

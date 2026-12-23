@@ -1,7 +1,12 @@
 //! User settings, stored as TOML. A missing key falls back to its default, a broken file is set aside, never overwritten.
 use crate::games::Game;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+};
 
 pub const FILE: &str = "config.toml";
 
@@ -33,7 +38,7 @@ pub struct Capture {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
-    /// Saves the last `clip_seconds`, for example `Alt+F9`.
+    /// Saves the last `clip_seconds`, for example `Alt+S`.
     pub save_hotkey: String,
     /// Empty means `Videos\RustySteelGG`.
     pub clip_dir: String,
@@ -152,6 +157,8 @@ pub struct Profiles {
     pub desktop: String,
     pub desktop_key: String,
     pub games: Vec<Game>,
+    /// The preset from before the game that runs now. Saved, because this program can end during a game.
+    pub before: Option<String>,
 }
 
 impl Default for Profiles {
@@ -161,6 +168,7 @@ impl Default for Profiles {
             desktop: String::new(),
             desktop_key: String::new(),
             games: vec![],
+            before: None,
         }
     }
 }
@@ -230,7 +238,7 @@ impl Default for Capture {
             height: 1080,
             fps: 60,
             bitrate_kbps: 20_000,
-            save_hotkey: "Alt+F9".into(),
+            save_hotkey: "Alt+S".into(),
             clip_dir: String::new(),
             microphone: true,
             notify: true,
@@ -256,32 +264,44 @@ impl Config {
     /// Returns the settings, plus a warning when the file could not be used.
     pub fn load(dir: &Path) -> (Self, Option<String>) {
         let path = dir.join(FILE);
-        let text = match fs::read_to_string(&path) {
+        let data = match crate::patiently(|| fs::read(&path)) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return (Self::default(), None),
-            Err(e) => return (Self::default(), Some(format!("cannot read {}: {e}", path.display()))),
+            Err(e) => {
+                // It may be fine, so nothing may write over it.
+                KEEP.store(true, Relaxed);
+                return (Self::default(), Some(format!("cannot read {}: {e}", path.display())));
+            }
         };
-        match toml::from_str(&text) {
+        let found = str::from_utf8(&data).map_err(|e| e.to_string());
+        match found.and_then(|t| toml::from_str(t).map_err(|e| e.to_string())) {
             Ok(c) => (c, None),
             Err(e) => {
-                let kept = (1..).map(|n| dir.join(format!("config.broken-{n}.toml"))).find(|p| !p.exists()).unwrap();
-                let note = match fs::rename(&path, &kept) {
-                    Ok(()) => format!("kept as {}", kept.display()),
-                    Err(e) => format!("and could not be set aside: {e}"),
+                let note = match crate::set_aside(&path) {
+                    Ok(kept) => format!("kept as {}", kept.display()),
+                    Err(e) => {
+                        KEEP.store(true, Relaxed);
+                        format!("and could not be set aside: {e}")
+                    }
                 };
                 (Self::default(), Some(format!("settings file is broken, {note}: {e}")))
             }
         }
     }
 
-    /// Writes to a temporary file first, so a crash cannot leave half a settings file.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
+        if KEEP.load(Relaxed) {
+            return Err(io::Error::other(
+                "the settings file could not be read, so it is left alone. Restart RustySteel to try again",
+            ));
+        }
         fs::create_dir_all(dir)?;
-        let tmp = dir.join("config.toml.tmp");
-        fs::write(&tmp, toml::to_string_pretty(self).map_err(io::Error::other)?)?;
-        fs::rename(tmp, dir.join(FILE))
+        crate::write(&dir.join(FILE), toml::to_string_pretty(self).map_err(io::Error::other)?.as_bytes())
     }
 }
+
+/// The settings on disk could be neither read nor set aside.
+static KEEP: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 mod tests {
@@ -320,5 +340,17 @@ mod tests {
         assert_eq!(c, Config::default());
         assert!(w.is_some());
         assert_eq!(fs::read_to_string(d.join("config.broken-1.toml")).unwrap(), "not toml [");
+    }
+
+    #[test]
+    fn broken_letters_are_kept_too() {
+        let d = dir("letters");
+        fs::write(d.join(FILE), b"[general]\ntheme = \"\xff\"\n").unwrap();
+        let (c, w) = Config::load(&d);
+        assert_eq!(c, Config::default());
+        assert!(w.is_some());
+        assert!(d.join("config.broken-1.toml").exists());
+        c.save(&d).unwrap();
+        assert_eq!(Config::load(&d).1, None);
     }
 }

@@ -5,8 +5,8 @@
 //! Everything here is about delay. The virtual microphone takes 10 ms of sound at a time, at moments that we know, so
 //! each piece is made as late as possible before that and not right after the one before.
 use crate::{
-    device::{self, Choice, Com, Device},
-    engine::{client, format, lock, quick, Event, Priority, CONVERT, RATE},
+    device::{self, Choice, Com, Device, Programs},
+    engine::{client, format, lock, quick, sane, Event, Priority, CONVERT, RATE},
     line::Line,
 };
 use rustysteel_common::log;
@@ -38,6 +38,8 @@ pub const NAME: &str = "SteelSeries Sonar - Microphone";
 const OTHER: &str = "SteelSeriesSonar.exe";
 /// How often to look whether an app records
 const LOOK: Duration = Duration::from_millis(200);
+/// How long to trust an open device while waiting
+const FRESH: Duration = Duration::from_secs(5);
 /// Sound that comes this close to the last moment counts as lucky, see `Line::take`.
 const CLOSE: Duration = Duration::from_millis(2);
 /// How long before the last moment a piece is handed over. Goes up when the PC turns out to be too busy for it.
@@ -223,21 +225,25 @@ struct Setup {
 }
 
 impl Setup {
-    /// `None` while nobody needs the microphone. `known` is the end that apps record from, kept by the caller: listing all
-    /// devices several times a second is most of the work.
-    fn find(shared: &Shared, known: &mut Option<String>) -> std::result::Result<Option<Self>, String> {
+    /// `None` while nobody needs the microphone. `known` is the end that apps record from, kept by the caller: opening it
+    /// several times a second is most of the work.
+    fn find(shared: &Shared, known: &mut Option<(Programs, Instant)>) -> std::result::Result<Option<Self>, String> {
         let text = |e: windows::core::Error| e.message();
         let ends = |all: &[Device]| all.iter().find(|d| d.is_virtual() && d.name == NAME).map(|d| d.id.clone());
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
         let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);
         if !used {
-            if known.is_none() {
-                *known = ends(&device::inputs().map_err(text)?);
-            }
-            let id = known.as_ref().ok_or("the virtual microphone is not there")?;
+            // A device that was taken out and came back may not say that this is the old one, so open it again some time.
+            let programs = match known.take_if(|(_, since)| since.elapsed() < FRESH) {
+                Some(k) => known.insert(k),
+                None => {
+                    let id = ends(&device::inputs().map_err(text)?).ok_or("the virtual microphone is not there")?;
+                    known.insert((Programs::new(&id).map_err(text)?, Instant::now()))
+                }
+            };
             // An error means that it has gone, so look for it again next time.
-            let apps = device::sessions(id).map_err(|e| {
+            let apps = programs.0.list().map_err(|e| {
                 *known = None;
                 text(e)
             })?;
@@ -394,7 +400,8 @@ impl Capture {
                 self.packets.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
                 self.mono.clear();
                 let n = (frames as usize).min(self.mono.capacity());
-                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                let broken = |data: *mut u8| !sane(std::slice::from_raw_parts(data as *const [f32; 1], n * self.channels));
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() || broken(data) {
                     self.mono.resize(n, [0.0]);
                 } else {
                     let x = std::slice::from_raw_parts(data as *const f32, n * self.channels);

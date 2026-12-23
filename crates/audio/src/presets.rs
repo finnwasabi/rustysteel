@@ -75,9 +75,7 @@ pub fn load(dir: &Path, id: &str) -> io::Result<Preset> {
 /// Writes to another file first, so a crash cannot leave half a preset.
 fn write(dir: &Path, id: &str, stored: &Stored) -> io::Result<()> {
     let path = file(dir, id)?;
-    let part = path.with_extension("part");
-    fs::write(&part, serde_json::to_vec_pretty(stored)?)?;
-    fs::rename(part, path)
+    rustysteel_common::write(&path, &serde_json::to_vec_pretty(stored)?)
 }
 
 /// Id and content of every preset of a channel, favourites first, then by name.

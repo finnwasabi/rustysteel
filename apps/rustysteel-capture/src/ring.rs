@@ -2,6 +2,9 @@
 pub use rustysteel_media::mf::Packet;
 use std::collections::VecDeque;
 
+/// More missing than this is no hiccup.
+const GAP: i64 = 2 * crate::clock::SECOND;
+
 /// Every audio packet is a key packet, so one rule fits both kinds of track.
 #[derive(Default)]
 pub struct Ring {
@@ -19,6 +22,10 @@ impl Ring {
 
     /// Adds a packet and drops what no clip can need any more, always leaving a key packet in front.
     pub fn push(&mut self, p: Packet) {
+        // The PC was asleep. A clip across that would stand still for hours.
+        if self.end().is_some_and(|end| p.time - end > GAP) {
+            self.packets.clear();
+        }
         let oldest = p.end() - self.keep;
         self.packets.push_back(p);
         while let Some(k) = self.packets.iter().skip(1).position(|p| p.key).map(|i| i + 1) {
@@ -81,6 +88,15 @@ mod tests {
         assert_eq!(r.since(12)[0].time, 10);
         assert_eq!(r.since(-5)[0].time, 0);
         assert_eq!(r.since(12).len(), 10);
+    }
+
+    #[test]
+    fn nothing_from_before_a_long_gap_is_kept() {
+        let mut r = Ring::new(100 * GAP);
+        for t in [0, 1, GAP, 2 * GAP, 3 * GAP + 2, 3 * GAP + 3] {
+            r.push(p(t, true));
+        }
+        assert_eq!(r.times(), [3 * GAP + 2, 3 * GAP + 3]);
     }
 
     #[test]

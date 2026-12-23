@@ -131,6 +131,7 @@ pub fn watch(stop: &AtomicBool, tell: &Sender<Event>) {
     };
     let mut seen = None;
     let mut me = String::new();
+    let mut kills: Vec<i64> = vec![]; // of the player, the last one last
     while !stop.load(Relaxed) {
         std::thread::sleep(Duration::from_secs(1));
         let Ok(all) = api.get("eventdata") else { continue };
@@ -155,7 +156,16 @@ pub fn watch(stop: &AtomicBool, tell: &Sender<Event>) {
         let now = clock::now();
         for e in fresh(&all, seen) {
             let Some(kind) = kind(e, &me) else { continue };
-            let _ = tell.send(Event::new(kind, now));
+            let start = match kind {
+                Kind::Kill => {
+                    kills.push(now);
+                    now
+                }
+                // It is announced with its last kill, and began with the first of them.
+                Kind::Kills(n) => kills.iter().rev().nth(n as usize - 1).copied().unwrap_or(now),
+                _ => now,
+            };
+            let _ = tell.send(Event::since(kind, start, now));
             if kind == Kind::Kill {
                 let health = api.get("activeplayer").unwrap_or_default();
                 let of = |k: &str| health["championStats"][k].as_f64().unwrap_or_default();

@@ -8,6 +8,7 @@ import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTri
 
 const NAMES = { game: 'Audio device', chat: 'Chat device', mic: 'Microphone', mix: 'Sound' };
 const kind = (name, i) => ({ game: 'game', chat: 'chat', mic: 'mic', microphone: 'mic', sound: 'mix' })[name.toLowerCase()] || ['game', 'chat', 'mic'][i] || 'media';
+const percent = v => `${Math.round(v * 100)}%`;
 const limit = (v, a, b) => Math.max(a, Math.min(b, v));
 
 /// Calls `move` with the way since the press, until the button is up.
@@ -53,7 +54,7 @@ export async function play(c) {
   const swap = (b, name, label) => { b.replaceChildren(icon(name)); b.ariaLabel = b.title = label; };
   const go = square('pause', 'Pause', toggle, 'play main');
   video.onplay = video.onpause = () => swap(go, video.paused ? 'play' : 'pause', video.paused ? 'Play' : 'Pause');
-  const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: 'Volume of the player', oninput: v => { player.volume = v; player.muted = false; level(); } });
+  const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: 'Volume of the player', write: percent, oninput: v => { player.volume = v; player.muted = false; level(); } });
   const mute = square('sound', 'Mute playback', () => { player.muted = !player.muted; level(); });
   const level = () => {
     swap(mute, player.muted ? 'muted' : 'sound', player.muted ? 'Unmute playback' : 'Mute playback');
@@ -210,13 +211,13 @@ export async function play(c) {
     const names = info.sounds.map((s, i) => ({ channel: kind(s, i), i }));
     left.replaceChildren(make('div', { className: 'number' }, time, whole), make('div', { className: 'name' }, 'Clip'),
       ...names.map(({ channel, i }) => {
-        const loud = slider({ least: 0, most: 1.5, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: `Volume of ${NAMES[channel] || 'the sound'}`, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
+        const loud = slider({ least: 0, most: 1.5, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: `Volume of ${NAMES[channel] || 'the sound'}`, write: percent, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
         loud.ondblclick = () => { loud.set(1); loud.oninput(); };
         const quiet = square('sound', 'Mute', () => { e.muted[i] = !e.muted[i]; show(); changed(); });
         const show = () => { swap(quiet, e.muted[i] ? 'muted' : 'sound', `${e.muted[i] ? 'Unmute' : 'Mute'} ${NAMES[channel] || 'the sound'}`); quiet.ariaPressed = !!e.muted[i]; mix(i); if (waves[i]) waves[i].style.scale = `1 ${e.muted[i] ? 0 : Math.min(1.5, e.gains[i] ?? 1)}`; };
         waves[i] ||= make('canvas');
         show();
-        return make('div', { className: 'name sound', data: { channel } }, text('cut', NAMES[channel] || `Sound ${i + 1}`), make('div', {}, quiet, loud));
+        return make('div', { className: 'name sound', data: { channel } }, make('div', {}, text('cut', NAMES[channel] || `Sound ${i + 1}`), loud.out), make('div', {}, quiet, loud));
       }),
       ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), adding, file);
     lanes.replaceChildren(ruler, make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
@@ -294,7 +295,7 @@ export async function play(c) {
   const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: 'Trim the clip first', onclick: async () => { await flush(); await saveTrim(c); } }, 'Save trim');
   const shareIt = async () => { video.pause(); await flush(); await share(c, seconds); };
   const more = square('more', 'More', () => menu(more, [['Share to...', 'share', shareIt], ['Export', 'bring', async () => { await flush(); exportClip(c, seconds); }], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', async () => { await retitle(c); title.value = c.label; }], ['Open file location', 'folder', () => reveal(c)], null,
-    ['Undo all edits', 'reset', () => { c.edit = undefined; clearTimeout(dirty); dirty = undefined; edit(c, { edit: {} }).then(() => play(c)); }, { off: !isEdited(e) }], ['Delete', 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else fill(); } }, { bad: true }]]), 'square');
+    ['Undo all edits', 'reset', () => { c.edit = undefined; clearTimeout(dirty); dirty = undefined; edit(c, { edit: {} }).then(() => play(c)); }, { off: !isEdited(e) }], ['Delete', 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
   const title = make('input', { type: 'text', value: c.label, ariaLabel: 'Title', maxLength: 80 });
   title.onchange = () => edit(c, { title: title.value.trim() }).then(() => { title.value = c.label; });
   const about = make('textarea', { value: c.description || '', rows: 3, placeholder: 'Type description here', ariaLabel: 'Description', maxLength: 2000 });
@@ -328,15 +329,16 @@ export async function play(c) {
     removeEventListener('shared', onShared);
     box.remove();
   }
-  const close = () => { leave(); fill(); };
+  const close = () => { leave(); fill(); dispatchEvent(new Event('watched')); };
   const box = make('div', { id: 'viewer', role: 'dialog', ariaLabel: c.label, tabIndex: -1, className: localStorage.folded ? 'folded' : '' },
     make('header', {}, nav('previous', 'Previous clip', -1), nav('next', 'Next clip', 1), text('', c.date.toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: 'Open file location', onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', 'Close', close)),
     screen, fold, aside,
-    make('div', { className: 'controls' }, make('div', { className: 'left' }, loud),
+    make('div', { className: 'controls' }, make('div', { className: 'left' }, loud, loud.out),
       make('div', {}, snapshot, mute, square('back', 'Go to start', () => jump(e.from)), square('stepback', 'Step back one frame (,)', () => frame(-1)), go, square('step', 'Step forward one frame (.)', () => frame(1)), square('forward', 'Go to end', () => { video.pause(); jump(end() - 0.5 / fps); }), full),
       make('div', { className: 'right' }, saveButton, make('button', { className: 'main', icon: 'share', onclick: shareIt }, 'Share clip'), more)),
     timeline);
   box.leave = leave;
+  box.close = close;
   const turn = n => { player.volume = limit(Math.round((player.volume + n) * 20) / 20, 0, 1); player.muted = false; level(); };
   box.onkeydown = ev => {
     if (ev.ctrlKey || ev.altKey || ev.target.matches('input:not([type=range]), textarea, select') || ev.key === ' ' && ev.target.matches('button, summary') || ev.target.matches('input[type=range]') && ev.key.startsWith('Arrow')) return;

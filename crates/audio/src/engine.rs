@@ -3,7 +3,7 @@
 //! There is one session for each device in use, with a thread of its own that follows the clock of that device. A channel
 //! plays on one device, so nothing has to pass between two clocks, and with a single device there is a single session.
 use crate::{
-    device::{self, Choice, Com, Device},
+    device::{self, Choice, Com, Device, Gauge},
     mix::{Source, LEAD, PACKET, SPARE},
 };
 use rustysteel_common::log;
@@ -212,6 +212,12 @@ fn supervise(shared: &Arc<Shared>) {
     };
     let mut sessions: Vec<Session> = vec![];
     let mut waits: Vec<Wait> = vec![];
+    let mut watch = match device::Watch::new() {
+        Ok(w) => w,
+        Err(e) => return log!("sound: {e}"),
+    };
+    let mut all = vec![];
+    let mut sliders: Vec<(usize, Gauge)> = vec![];
     let mut said = String::new();
     let mut say = |s: String| {
         if s != said {
@@ -221,16 +227,25 @@ fn supervise(shared: &Arc<Shared>) {
     };
     while !shared.stop.load(Relaxed) {
         let (outputs, channels) = (lock(&shared.outputs).clone(), lock(&shared.channels).clone());
-        let (wanted, main) = match device::list() {
-            Ok(all) => (setups(&all, &channels, &outputs), device::pick(&all, &outputs).map(|d| d.id.clone())),
-            Err(e) => {
-                say(format!("cannot list devices: {e}"));
-                std::thread::park_timeout(LOOK);
-                continue;
+        let changed = watch.changed();
+        if changed {
+            match device::list() {
+                Ok(a) => all = a,
+                Err(e) => {
+                    say(format!("cannot list devices: {e}"));
+                    watch.doubt();
+                    std::thread::park_timeout(LOOK);
+                    continue;
+                }
             }
-        };
-        for (i, id) in wanted.iter().flat_map(|w| &w.sources) {
-            if let Ok((_, db, _)) = device::volume(id) {
+        }
+        let (wanted, main) = (setups(&all, &channels, &outputs), device::pick(&all, &outputs).map(|d| d.id.clone()));
+        if changed {
+            let sources = wanted.iter().flat_map(|w| &w.sources);
+            sliders = sources.filter_map(|(i, id)| Some((*i, Gauge::new(id).ok()?))).collect();
+        }
+        for (i, gauge) in &sliders {
+            if let Ok(db) = gauge.decibels() {
                 shared.sliders[*i].store(db.to_bits(), Relaxed);
             }
         }
@@ -245,6 +260,7 @@ fn supervise(shared: &Arc<Shared>) {
             let old = waits.iter().position(|w| w.device == device).map(|i| waits.swap_remove(i).delay);
             if let Some(why) = s.end() {
                 say(why);
+                watch.doubt();
                 // A device that keeps failing is tried less and less often.
                 let delay = if long { LOOK } else { (old.unwrap_or(LOOK / 2) * 2).min(SLOWEST) };
                 waits.push(Wait {
@@ -443,22 +459,32 @@ impl Input {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                 self.packets.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
                 let mut left = frames as usize;
-                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                let x = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    None
+                } else {
+                    // One broken sample from a program would stay in the filters for good.
+                    Some(std::slice::from_raw_parts(data as *const [f32; CHANNELS], left)).filter(|x| sane(x))
+                };
+                if let Some(x) = x {
+                    peak.fetch_max(loudest(x).to_bits(), Relaxed);
+                    self.source.push(x);
+                } else {
                     while left > 0 {
                         let n = left.min(PACKET);
                         self.source.push(&QUIET[..n]);
                         left -= n;
                     }
-                } else {
-                    let x = std::slice::from_raw_parts(data as *const [f32; CHANNELS], left);
-                    peak.fetch_max(loudest(x).to_bits(), Relaxed);
-                    self.source.push(x);
                 }
                 self.packets.ReleaseBuffer(frames)?;
             }
         }
         Ok(())
     }
+}
+
+/// False for sound with numbers that no program means to play: not a number, infinite, or far too loud.
+pub(crate) fn sane<const N: usize>(x: &[[f32; N]]) -> bool {
+    x.iter().flatten().fold(true, |all, v| all & (v.abs() < 1000.0))
 }
 
 fn loudest<const N: usize>(x: &[[f32; N]]) -> f32 {
@@ -617,6 +643,13 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_samples() {
+        let with = |v: f32| sane(&[[0.0, 0.5], [v, -1.5]]);
+        assert!(with(0.0) && with(-9.0));
+        assert!(!with(f32::NAN) && !with(f32::INFINITY) && !with(f32::NEG_INFINITY) && !with(1e30));
+    }
 
     fn devices() -> Vec<Device> {
         let d = |id: &str, name: &str, adapter: &str| Device {

@@ -97,15 +97,21 @@ pub struct Encoding {
     pub high: bool,
 }
 
+impl Codec {
+    fn id(self) -> GUID {
+        match self {
+            Self::H264 => MFVideoFormat_H264,
+            Self::Hevc => MFVideoFormat_HEVC,
+            Self::Av1 => MFVideoFormat_AV1,
+        }
+    }
+}
+
 /// The hardware encoder for a codec. `refused` hears of options that it does not know.
 pub fn encoder(manager: &IMFDXGIDeviceManager, e: &Encoding, refused: impl Fn(String)) -> Result<IMFTransform> {
     // SAFETY: plain Media Foundation calls. The list is freed as documented, and its members are owned here.
     unsafe {
-        let codec = match e.codec {
-            Codec::H264 => MFVideoFormat_H264,
-            Codec::Hevc => MFVideoFormat_HEVC,
-            Codec::Av1 => MFVideoFormat_AV1,
-        };
+        let codec = e.codec.id();
         let wanted = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
             guidSubtype: codec,
@@ -122,61 +128,78 @@ pub fn encoder(manager: &IMFDXGIDeviceManager, e: &Encoding, refused: impl Fn(St
         if list.is_null() || n == 0 {
             return Err(Error::new(MF_E_NOT_FOUND, format!("no hardware encoder for {:?}", e.codec)));
         }
-        let mut found: Vec<IMFActivate> = std::slice::from_raw_parts_mut(list, n as usize)
+        let found: Vec<IMFActivate> = std::slice::from_raw_parts_mut(list, n as usize)
             .iter_mut()
             .filter_map(Option::take)
             .collect();
         CoTaskMemFree(Some(list.cast()));
-        let enc: IMFTransform = found.remove(0).ActivateObject()?;
-        let attr = enc.GetAttributes()?;
-        attr.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
-        if e.rate == Rate::Live {
-            let _ = attr.SetUINT32(&MF_LOW_LATENCY, 1);
-        }
-        enc.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
-        let bitrate = e.kbps * 1000;
-        let mut options = vec![
-            // Constant would cap key frames too, and on a still screen that blurs one picture every second.
-            (
-                CODECAPI_AVEncCommonRateControlMode,
-                eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
-            ),
-            (CODECAPI_AVEncCommonMeanBitRate, bitrate),
-            (CODECAPI_AVEncCommonMaxBitRate, bitrate / 2 * 3),
-            (CODECAPI_AVEncMPVDefaultBPictureCount, 0),
-        ];
-        options.push((CODECAPI_AVEncMPVGOPSize, e.key_every));
-        let api: ICodecAPI = enc.cast()?;
-        for (key, v) in options {
-            if let Err(e) = api.SetValue(&key, &VARIANT::from(v)) {
-                refused(format!("encoder option {key:?} refused: {e}"));
+        // With two graphics chips in the PC there are encoders of both, and only those of our device can take its pictures.
+        let mut result = Err(Error::from(MF_E_NOT_FOUND));
+        for f in found {
+            result = f
+                .ActivateObject::<IMFTransform>()
+                .and_then(|enc| set_up(&enc, manager, e, &refused).map(|()| enc));
+            match &result {
+                Ok(_) => break,
+                Err(e) => refused(format!("an encoder cannot be used: {e}")),
             }
         }
-        let (w, h) = e.size;
-        let ty = |sub: &GUID| -> Result<IMFMediaType> {
-            let t = MFCreateMediaType()?;
-            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            t.SetGUID(&MF_MT_SUBTYPE, sub)?;
-            t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
-            t.SetUINT64(&MF_MT_FRAME_RATE, (e.fps.0 as u64) << 32 | e.fps.1 as u64)?;
-            t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
-            t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
-            t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
-            t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
-            t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-            Ok(t)
-        };
-        let output = ty(&codec)?;
-        output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-        if e.codec == Codec::H264 {
-            let profile = if e.high { eAVEncH264VProfile_High } else { eAVEncH264VProfile_Main };
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
-        }
-        enc.SetOutputType(0, &output, 0)?;
-        enc.SetInputType(0, &ty(&MFVideoFormat_NV12)?, 0)?;
-        Ok(enc)
+        result
     }
+}
+
+/// # Safety
+/// `enc` must be new, and used on this thread.
+unsafe fn set_up(enc: &IMFTransform, manager: &IMFDXGIDeviceManager, e: &Encoding, refused: &impl Fn(String)) -> Result<()> {
+    let codec = e.codec.id();
+    let attr = enc.GetAttributes()?;
+    attr.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+    if e.rate == Rate::Live {
+        let _ = attr.SetUINT32(&MF_LOW_LATENCY, 1);
+    }
+    enc.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
+    let bitrate = e.kbps * 1000;
+    let mut options = vec![
+        // Constant would cap key frames too, and on a still screen that blurs one picture every second.
+        (
+            CODECAPI_AVEncCommonRateControlMode,
+            eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
+        ),
+        (CODECAPI_AVEncCommonMeanBitRate, bitrate),
+        (CODECAPI_AVEncCommonMaxBitRate, bitrate / 2 * 3),
+        (CODECAPI_AVEncMPVDefaultBPictureCount, 0),
+    ];
+    options.push((CODECAPI_AVEncMPVGOPSize, e.key_every));
+    let api: ICodecAPI = enc.cast()?;
+    for (key, v) in options {
+        if let Err(e) = api.SetValue(&key, &VARIANT::from(v)) {
+            refused(format!("encoder option {key:?} refused: {e}"));
+        }
+    }
+    let (w, h) = e.size;
+    let ty = |sub: &GUID| -> Result<IMFMediaType> {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, sub)?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, (e.fps.0 as u64) << 32 | e.fps.1 as u64)?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+        Ok(t)
+    };
+    let output = ty(&codec)?;
+    output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
+    if e.codec == Codec::H264 {
+        let profile = if e.high { eAVEncH264VProfile_High } else { eAVEncH264VProfile_Main };
+        output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+    }
+    enc.SetOutputType(0, &output, 0)?;
+    enc.SetInputType(0, &ty(&MFVideoFormat_NV12)?, 0)?;
+    Ok(())
 }
 
 /// One finished packet, or `None` when the encoder only announced its output type.

@@ -11,6 +11,7 @@ mod sound;
 mod switcher;
 mod tray;
 
+use rustysteel_audio::{device::Com, takeover};
 use rustysteel_common::{
     config::Config,
     data_dir, instance,
@@ -33,12 +34,20 @@ fn main() {
         let _ = connect(&pipe_name(), Duration::from_secs(2)).and_then(|mut c| c.ask(&req));
         return;
     }
+    let _ = logging::init(&dir, "main");
     if std::env::args().any(|a| a == "--quit") {
+        // Nobody to quit. After a crash Sonar's effect may still be off, and an uninstall is the last chance to put it back.
+        if takeover::taken(&dir) {
+            match Com::new().map_err(std::io::Error::from).and_then(|_com| takeover::give_back(&dir)) {
+                Ok(n) => log!("gave {n} channels back to Sonar"),
+                Err(e) => log!("cannot give the channels back: {e}"),
+            }
+        }
         return;
     }
-    let _ = logging::init(&dir, "main");
     log!("starting {}", env!("CARGO_PKG_VERSION"));
     let (config, warning) = Config::load(&dir);
+    let known = warning.is_none();
     if let Some(w) = warning {
         log!("{w}");
     }
@@ -46,7 +55,12 @@ fn main() {
         Ok(s) => s,
         Err(e) => return log!("cannot open the pipe: {e}"),
     };
-    if let Err(e) = autostart::apply(config.general.start_with_windows) {
+    // Without the settings nobody knows what the user wants.
+    if let Err(e) = if known {
+        autostart::apply(config.general.start_with_windows)
+    } else {
+        Ok(())
+    } {
         log!("autostart: {e}");
     }
     let app = Arc::new(app::App::new(dir, config));

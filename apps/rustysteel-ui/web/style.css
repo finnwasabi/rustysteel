@@ -92,9 +92,15 @@ input[type=checkbox]:checked::after { translate: 18px; background: var(--paper);
 input[type=checkbox]:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 /* --v is where the thumb is and --z where zero is, both from 0 to 1. */
-input[type=range] { --t: calc(11px + var(--v, 0) * (100% - 22px)); --o: calc(11px + var(--z, 0) * (100% - 22px)); appearance: none; flex: 1; min-width: 60px; height: 24px; margin: 0; background: none; }
-input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--track) min(var(--t), var(--o)), var(--c) min(var(--t), var(--o)) max(var(--t), var(--o)), var(--track) max(var(--t), var(--o))); }
-input[type=range]::-webkit-slider-thumb { appearance: none; width: 22px; height: 16px; margin-top: -6px; border-radius: 3px; border: 1px solid light-dark(#0a0a0a, #fff); background: linear-gradient(90deg, transparent 9px, light-dark(#fff, #000) 9px 11px, transparent 11px) var(--ink); box-shadow: 0 1px 4px #0006; }
+/* The cap of a slider: glass with a line in the colour of the channel. It lights up under the hand. */
+:root { --glass: linear-gradient(light-dark(#fff, #444), light-dark(#e2e2e2, #1c1c1c)); --rim: inset 0 0 0 1px light-dark(#0005, #fff6), inset 0 1.5px 0 light-dark(#fff, #fff5); }
+input[type=range] { --t: calc(9px + var(--v, 0) * (100% - 18px)); --glow: transparent; appearance: none; flex: 1; min-width: 60px; height: 28px; margin: 0; background: none; cursor: grab; }
+input[type=range]:hover { --glow: color-mix(in srgb, var(--c) 35%, transparent); }
+input[type=range]:active { --glow: color-mix(in srgb, var(--c) 70%, transparent); cursor: grabbing; }
+input[type=range]:disabled { --glow: transparent; cursor: default; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--track) min(var(--t), var(--o)), var(--c) min(var(--t), var(--o)) max(var(--t), var(--o)), var(--track) max(var(--t), var(--o))); }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 18px; height: 26px; margin-top: -10px; border-radius: 6px; background: linear-gradient(90deg, transparent 8px, var(--c) 8px 10px, transparent 10px), var(--glass); box-shadow: var(--rim), 0 0 10px 1px var(--glow), 0 2px 6px #0007; transition: box-shadow .15s; }
+input[type=range].middle { background: linear-gradient(var(--edge) 0 0) center / 2px 16px no-repeat; }
 input[type=range]:focus-visible { outline-offset: 0; border-radius: 4px; }
 input:is([type=range], [type=checkbox]):disabled { opacity: .4; }
 
@@ -191,15 +197,18 @@ main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; s
 .fader { position: relative; display: grid; justify-items: center; margin: 24px 0 8px; }
 .fader > * { grid-area: 1 / 1; height: 100%; }
 .slot { width: 8px; padding: 0; border-radius: 4px; background: var(--track); overflow: hidden; position: relative; margin: 0; }
-.slot { height: calc(100% - 24px); align-self: center; }
-.slot i { position: absolute; inset: 0; background: var(--c); transform-origin: bottom; scale: 1 0; }
-.scale { width: 92px; height: calc(100% - 24px); align-self: center; pointer-events: none; opacity: .9; background: repeating-linear-gradient(var(--track) 0 1px, transparent 1px calc((100% - 1px) / 10)); mask: linear-gradient(90deg, #000 14px, transparent 14px calc(100% - 14px), #000 0); }
-.fader input[type=range] { position: relative; writing-mode: vertical-lr; direction: rtl; width: 48px; min-width: 0; height: 100%; }
+.slot { height: calc(100% - 26px); align-self: center; }
+.slot :is(i, b) { position: absolute; inset: 0; background: var(--c); transform-origin: bottom; scale: 1 0; }
+/* How far the fader is up. The sound that moves on top of it is in the full colour. */
+.slot b { background: color-mix(in oklab, var(--c) 45%, var(--track)); }
+.scale { width: 92px; height: calc(100% - 26px); align-self: center; pointer-events: none; opacity: .9; background: repeating-linear-gradient(var(--track) 0 1px, transparent 1px calc((100% - 1px) / 10)); mask: linear-gradient(90deg, #000 14px, transparent 14px calc(100% - 14px), #000 0); }
+.fader input[type=range] { position: relative; writing-mode: vertical-lr; direction: rtl; width: 56px; min-width: 0; height: 100%; }
 .fader input[type=range]::-webkit-slider-runnable-track { width: 8px; height: 100%; background: none; }
-.fader input[type=range]::-webkit-slider-thumb { width: 40px; height: 24px; margin: 0 0 0 -16px; border-radius: 4px; background: linear-gradient(transparent 10px, light-dark(#fff, #000) 10px 12px, transparent 12px) var(--ink); box-shadow: 0 0 0 4px var(--panel), 0 3px 8px #0008; }
+.fader input[type=range]::-webkit-slider-thumb { width: 46px; height: 26px; margin: 0 0 0 -19px; border-radius: 8px; background: linear-gradient(transparent 12px, var(--c) 12px 14px, transparent 14px), var(--glass); box-shadow: var(--rim), 0 0 0 4px var(--panel), 0 0 16px 4px var(--glow), 0 6px 14px #0008; }
 .fader input[type=range]:focus-visible { outline: none; }
 .fader input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--ink); }
-.strip.muted .slot i { opacity: .3; }
+.strip.muted .slot i { opacity: 0; }
+.strip.muted .slot b { background: var(--edge); }
 .level { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .level output { min-width: 46px; font-size: 24px; line-height: 32px; font-weight: 600; font-stretch: 112%; }
 .strip.muted .level output { color: var(--dim); }
@@ -218,7 +227,9 @@ main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; s
 .shortcuts label { display: grid; gap: 6px; font-size: 13px; color: var(--dim); }
 .shortcuts input { width: 100%; color: var(--ink); }
 #chatmix { grid-column: 2 / span 2; grid-row: 2; display: grid; grid-template-columns: 20px 1fr 20px; align-items: center; gap: 14px; margin: 0 1px 0 0; padding: 12px 20px; background: var(--panel); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; }
-#chatmix h3 { grid-column: 1 / -1; text-align: center; font-size: 13px; line-height: 16px; }
+#chatmix h3 { grid-column: 1 / -1; display: flex; justify-content: center; gap: 8px; font-size: 13px; line-height: 16px; }
+#chatmix output { color: var(--dim); font-weight: 500; }
+#chatmix[data-channel] output, #chatmix[data-channel=game] .icon:first-of-type, #chatmix[data-channel=chat] .icon:last-of-type { color: var(--c); }
 
 .knob { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .knob + h3 { margin-top: 12px; }
@@ -301,8 +312,10 @@ main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; s
 .spacebar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .space .spacebar + p { margin-top: 12px; min-height: 40px; }
 .space .slide, .panel .segments + .slide { max-width: 520px; margin-top: 16px; }
-.ends { display: grid; grid-template-columns: 1fr auto; gap: 6px; max-width: 520px; font-size: 13px; color: var(--dim); }
+.ends { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; max-width: 520px; font-size: 13px; color: var(--dim); }
 .ends input { grid-column: 1 / -1; width: 100%; }
+.ends output { color: var(--ink); }
+.ends :last-child { text-align: right; }
 .panel .body > p { margin-bottom: 16px; }
 
 /* Voice: Mic and Chat */

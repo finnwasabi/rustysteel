@@ -3,7 +3,7 @@ use rustysteel_audio::{
     device::{self, Com},
     routing::Router,
 };
-use rustysteel_common::ipc::{connect, Conn, Request, Response, Status};
+use rustysteel_common::ipc::{connect, pipe_name, Conn, Request, Response, Status};
 use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -40,7 +40,7 @@ impl Run {
     }
 
     fn connect(&self) -> Conn {
-        connect(&format!(r"\\.\pipe\RustySteelGG-{}", self.name), WAIT).unwrap()
+        connect(&pipe_name().replace("RustySteelGG", &format!("RustySteelGG-{}", self.name)), WAIT).unwrap()
     }
 }
 
