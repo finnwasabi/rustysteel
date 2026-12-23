@@ -45,6 +45,15 @@ pub enum Request {
         config: Config,
     },
     RestartCapture,
+    SaveClip,
+    /// Sent by the capture process: the game being recorded, if any.
+    Recording {
+        game: Option<String>,
+    },
+    /// Sent by the capture process after a save.
+    ClipSaved {
+        result: Result<String, String>,
+    },
     OpenUi,
     Quit,
 }
@@ -53,10 +62,18 @@ pub enum Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Ok,
-    Config { config: Config },
-    Status { status: Status },
+    Config {
+        config: Config,
+    },
+    Status {
+        status: Status,
+    },
     Stop,
-    Error { message: String },
+    /// Answer to `Poll`: write the clip now.
+    SaveClip,
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +82,8 @@ pub struct Status {
     pub uptime_seconds: u64,
     pub capture_pid: Option<u32>,
     pub capture_restarts: u32,
+    pub game: Option<String>,
+    pub last_clip: Option<Result<String, String>>,
 }
 
 pub fn pipe_name() -> String {

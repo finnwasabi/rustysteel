@@ -25,6 +25,27 @@ pub struct Capture {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// Saves the last `clip_seconds`, for example `Alt+F9`.
+    pub save_hotkey: String,
+    /// Empty means `Videos\RustySteelGG`.
+    pub clip_dir: String,
+    pub microphone: bool,
+    /// Apps recorded on the chat track.
+    pub chat_apps: Vec<String>,
+    /// Executables to record besides the games that are recognised by their folder.
+    pub extra_games: Vec<String>,
+    pub ignored_games: Vec<String>,
+}
+
+impl Capture {
+    /// Values the encoder can work with, whatever the file says.
+    pub fn checked(mut self) -> Self {
+        self.clip_seconds = self.clip_seconds.clamp(5, 600);
+        self.height = self.height.clamp(360, 2160) & !1;
+        self.fps = self.fps.clamp(15, 240);
+        self.bitrate_kbps = self.bitrate_kbps.clamp(1_000, 150_000);
+        self
+    }
 }
 
 impl Default for Capture {
@@ -35,6 +56,12 @@ impl Default for Capture {
             height: 1080,
             fps: 60,
             bitrate_kbps: 20_000,
+            save_hotkey: "Alt+F9".into(),
+            clip_dir: String::new(),
+            microphone: true,
+            chat_apps: vec!["Discord.exe".into()],
+            extra_games: vec![],
+            ignored_games: vec!["wallpaper32.exe".into(), "wallpaper64.exe".into()],
         }
     }
 }

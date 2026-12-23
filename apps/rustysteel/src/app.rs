@@ -29,6 +29,9 @@ pub struct App {
     restart_capture: AtomicBool,
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
+    save_clip: AtomicBool,
+    game: Mutex<Option<String>>,
+    last_clip: Mutex<Option<Result<String, String>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -48,6 +51,9 @@ impl App {
             restart_capture: AtomicBool::new(false),
             capture_pid: AtomicU32::new(0),
             capture_restarts: AtomicU32::new(0),
+            save_clip: AtomicBool::new(false),
+            game: Mutex::new(None),
+            last_clip: Mutex::new(None),
         }
     }
 
@@ -61,6 +67,9 @@ impl App {
         new.save(&self.dir)?;
         if new.general.start_with_windows != cur.general.start_with_windows {
             autostart::apply(new.general.start_with_windows)?;
+        }
+        if new.capture != cur.capture {
+            self.restart_capture(); // it reads its settings once, at start
         }
         *cur = new;
         Ok(())
@@ -102,6 +111,8 @@ impl App {
             uptime_seconds: self.started.elapsed().as_secs(),
             capture_pid: Some(self.capture_pid.load(SeqCst)).filter(|p| *p != 0),
             capture_restarts: self.capture_restarts.load(SeqCst),
+            game: lock(&self.game).clone(),
+            last_clip: lock(&self.last_clip).clone(),
         }
     }
 
@@ -141,12 +152,30 @@ impl App {
                     Response::Ok
                 }
                 Request::Poll if self.stopping.load(SeqCst) || self.capture_should_stop(role) => Response::Stop,
+                Request::Poll if role == Some(Role::Capture) && self.save_clip.swap(false, SeqCst) => Response::SaveClip,
                 Request::Poll => Response::Ok,
                 Request::Status => Response::Status { status: self.status() },
                 Request::GetConfig => Response::Config { config: self.config() },
                 Request::SetConfig { config } => done(self.set_config(config)),
                 Request::RestartCapture => {
                     self.restart_capture();
+                    Response::Ok
+                }
+                Request::SaveClip if lock(&self.game).is_none() => Response::Error {
+                    message: "no game is being recorded".into(),
+                },
+                Request::SaveClip => {
+                    self.save_clip.store(true, SeqCst);
+                    Response::Ok
+                }
+                Request::Recording { game } => {
+                    log!("recording: {game:?}");
+                    *lock(&self.game) = game;
+                    Response::Ok
+                }
+                Request::ClipSaved { result } => {
+                    log!("clip: {result:?}");
+                    *lock(&self.last_clip) = Some(result);
                     Response::Ok
                 }
                 Request::OpenUi => done(self.open_ui()),
@@ -178,6 +207,8 @@ impl App {
                 let born = Instant::now();
                 let result = self.start("rustysteel-capture.exe").map(|c| self.watch(c));
                 self.capture_pid.store(0, SeqCst);
+                *lock(&self.game) = None;
+                self.save_clip.store(false, SeqCst);
                 match result {
                     Ok(true) => {
                         delay = Duration::from_millis(500);

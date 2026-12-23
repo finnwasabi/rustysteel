@@ -21,6 +21,9 @@ async function refresh() {
     $('version').textContent = s.version;
     $('pid').textContent = s.capture_pid ? `running, pid ${s.capture_pid}` : 'not running';
     $('restarts').textContent = s.capture_restarts;
+    $('game').textContent = s.game || 'no game running';
+    $('clip').textContent = s.last_clip ? s.last_clip.Ok || `failed: ${s.last_clip.Err}` : 'none yet';
+    $('save').disabled = !s.game;
     problem();
   } catch (e) {
     problem(`Cannot reach the background process: ${e}`);
@@ -42,6 +45,8 @@ async function change(edit) {
 
 $('autostart').onchange = e => change(c => { c.general.start_with_windows = e.target.checked; });
 $('capture').onchange = e => change(c => { c.capture.enabled = e.target.checked; });
+
+$('save').onclick = () => ask({ type: 'save_clip' }).then(refresh, e => problem(`Clip not saved: ${e}`));
 
 for (const b of document.querySelectorAll('nav button')) {
   b.onclick = () => {

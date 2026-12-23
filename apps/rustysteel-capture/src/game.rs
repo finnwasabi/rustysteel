@@ -1,0 +1,165 @@
+//! Decides which window is a game, from the folder of its executable. Only the path is read, never the game itself.
+use rustysteel_common::config::Capture;
+use windows::{
+    core::{BOOL, PWSTR},
+    Win32::{
+        Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE},
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible},
+    },
+};
+
+pub struct Game {
+    pub window: HWND,
+    pub pid: u32,
+    pub name: String,
+}
+
+/// Folders where stores install games, in lower case.
+const FOLDERS: [&str; 8] = [
+    r"\steamapps\common\",
+    r"\riot games\",
+    r"\epic games\",
+    r"\ubisoft game launcher\games\",
+    r"\xboxgames\",
+    r"\ea games\",
+    r"\gog galaxy\games\",
+    r"\battlestate games\",
+];
+/// Store programs that live in those folders.
+const NOT_GAMES: [&str; 6] = [
+    r"\riot client\",
+    r"\epic games\launcher\",
+    r"\epic games\epic online services\",
+    r"\riot vanguard\",
+    r"\steamworks shared\",
+    r"\redist",
+];
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('\\').next().unwrap_or(path)
+}
+
+fn listed(list: &[String], exe: &str) -> bool {
+    list.iter().any(|n| n.eq_ignore_ascii_case(exe))
+}
+
+/// Games known by folder must have been in front once. Names the user added count at any time.
+pub fn is_game(path: &str, in_front: bool, cfg: &Capture) -> bool {
+    let exe = file_name(path);
+    if listed(&cfg.ignored_games, exe) {
+        return false;
+    }
+    if listed(&cfg.extra_games, exe) {
+        return true;
+    }
+    let low = path.to_lowercase();
+    in_front && FOLDERS.iter().any(|f| low.contains(f)) && !NOT_GAMES.iter().any(|f| low.contains(f))
+}
+
+/// `VALORANT-Win64-Shipping.exe` becomes `VALORANT`.
+pub fn title(path: &str) -> String {
+    let exe = file_name(path);
+    let mut s = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
+    for end in ["-Win64-Shipping", "-WinGDK-Shipping", "_Win64_Shipping", "-Win64"] {
+        s = s.strip_suffix(end).unwrap_or(s);
+    }
+    s.to_string()
+}
+
+pub fn process_path(pid: u32) -> Option<String> {
+    // SAFETY: the buffer and its length belong together, and the handle is closed here.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut b = [0u16; 1024];
+        let mut n = b.len() as u32;
+        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(p);
+        r.ok()?;
+        Some(String::from_utf16_lossy(&b[..n as usize]))
+    }
+}
+
+fn check(window: HWND, in_front: bool, cfg: &Capture) -> Option<Game> {
+    let mut r = RECT::default();
+    let mut pid = 0;
+    // SAFETY: a stale window handle only makes these calls fail.
+    unsafe {
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetClientRect(window, &mut r).is_err() {
+            return None;
+        }
+        GetWindowThreadProcessId(window, Some(&mut pid));
+    }
+    // Smaller windows are launchers and splash screens.
+    if r.right < 640 || r.bottom < 360 || pid == 0 {
+        return None;
+    }
+    let path = process_path(pid)?;
+    is_game(&path, in_front, cfg).then(|| Game {
+        window,
+        pid,
+        name: title(&path),
+    })
+}
+
+pub fn find(cfg: &Capture) -> Option<Game> {
+    // SAFETY: no preconditions.
+    if let Some(g) = check(unsafe { GetForegroundWindow() }, true, cfg) {
+        return Some(g);
+    }
+    if cfg.extra_games.is_empty() {
+        return None;
+    }
+    extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the vector below, alive for the whole enumeration.
+        unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
+        TRUE
+    }
+    let mut all: Vec<HWND> = vec![];
+    // SAFETY: the callback only runs during this call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+    all.into_iter().find_map(|h| check(h, false, cfg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_decide() {
+        let c = Capture::default();
+        let valorant = r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe";
+        assert!(is_game(valorant, true, &c));
+        assert!(!is_game(valorant, false, &c));
+        assert!(is_game(
+            r"D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
+            true,
+            &c
+        ));
+        for no in [
+            r"C:\Riot Games\Riot Client\UX\RiotClientUx.exe",
+            r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"D:\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe",
+        ] {
+            assert!(!is_game(no, true, &c), "{no}");
+        }
+    }
+
+    #[test]
+    fn user_lists_win() {
+        let c = Capture {
+            extra_games: vec!["My.exe".into()],
+            ignored_games: vec!["CS2.exe".into()],
+            ..Default::default()
+        };
+        assert!(is_game(r"C:\x\my.EXE", false, &c));
+        assert!(!is_game(r"D:\steamapps\common\cs\cs2.exe", true, &c));
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(title(r"C:\a\VALORANT-Win64-Shipping.exe"), "VALORANT");
+        assert_eq!(title("cs2.exe"), "cs2");
+    }
+}
