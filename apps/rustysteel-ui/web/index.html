@@ -36,13 +36,27 @@
       <div id="extras"></div>
     </div>
   </section>
-  <section id="moments" hidden><h1>Moments</h1><dl><dt>Recording</dt><dd id="game"></dd><dt>Last clip</dt><dd id="clip"></dd></dl><button id="save">Save clip</button><p class="note">The clip library is not built yet.</p></section>
+  <section id="moments" hidden><h1>Moments</h1><dl><dt>Recording</dt><dd id="game"></dd><dt>Last clip</dt><dd id="clip"></dd></dl><button id="save">Save clip</button>
+    <h2>Recording</h2>
+    <label class="row"><span>Clip length, seconds</span><input type="number" min="5" max="600" data-capture="clip_seconds"></label>
+    <label class="row"><span>Height</span><select data-capture="height"><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option><option value="2160">2160p</option></select></label>
+    <label class="row"><span>Frames a second</span><select data-capture="fps"><option>30</option><option>60</option><option>120</option></select></label>
+    <label class="row"><span>Bitrate, Mbit/s</span><input type="number" min="1" max="150" data-capture="bitrate_kbps" data-scale="1000"></label>
+    <p class="note" id="clipsize"></p>
+    <label class="row"><span>Key that saves a clip</span><input type="text" readonly data-key="capture.save_hotkey"></label>
+    <label class="row"><span>Record the microphone</span><input type="checkbox" data-capture="microphone"></label>
+    <label class="row"><span>Sound and message when saved</span><input type="checkbox" data-capture="notify"></label>
+    <label class="row"><span>Folder, empty for Videos</span><input type="text" data-capture="clip_dir"></label>
+    <p class="note">The clip library is not built yet. A change here starts recording anew, so the last seconds are lost.</p></section>
   <section id="settings" hidden>
     <h1>Settings</h1>
     <label class="row"><span>Start with Windows</span><input type="checkbox" id="autostart"></label>
     <label class="row"><span>Capture process</span><input type="checkbox" id="capture"></label>
     <label class="row"><span>Play sound on</span><select id="output"></select></label>
     <label class="row"><span>Head for virtual surround</span><select id="head"></select></label>
+    <label class="row"><span>Key for Master up</span><input type="text" readonly data-key="sound.master_up"></label>
+    <label class="row"><span>Key for Master down</span><input type="text" readonly data-key="sound.master_down"></label>
+    <label class="row"><span>Key for Master mute</span><input type="text" readonly data-key="sound.master_mute"></label>
     <label class="row"><span>Copy presets from SteelSeries Sonar</span><button id="import" type="button">Import</button></label>
     <p class="note" id="imported" role="status"></p>
     <dl><dt>Version</dt><dd id="version"></dd><dt>Capture process</dt><dd id="pid"></dd><dt>Unexpected restarts</dt><dd id="restarts"></dd></dl>

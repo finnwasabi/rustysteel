@@ -31,6 +31,8 @@ pub struct Capture {
     /// Empty means `Videos\RustySteelGG`.
     pub clip_dir: String,
     pub microphone: bool,
+    /// Sound and message when a clip is saved
+    pub notify: bool,
     /// Apps recorded on the chat track.
     pub chat_apps: Vec<String>,
     /// Executables to record besides the games that are recognised by their folder.
@@ -115,6 +117,7 @@ impl Default for Capture {
             save_hotkey: "Alt+F9".into(),
             clip_dir: String::new(),
             microphone: true,
+            notify: true,
             chat_apps: vec!["Discord.exe".into()],
             extra_games: vec![],
             ignored_games: vec!["wallpaper32.exe".into(), "wallpaper64.exe".into()],

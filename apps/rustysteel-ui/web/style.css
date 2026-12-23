@@ -24,10 +24,12 @@ h2 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; }
 header, .switch, .bar { display: flex; align-items: center; gap: 12px; }
 header { justify-content: space-between; }
 header h1 { margin: 0; }
-select, input[type=number], .bar button, .row button, .strip button { font: inherit; color: #fff; background: #000; border: 1px solid #5c5c5c; border-radius: 6px; padding: 7px 10px; }
+select, input[type=number], input[type=text], .bar button, .row button, .strip button { font: inherit; color: #fff; background: #000; border: 1px solid #5c5c5c; border-radius: 6px; padding: 7px 10px; }
 button:not(:disabled), select { cursor: pointer; }
 .bar button:disabled { color: var(--dim); border-color: var(--line); }
 .row select { max-width: 280px; }
+.row input[type=number], .row input[type=text] { width: 180px; }
+input[readonly] { cursor: pointer; }
 input[type=range] { appearance: none; height: 22px; background: transparent; cursor: pointer; }
 input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #5c5c5c; }
 input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 8px; background: #fff; }

@@ -2,6 +2,7 @@
 use crate::{autostart, children::Job, sound::Sound, tray};
 use rustysteel_common::{
     config::{self, Config},
+    hotkey,
     ipc::{Conn, Request, Response, Role, Server, Status},
     log,
 };
@@ -68,6 +69,16 @@ impl App {
 
     /// Saves first, so memory and disk never disagree.
     pub fn set_config(&self, new: Config) -> std::io::Result<()> {
+        for key in [
+            &new.capture.save_hotkey,
+            &new.sound.master_up,
+            &new.sound.master_down,
+            &new.sound.master_mute,
+        ] {
+            if !key.is_empty() && hotkey::parse(key).is_none() {
+                return Err(std::io::Error::other(format!("not a hotkey: {key}")));
+            }
+        }
         let mut cur = lock(&self.config);
         new.save(&self.dir)?;
         if new.general.start_with_windows != cur.general.start_with_windows {
@@ -272,6 +283,9 @@ impl App {
                 }
                 Request::ClipSaved { result } => {
                     log!("clip: {result:?}");
+                    if self.config().capture.notify {
+                        tray::tell_clip(&result);
+                    }
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
                 }

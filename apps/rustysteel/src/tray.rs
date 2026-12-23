@@ -12,12 +12,13 @@ use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
             Shell::{
-                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
-                NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
+                Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
             },
             WindowsAndMessaging::*,
         },
@@ -53,6 +54,38 @@ pub fn quit() {
     // SAFETY: posting to a window that is already gone only fails.
     unsafe {
         let _ = PostMessageW(Some(HWND(WINDOW.load(SeqCst) as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Says that a clip was saved, or why not. Safe to call from any thread.
+pub fn tell_clip(result: &std::result::Result<String, String>) {
+    let (title, text) = match result {
+        Ok(path) => (
+            "Clip saved",
+            std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        ),
+        Err(e) => ("Clip not saved", e.clone()),
+    };
+    let mut note = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: HWND(WINDOW.load(SeqCst) as *mut _),
+        uID: 1,
+        uFlags: NIF_INFO,
+        // The sound below is heard in full screen games too, where Windows holds the message back.
+        dwInfoFlags: NIIF_NOSOUND,
+        ..Default::default()
+    };
+    let fill = |to: &mut [u16], from: &str| {
+        let room = to.len() - 1;
+        to.iter_mut().take(room).zip(from.encode_utf16()).for_each(|(t, f)| *t = f);
+    };
+    fill(&mut note.szInfoTitle, title);
+    fill(&mut note.szInfo, &text);
+    let sound = if result.is_ok() { w!("SystemAsterisk") } else { w!("SystemHand") };
+    // SAFETY: `note` is initialised with its size, and the sound name is static.
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &note);
+        let _ = PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
     }
 }
 
