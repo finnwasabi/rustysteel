@@ -226,7 +226,7 @@ impl<const N: usize> Cleaner<N> {
         past[ORDER - 1].copy_from_slice(&self.freqs[..BINS]);
         for (i, x) in self.freqs.iter_mut().enumerate() {
             let y = if i < BINS {
-                let w = todo.filters[i].chunks_exact(2);
+                let w = todo.filters[i].as_chunks::<2>().0.iter();
                 past.iter().zip(w).map(|(p, w)| p[i] * Complex32::new(w[0], w[1])).sum()
             } else {
                 *x * todo.gains[self.band[i] as usize]

@@ -49,8 +49,10 @@ impl Default for Net {
     fn default() -> Self {
         Self {
             w: PACKED[MATRICES..]
-                .chunks_exact(2)
-                .map(|b| half(u16::from_le_bytes([b[0], b[1]])))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| half(u16::from_le_bytes(*b)))
                 .collect(),
             fast: is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"),
         }
@@ -301,7 +303,7 @@ fn fma<const F: bool>(a: f32, b: f32, c: f32) -> f32 {
 #[inline(always)]
 fn dot<const F: bool>(a: &[f32], b: &[f32]) -> f32 {
     let mut s = [0f32; 16];
-    for (a, b) in a.chunks_exact(16).zip(b.chunks_exact(16)) {
+    for (a, b) in a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0) {
         for i in 0..16 {
             s[i] = fma::<F>(a[i], b[i], s[i]);
         }
@@ -380,7 +382,7 @@ fn join<const F: bool>(x: &[[f32; C]], y: &mut [[f32; C]], r: &mut Reader) {
 #[inline(always)]
 fn columns<const F: bool, const N: usize>(x: &[f32], w: &[f32], y: &mut [f32; N]) {
     let mut sum = *y;
-    for (x, w) in x.chunks_exact(4).zip(w.as_chunks::<N>().0.chunks_exact(4)) {
+    for (x, w) in x.as_chunks::<4>().0.iter().zip(w.as_chunks::<N>().0.as_chunks::<4>().0) {
         for i in 0..N {
             let far = fma::<F>(x[2], w[2][i], fma::<F>(x[3], w[3][i], sum[i]));
             sum[i] = fma::<F>(x[0], w[0][i], fma::<F>(x[1], w[1][i], far));
@@ -431,7 +433,7 @@ fn rows<const F: bool>(x: &[f32; H], w: &[u8], scale: &[f32], y: &mut [f32; 3 * 
     for (o, x) in whole.iter_mut().zip(x) {
         *o = (x * (8191.0 / top)) as i16;
     }
-    for ((w, scale), y) in w.chunks_exact(H).zip(scale).zip(y) {
+    for ((w, scale), y) in w.as_chunks::<H>().0.iter().zip(scale).zip(y) {
         let sum = if F {
             // SAFETY: `F` is set only where the CPU has AVX2.
             unsafe { whole_dot(&whole, w) }

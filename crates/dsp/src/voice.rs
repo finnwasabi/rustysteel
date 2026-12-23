@@ -263,7 +263,7 @@ impl<const N: usize> Gater<N> {
             // Peaks, falling back within 15 ms
             self.level = if top > self.level { top } else { self.level * 0.9986 };
             self.count += 1;
-            if self.count % 1024 == 0 {
+            if self.count.is_multiple_of(1024) {
                 self.now = self.now.min(self.level);
                 if self.count == 24 * 1024 {
                     self.count = 0;
@@ -333,7 +333,7 @@ impl<const N: usize> Stabiliser<N> {
             }
             self.count -= 1;
             // Straight steps of 16 samples would be heard on a pure tone, this follows them smoothly.
-            if self.count % 4 == 0 {
+            if self.count.is_multiple_of(4) {
                 self.linear += (db(self.gain as f64) as f32 - self.linear) * 0.25;
             }
             *x = x.map(|v| v * self.linear);

@@ -263,6 +263,7 @@ fn supervise(shared: &Arc<Shared>) {
     let mut session: Option<(Setup, JoinHandle<Result<()>>)> = None;
     let mut said = None;
     let mut wait = Instant::now();
+    let mut shown = wait;
     let mut delay = LOOK;
     while !shared.stop.load(Relaxed) {
         let (wanted, mut problem) = match Setup::find(shared) {
@@ -293,11 +294,11 @@ fn supervise(shared: &Arc<Shared>) {
                 session = Some((setup, std::thread::spawn(move || run(&s, &now))));
             }
         }
-        if problem.is_some() {
-            // A test cannot go on, and must not start by itself later.
-            shared.recording.store(false, Relaxed);
+        // A test cannot go on, and must not start by itself later. The reason stays for a while, or nobody would see it.
+        if problem.is_some() && shared.recording.swap(false, Relaxed) {
+            shown = Instant::now() + Duration::from_secs(5);
         }
-        if problem != said {
+        if problem != said && (problem.is_some() || session.is_some() || Instant::now() >= shown) {
             if let Some(p) = &problem {
                 log!("microphone: {p}");
             }
