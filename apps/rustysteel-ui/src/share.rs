@@ -16,6 +16,7 @@ use windows::{
             Ole::{CF_DIB, CF_HDROP, DROPEFFECT_COPY},
         },
         UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName, SHDoDragDrop, SHGetKnownFolderPath, ShellExecuteW, DROPFILES},
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -120,6 +121,10 @@ pub fn copy_picture(owner: HWND, png: &[u8], (w, h): (u32, u32), rows: &[u8]) ->
 pub fn drag(window: HWND, path: &Path) -> Result<bool> {
     // SAFETY: plain shell calls on the thread of the window, where OLE is ready.
     unsafe {
+        // Without a button it would be dropped at once on whatever is below the mouse.
+        if [VK_LBUTTON, VK_RBUTTON].iter().all(|k| GetAsyncKeyState(k.0 as i32) >= 0) {
+            return Ok(false);
+        }
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
         Ok(SHDoDragDrop(Some(window), &data, None, DROPEFFECT_COPY)?.0 != 0)

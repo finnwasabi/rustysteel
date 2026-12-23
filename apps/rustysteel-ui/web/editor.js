@@ -6,8 +6,8 @@ import { address, clock, details, discard, edit, fill, found, megabytes, retitle
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTrim, share, siteName } from './share.js';
 
-const NAMES = { game: 'Audio device', chat: 'Chat device', mic: 'Microphone' };
-const kind = (name, i) => ({ game: 'game', chat: 'chat', mic: 'mic', microphone: 'mic' })[name.toLowerCase()] || ['game', 'chat', 'mic'][i] || 'media';
+const NAMES = { game: 'Audio device', chat: 'Chat device', mic: 'Microphone', mix: 'Sound' };
+const kind = (name, i) => ({ game: 'game', chat: 'chat', mic: 'mic', microphone: 'mic', sound: 'mix' })[name.toLowerCase()] || ['game', 'chat', 'mic'][i] || 'media';
 const limit = (v, a, b) => Math.max(a, Math.min(b, v));
 
 /// Calls `move` with the way since the press, until the button is up.

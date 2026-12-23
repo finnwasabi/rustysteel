@@ -92,6 +92,7 @@ textarea::placeholder { color: var(--dim); }
 .job { position: fixed; left: 108px; bottom: 24px; z-index: 5; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 8px; width: 340px; padding: 12px 8px 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
 .job > div { display: flex; justify-content: space-between; gap: 12px; }
 .job > button { grid-area: 1 / 2 / 3; }
+dialog > .job { position: static; grid-column: 1 / -1; width: auto; margin-top: 16px; box-shadow: none; }
 progress { appearance: none; width: 100%; height: 4px; border: 0; }
 progress::-webkit-progress-bar { background: var(--track); border-radius: 2px; }
 progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; }

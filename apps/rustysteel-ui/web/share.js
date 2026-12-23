@@ -1,5 +1,4 @@
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
-import { icon } from './icons.js';
 import { choose, dialog, fail, invoke, make, menu, segments, square, text, toast } from './ui.js';
 import { address, clock, edit, library, megabytes, show } from './moments.js';
 
@@ -68,7 +67,10 @@ export async function run(label, build, purpose, name) {
   running = label;
   const bar = make('progress', { max: 1, value: 0, ariaLabel: label }), share = make('output', { textContent: '0%' });
   const box = make('div', { className: 'job', role: 'status' }, make('div', {}, make('h3', { textContent: label }), share), bar, square('close', 'Stop', () => invoke('stop_export')));
-  document.body.append(box);
+  // Below a dialog it could not be clicked, so it lives inside of it for as long as that is open.
+  const over = [...document.querySelectorAll('dialog[open]')].at(-1);
+  (over || document.body).append(box);
+  over?.addEventListener('close', () => { if (box.isConnected) document.body.append(box); });
   const progress = new window.__TAURI__.core.Channel();
   progress.onmessage = v => { bar.value = v; share.textContent = `${Math.round(v * 100)}%`; };
   try {
@@ -169,6 +171,9 @@ export function share(c, seconds) {
     return [make('header', {}, make('h2', { textContent: 'Share your clip' }), square('close', 'Close', () => close())), list, body];
   });
 }
+
+// A file that is dropped on the window would be opened instead of the page.
+for (const e of ['dragover', 'drop']) addEventListener(e, ev => { if (ev.dataTransfer.types.includes('Files')) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'none'; } });
 
 // Montage
 

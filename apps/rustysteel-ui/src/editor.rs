@@ -70,6 +70,13 @@ pub fn piece(path: &Path, track: usize, number: i64) -> io::Result<Vec<u8>> {
         .collect())
 }
 
+/// Runs something of Media Foundation or for pictures on a thread of its own. The threads of the window are used again by calls
+/// to the shell, which need another kind of COM.
+fn apart<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    let run = || rustysteel_media::start().map_err(io::Error::from).and_then(|()| work());
+    std::thread::scope(|s| s.spawn(run).join()).unwrap_or_else(|_| Err(io::Error::other("a picture could not be read")))
+}
+
 // Stickers
 
 fn stickers() -> PathBuf {
@@ -96,8 +103,7 @@ pub fn add_sticker(kind: &str, data: &[u8]) -> io::Result<String> {
     let path = sticker(&name)?;
     fs::create_dir_all(stickers())?;
     fs::write(&path, data)?;
-    rustysteel_media::start()?;
-    if let Err(e) = picture::read(&path) {
+    if let Err(e) = apart(|| picture::read(&path)) {
         let _ = fs::remove_file(&path);
         return Err(io::Error::other(format!("Windows cannot read this picture: {e}")));
     }
@@ -221,8 +227,7 @@ pub fn made(done: Done) -> Made {
 
 /// Saves a picture of a video. `rows` are red, green, blue and alpha.
 pub fn snapshot(folder: &Path, name: &str, size: (u32, u32), rows: &[u8]) -> io::Result<(PathBuf, Vec<u8>)> {
-    rustysteel_media::start()?;
-    let png = picture::png(size, rows)?;
+    let png = apart(|| picture::png(size, rows))?;
     fs::create_dir_all(folder)?;
     let path = free_name(folder, name, "png");
     fs::write(&path, &png)?;
