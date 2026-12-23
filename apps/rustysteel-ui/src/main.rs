@@ -230,8 +230,8 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
         "show" if std::env::var_os("RUSTYSTEEL_UNSEEN").is_some() => window
             .set_position(tauri::PhysicalPosition::new(-20_000, 0))
             .and_then(|()| window.hwnd())
-            // SAFETY: the window is ours and alive.
             .map(|h| {
+                // SAFETY: the window is ours and alive.
                 let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
             }),
         "show" => window.show().and_then(|()| window.set_focus()),

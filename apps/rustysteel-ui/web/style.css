@@ -425,7 +425,7 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .starred .icon { width: 16px; height: 16px; fill: currentColor; }
 
 /* The clips of a match */
-.review[open] { height: fit-content; max-height: 84vh; }
+.review[open] { height: fit-content; max-height: 84vh; overflow: hidden; }
 .match { overflow: auto; border-top: 1px solid var(--line); }
 .match .row { gap: 12px; padding: 10px 20px 10px 24px; }
 .match .row > div { flex: 1; min-width: 0; }

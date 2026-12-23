@@ -388,7 +388,8 @@ fn free_name(folder: &Path, game: &str) -> PathBuf {
 
 fn clip_folder(cfg: &Capture) -> PathBuf {
     if !cfg.clip_dir.is_empty() {
-        return PathBuf::from(&cfg.clip_dir);
+        // As the library does it, or its paths would not be the ones that titles are kept under.
+        return PathBuf::from(cfg.clip_dir.replace('/', "\\"));
     }
     // SAFETY: the returned string is copied, then freed as documented.
     let videos = unsafe {
