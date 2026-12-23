@@ -195,4 +195,17 @@ mod tests {
         // Without a name nobody is the player.
         assert_eq!(kind(&all["Events"][1], ""), None);
     }
+
+    /// Needs a stand-in for the game on port 2999 that adds an event later. Prints what it was told.
+    #[test]
+    #[ignore]
+    fn asks_the_game() {
+        let (tell, told) = std::sync::mpsc::channel();
+        static STOP: AtomicBool = AtomicBool::new(false);
+        std::thread::spawn(move || watch(&STOP, &tell));
+        std::thread::sleep(Duration::from_secs(8));
+        STOP.store(true, Relaxed);
+        let kinds: Vec<_> = told.try_iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [Kind::Kill, Kind::LowHealth, Kind::Kills(2)]);
+    }
 }

@@ -95,6 +95,12 @@ fn run() -> io::Result<()> {
     }
 }
 
+/// The program that is being played. A test run can say that its own window is a game, so that none has to run.
+fn played(exe: &str) -> String {
+    let test = !rustysteel_common::instance().is_empty();
+    std::env::var("RUSTYSTEEL_PLAYS").ok().filter(|_| test).unwrap_or_else(|| exe.into())
+}
+
 /// Records a game, or the screen until a game starts.
 fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<game::Game>) -> io::Result<()> {
     let name = game.as_ref().map_or("Desktop", |g| &g.name).to_string();
@@ -103,7 +109,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
     let stop = Arc::new(AtomicBool::new(false));
     let keep = cfg.clip_seconds as i64 * clock::SECOND;
-    let title = game.as_ref().and_then(|g| Title::of(&g.exe)).filter(|_| cfg.auto.enabled);
+    let title = game.as_ref().and_then(|g| Title::of(&played(&g.exe))).filter(|_| cfg.auto.enabled);
     // An automatic clip is written some time after its last picture.
     let longer = if title.is_some() { events::WAIT } else { 0 };
     // Sound is kept longer: a clip starts up to one key frame interval early, and is copied a moment after the request.
