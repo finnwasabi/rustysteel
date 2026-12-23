@@ -3,3 +3,6 @@ target/
 *.log
 *.npy
 __pycache__/
+*.mp4
+*.png
+tmp/
