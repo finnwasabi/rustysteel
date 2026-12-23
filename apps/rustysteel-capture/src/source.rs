@@ -2,9 +2,12 @@
 //! games in exclusive full screen and when Windows' capture service is stuck.
 use crate::clock::{self, SECOND};
 use rustysteel_common::{config::Capture, log};
-use std::sync::{
-    atomic::{AtomicBool, Ordering::Relaxed},
-    Arc,
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc, Arc,
+    },
+    time::Duration,
 };
 use windows::{
     core::{factory, Interface, Result},
@@ -15,14 +18,17 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{E_FAIL, E_NOTIMPL, HWND, POINT, RECT},
+        Foundation::{E_ABORT, E_FAIL, E_NOTIMPL, HWND, POINT, RECT},
         Graphics::{
             Direct3D11::*,
             Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
             Dxgi::{Common::*, *},
             Gdi::{ClientToScreen, HMONITOR},
         },
-        System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
+        System::{
+            Com::{CoInitializeEx, COINIT_MULTITHREADED},
+            WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
+        },
         UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, IsWindow},
     },
 };
@@ -30,7 +36,10 @@ use windows::{
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// A window in front that sends nothing for this long is asked for in the other way.
 const SILENCE: i64 = 3 * SECOND / 2;
+/// Longest wait for Windows to start a capture
+const ANSWER: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy)]
 pub enum Target {
     Window(HWND),
     Screen(HMONITOR),
@@ -113,16 +122,12 @@ fn usable(r: RECT) -> bool {
 
 impl Source {
     pub fn open(dev: &ID3D11Device, target: &Target, cfg: &Capture) -> Result<Self> {
-        let target = match target {
-            Target::Window(w) => Target::Window(*w),
-            Target::Screen(m) => Target::Screen(*m),
-        };
-        // SAFETY: the device is alive, and used on this thread.
-        let way = match unsafe { Graphics::open(dev, &target, cfg.cursor, cfg.fps) } {
+        let target = *target;
+        let way = match Graphics::start(dev, &target, cfg.cursor, cfg.fps) {
             Ok(g) => Way::Graphics(g),
             Err(e) => {
                 log!("Windows Graphics Capture failed: {e}");
-                // SAFETY: as above.
+                // SAFETY: the device is alive, and used on this thread.
                 Way::Duplicate(unsafe { Duplicate::open(dev, &target)? })
             }
         };
@@ -187,7 +192,7 @@ impl Source {
         let new = unsafe {
             match &self.way {
                 Way::Graphics(_) => Duplicate::open(&self.dev, &self.target).map(Way::Duplicate),
-                Way::Duplicate(_) => Graphics::open(&self.dev, &self.target, self.cursor, self.fps).map(Way::Graphics),
+                Way::Duplicate(_) => Graphics::start(&self.dev, &self.target, self.cursor, self.fps).map(Way::Graphics),
             }
         };
         match new {
@@ -214,6 +219,17 @@ impl Source {
     }
 }
 
+/// Carries free threaded objects to another thread.
+struct Parcel<T>(T);
+// SAFETY: only used for the device and for the objects of a free threaded frame pool. The device is protected for several threads.
+unsafe impl<T> Send for Parcel<T> {}
+
+impl<T> Parcel<T> {
+    fn unpack(self) -> T {
+        self.0
+    }
+}
+
 struct Graphics {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -227,8 +243,22 @@ struct Graphics {
 }
 
 impl Graphics {
-    unsafe fn open(dev: &ID3D11Device, target: &Target, cursor: bool, fps: u32) -> Result<Self> {
-        let rt: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dev.cast::<IDXGIDevice>()?)?.cast()?;
+    /// On a thread of its own, because these calls never come back when Windows' capture service is stuck.
+    fn start(dev: &ID3D11Device, target: &Target, cursor: bool, fps: u32) -> Result<Self> {
+        // SAFETY: the device is alive.
+        let rt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dev.cast::<IDXGIDevice>()?)?.cast()? };
+        let (rt, target) = (Parcel(rt), *target);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: COM for this thread, never ended, because the session goes on after it.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            // SAFETY: everything in there is free threaded.
+            let _ = tx.send(Parcel(unsafe { Self::open(rt.unpack(), &target, cursor, fps) }));
+        });
+        rx.recv_timeout(ANSWER).map_or_else(|_| Err(E_ABORT.into()), Parcel::unpack)
+    }
+
+    unsafe fn open(rt: IDirect3DDevice, target: &Target, cursor: bool, fps: u32) -> Result<Self> {
         let make = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item: GraphicsCaptureItem = match target {
             Target::Window(w) => make.CreateForWindow(*w)?,

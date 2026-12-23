@@ -23,7 +23,7 @@ use windows::{
         Storage::{EnhancedStorage::*, FileSystem::GetDiskFreeSpaceExW},
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::Shell::{
-            IShellItemImageFactory,
+            IShellItem, IShellItemImageFactory,
             PropertiesSystem::{IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT},
             SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
         },

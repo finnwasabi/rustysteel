@@ -1,5 +1,8 @@
 //! Decides which window is a game, from the folder of its executable. Only the path is read, never the game itself.
-use rustysteel_common::{config::Capture, games::Game as Profile};
+use rustysteel_common::{
+    config::Capture,
+    games::{plain, Game as Profile},
+};
 use windows::{
     core::{BOOL, PWSTR},
     Win32::{
@@ -45,7 +48,8 @@ fn file_name(path: &str) -> &str {
 }
 
 fn listed(list: &[String], exe: &str) -> bool {
-    list.iter().any(|n| n.eq_ignore_ascii_case(exe))
+    // Profiles from SteelSeries GG leave the spaces out.
+    list.iter().any(|n| plain(n) == plain(exe))
 }
 
 /// Games known by folder must have been in front once. Names the user added count at any time.

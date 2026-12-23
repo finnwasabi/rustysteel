@@ -11,7 +11,11 @@ use windows::{
         Graphics::{Direct3D::Fxc::D3DCompile, Direct3D::*, Direct3D11::*, Dxgi::Common::*, Dxgi::*},
         Media::timeBeginPeriod,
         System::{LibraryLoader::GetModuleHandleW, Power::*},
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{
+            HiDpi::*,
+            Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -120,11 +124,24 @@ fn main() -> Result<()> {
         };
         dev.CreateBuffer(&bd, None, Some(&mut cb))?;
         let start = clock::now();
+        let mut touched = 0;
         let mut n = 0u32;
         let mut m = MSG::default();
         while clock::now() - start < seconds as i64 * SECOND {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&m);
+            }
+            // In front it is in the way of whoever comes back to the PC.
+            let mut input = LASTINPUTINFO {
+                cbSize: size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            let _ = GetLastInputInfo(&mut input);
+            if n < 30 {
+                touched = input.dwTime;
+            } else if !behind && input.dwTime != touched {
+                println!("somebody is back");
+                break;
             }
             if fps > 0 {
                 let due = start + n as i64 * SECOND / fps as i64;

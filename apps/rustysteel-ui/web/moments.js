@@ -1,5 +1,6 @@
 // Clips: what is being recorded, the library, and the player.
 import { icon } from './icons.js';
+import { rules } from './auto.js';
 import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, onRefresh, popover, question, search, segments, slider, square, state, text, toast, toggle } from './ui.js';
 
 let library = { clips: [], folder: '', free: 0, total: 0 }, loaded = false;
@@ -53,8 +54,9 @@ function bar() {
     ['Moments settings', 'settings', () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }))],
     null,
     [c.enabled ? 'Turn off recording' : 'Turn on recording', 'power', () => change(c => { c.capture.enabled = !c.capture.enabled; })]]), 'square');
-  top.replaceChildren(make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : game ? `Recording ${game}` : 'Ready, waiting for a game'),
-    make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), facts, keys, more);
+  const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));
+  top.replaceChildren(make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : game ? `Recording ${game}` : c.desktop ? 'Starting' : 'Ready, waiting for a game'),
+    make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), make('div', { className: 'auto' }, auto, toggle('Auto-clipping', c.auto.enabled, v => change(c => { c.capture.auto.enabled = v; }))), facts, keys, more);
 }
 
 function clipSettings(anchor) {
@@ -78,6 +80,7 @@ function clipSettings(anchor) {
     row('Resolution', choose('Resolution', options([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '2160p']], c().height), c().height, set('height'))),
     row('Frames per second', choose('Frames per second', options([[30, '30'], [60, '60'], [120, '120']], c().fps), c().fps, set('fps'))),
     make('div', { className: 'facts2' }, make('div', { className: 'fact' }, 'One clip', size), make('div', { className: 'fact' }, 'Clips that still fit', room), disk, make('div', { className: 'fact' }, `${megabytes(library.free)} free`, `${megabytes(library.total)} disk`)),
+    library.total && library.free < 5e9 && make('p', { textContent: 'The disk is nearly full. Below 1 GB no clip is saved.' }),
     make('p', { className: 'dim', textContent: 'A change starts the recording anew, so do it before the match.' }));
   sum();
 }
@@ -85,13 +88,13 @@ function clipSettings(anchor) {
 // Library
 
 function found() {
-  const v = view, all = library.clips.filter(c => (!v.game || c.game === v.game) && (!v.starred || c.starred) && (!v.source || c.gg === (v.source === 'gg')) && `${c.label} ${c.game} ${c.name}`.toLowerCase().includes(v.wanted));
+  const v = view, all = library.clips.filter(c => (!v.game || c.game === v.game) && (!v.starred || c.starred) && (!v.source || (v.source === 'auto' ? c.auto : c.gg === (v.source === 'gg'))) && `${c.label} ${c.game} ${c.name}`.toLowerCase().includes(v.wanted));
   return all.sort({ new: (a, b) => b.date - a.date, old: (a, b) => a.date - b.date, big: (a, b) => b.size - a.size }[v.sort]);
 }
 const count = text('');
 const filters = make('button', { icon: 'filter', onclick: () => popover(filters, 'wide', make('h2', { textContent: 'Filter' }),
   make('label', { className: 'stack' }, text('dim', 'Game'), choose('Game', [['', 'All games'], ...[...new Set(library.clips.map(c => c.game))].sort().map(g => [g, g])], view.game, v => { view.game = v; fill(); })),
-  make('label', { className: 'stack' }, text('dim', 'Recorded by'), choose('Recorded by', [['', 'Either'], ['own', 'RustySteel'], ['gg', 'SteelSeries Moments']], view.source, v => { view.source = v; fill(); })),
+  make('label', { className: 'stack' }, text('dim', 'Recorded by'), choose('Recorded by', [['', 'Either'], ['own', 'RustySteel'], ['auto', 'Auto-clipping'], ['gg', 'SteelSeries Moments']], view.source, v => { view.source = v; fill(); })),
   make('label', { className: 'row' }, make('div', {}, make('h3', { textContent: 'Only with a star' })), toggle('Only with a star', view.starred, v => { view.starred = v; fill(); }))) }, 'Filter');
 head.append(make('h2', {}, 'All clips ', count), search('Search clips', v => { view.wanted = v; fill(); }), filters,
   choose('Order', [['new', 'Newest'], ['old', 'Oldest'], ['big', 'Largest']], view.sort, v => { view.sort = v; fill(); }),
@@ -203,7 +206,7 @@ function play(c) {
   box.focus();
   details(c.id).then(d => {
     if (d.fps) fps = d.fps;
-    facts.replaceChildren(...[['Game', c.game], ['Length', d.seconds && clock(d.seconds)], ['Picture', d.height && `${d.height}p`], ['Frames', d.fps && `${Math.round(d.fps)} per second`], ['From', c.gg ? 'SteelSeries Moments' : 'RustySteel']].filter(f => f[1]).flatMap(([k, v]) => [make('dt', { className: 'dim', textContent: k }), make('dd', { textContent: v })]));
+    facts.replaceChildren(...[['Game', c.game], ['Length', d.seconds && clock(d.seconds)], ['Picture', d.height && `${d.height}p`], ['Frames', d.fps && `${Math.round(d.fps)} per second`], ['From', c.gg ? 'SteelSeries Moments' : c.auto ? 'Auto-clipping' : 'RustySteel']].filter(f => f[1]).flatMap(([k, v]) => [make('dt', { className: 'dim', textContent: k }), make('dd', { textContent: v })]));
   });
 }
 

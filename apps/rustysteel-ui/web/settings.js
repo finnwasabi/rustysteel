@@ -1,10 +1,11 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, fail, hotkey, invoke, make, onRefresh, question, segments, slider, state, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, invoke, make, menu, onRefresh, question, segments, slider, square, state, text, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
-let heads, outputs, filled;
+let heads, outputs, screens = [], filled;
 export async function show() {
   try { ({ heads, outputs } = await ask({ type: 'outputs' })); } catch (e) { fail('Devices not found')(e); }
+  screens = await invoke('screens').catch(() => []);
   filled = undefined;
   draw();
 }
@@ -26,6 +27,35 @@ export async function sound(on) {
 const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);
 const group = (title, ...rows) => make('div', { className: 'group' }, make('h2', { textContent: title }), make('div', { className: 'box' }, ...rows));
 
+const file = path => path.split(/[\\/]/).pop();
+const same = (a, b) => a.replace(/\s/g, '').toLowerCase() === b.replace(/\s/g, '').toLowerCase();
+/// Which programs are recorded. Games are recognised by their folder, so this is only for what differs.
+const recorded = () => dialog('picker', close => {
+  const list = make('div', { className: 'options' });
+  const fill = () => {
+    const c = state.config, { extra_games: extra, ignored_games: ignored } = c.capture, all = new Map();
+    for (const g of c.sound.profiles.games) all.set(g.exe.toLowerCase(), [g.name, file(g.exe)]);
+    for (const exe of [...extra, ...ignored]) if (![...all.values()].some(g => same(g[1], exe))) all.set(exe.toLowerCase(), [exe.replace(/\.exe$/i, ''), exe]);
+    const rows = [...all.values()].sort((a, b) => a[0].localeCompare(b[0]));
+    list.replaceChildren(...rows.length ? rows.map(([name, exe]) => make('label', { className: 'row' }, make('div', {}, make('h3', { className: 'cut', textContent: name }), make('p', { className: 'cut', textContent: exe })),
+      toggle(`Record ${name}`, !ignored.some(i => same(i, exe)), on => change(c => {
+        c.capture.ignored_games = c.capture.ignored_games.filter(i => !same(i, exe));
+        if (!on) c.capture.ignored_games.push(exe);
+      })))) : [empty('game', 'Nothing here yet', 'Games are still recognised by themselves.')]);
+  };
+  const add = make('button', { icon: 'plus', onclick: async () => {
+    let found;
+    try { found = (await ask({ type: 'games' })).games; } catch (e) { return fail('Programs not found')(e); }
+    menu(add, found.map(g => [g.name, 'game', () => change(c => {
+      const exe = file(g.exe);
+      c.capture.ignored_games = c.capture.ignored_games.filter(i => !same(i, exe));
+      if (!c.capture.extra_games.some(i => same(i, exe))) c.capture.extra_games.push(exe);
+    }).then(fill)]), 'long');
+  } }, 'Add a program');
+  fill();
+  return [make('header', {}, make('h2', { textContent: 'Recorded programs' }), square('close', 'Close', () => close())), make('p', { textContent: 'Games from the known stores are recorded by themselves. Switch off what you never want in a clip, or add a program that is missing.' }), list, make('div', { className: 'buttons' }, add)];
+});
+
 function draw() {
   if ($('settings').hidden || !state.config || !outputs) return;
   const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts } = state.status;
@@ -40,6 +70,11 @@ function draw() {
   const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: set('sound', 'boost') });
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
+
+  const record = (title, name) => row(title, '', hotkey(title, () => state.config.capture[name], (c, v) => { c.capture[name] = v; }));
+  const chime = slider({ least: 0, most: 1, step: 0.05, value: capture.notify_volume, label: 'Loudness of that sound', write: v => `${Math.round(v * 100)}%`, oninput: set('capture', 'notify_volume') });
+  const displays = [['', 'Main screen'], ...screens.filter(s => !s[3]).map(([name, w, h]) => [name, `${name.replace(/^\W+DISPLAY/i, 'Screen ')}, ${w} by ${h}`])];
+  if (!displays.some(d => d[0] === capture.screen)) displays.push([capture.screen, 'Chosen screen, not connected']);
 
   const at = $('settings').scrollTop;
   $('settings').replaceChildren(make('div', {}, make('h1', { textContent: 'Settings' }),
@@ -57,8 +92,15 @@ function draw() {
       row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay')))),
     group('Moments',
       row('Record games', 'Keeps the last moments in memory. Nothing is written until you save a clip.', toggle('Record games', capture.enabled, set('capture', 'enabled'))),
+      row('Recorded programs', 'Switch games off, or add programs that are not recognised.', make('button', { textContent: 'Choose programs', icon: 'game', onclick: recorded })),
+      row('Record the desktop', 'While no game runs. Everything on the screen ends up in the clip.', toggle('Record the desktop', capture.desktop, set('capture', 'desktop'))),
+      row('Screen for the desktop', '', choose('Screen for the desktop', displays, capture.screen, set('capture', 'screen'))),
+      row('Show the mouse pointer', '', toggle('Show the mouse pointer', capture.cursor, set('capture', 'cursor'))),
+      row('Video format', 'H.264 plays everywhere. The newer ones look better at the same size, but not every program can open them.', choose('Video format', [['h264', 'H.264'], ['hevc', 'HEVC'], ['av1', 'AV1']], capture.codec, set('capture', 'codec'))),
       row('Record the microphone', 'On its own sound track.', toggle('Record the microphone', capture.microphone, set('capture', 'microphone'))),
       row('Tell me when a clip is saved', 'A sound and a message.', toggle('Tell me when a clip is saved', capture.notify, set('capture', 'notify'))),
+      row('Loudness of that sound', '', make('div', { className: 'slide' }, chime, chime.out)),
+      record('Recording on or off', 'hotkey'), record('Desktop recording on or off', 'desktop_hotkey'), record('Microphone in clips on or off', 'mic_hotkey'),
       row('Show clips from SteelSeries Moments', 'They stay where they are.', toggle('Show clips from SteelSeries Moments', capture.show_gg_clips, set('capture', 'show_gg_clips'))),
       row('Clip folder', '', folder)),
     group('About', row(`RustySteel GG ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : 'The recording process is not running', make('button', { textContent: 'Restart recording', icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording starts again'), fail('Not restarted')) })))));

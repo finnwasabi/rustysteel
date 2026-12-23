@@ -307,10 +307,15 @@ main > section { height: 100%; overflow: auto; padding: 24px 32px 32px; scrollba
 .empty button { margin-top: 12px; }
 
 /* Moments */
-.capture { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; margin-bottom: 24px; }
+.capture { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 8px; margin-bottom: 24px; }
 .capture > * { height: 52px; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .capture > div { gap: 14px; padding: 0 8px 0 16px; font-weight: 600; }
 .capture > div button { margin-left: auto; }
+.capture > .auto { gap: 4px; padding: 0 16px 0 4px; }
+.auto > button { border: 0; background: none; padding: 0 12px; gap: 6px; }
+.rules { max-height: 80vh; overflow: auto; }
+.rules section { display: grid; gap: 10px; }
+.long { max-height: 50vh; overflow: auto; }
 .capture > button { padding: 0 16px; font-weight: 500; }
 .capture > button:hover { background: var(--hover); }
 .capture .facts { gap: 0; }

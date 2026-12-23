@@ -324,6 +324,30 @@ impl App {
         })
     }
 
+    /// Turns the recording on or off, or that of the desktop, and says so on the screen.
+    pub fn flip_recording(&self, desktop: bool) {
+        let mut c = self.config();
+        let (on, what) = if desktop {
+            (&mut c.capture.desktop, "Desktop recording")
+        } else {
+            (&mut c.capture.enabled, "Recording")
+        };
+        *on = !*on;
+        let title = format!("{what} is {}", if *on { "on" } else { "off" });
+        let theme = c.general.theme.clone();
+        match self.set_config(c) {
+            Ok(()) => overlay::show(
+                Note::Clip {
+                    title,
+                    detail: "Moments".into(),
+                    good: true,
+                },
+                &theme,
+            ),
+            Err(e) => log!("settings not saved: {e}"),
+        }
+    }
+
     pub fn restart_capture(&self) {
         self.restart_capture.store(true, SeqCst);
     }
@@ -429,7 +453,7 @@ impl App {
                     log!("clip: {result:?}");
                     let config = self.config();
                     if config.capture.notify {
-                        tray::tell_clip(&result, &config.general.theme);
+                        tray::tell_clip(&result, &config.general.theme, config.capture.notify_volume);
                     }
                     if let (Ok(path), Some(title)) = (&result, title) {
                         self.keep_automatic(path, title, config.capture.auto.keep);
