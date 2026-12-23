@@ -63,6 +63,8 @@ pub struct Capture {
     pub mic_hotkey: String,
     /// Loudness of the sound for a saved clip, from 0 to 1
     pub notify_volume: f32,
+    /// Open the window with the new clips when a game has ended
+    pub review: bool,
     pub auto: AutoClip,
 }
 
@@ -239,6 +241,7 @@ impl Default for Capture {
             hotkey: String::new(),
             mic_hotkey: String::new(),
             notify_volume: 1.0,
+            review: true,
             auto: AutoClip::default(),
         }
     }

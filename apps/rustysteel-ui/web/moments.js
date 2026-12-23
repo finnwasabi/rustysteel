@@ -11,7 +11,10 @@ export const address = (kind, id) => `http://clip.localhost/${kind}/${id}`;
 
 export async function show() {
   if ($('moments').hidden) return;
-  try { library = await invoke('clips'); } catch (e) { return fail('Clips not loaded')(e); }
+  try { await load(); } catch (e) { fail('Clips not loaded')(e); }
+}
+export async function load() {
+  library = await invoke('clips');
   loaded = true;
   for (const c of library.clips) Object.assign(c, read(c));
   bar();
@@ -27,7 +30,7 @@ function read(c) {
 }
 export const megabytes = b => b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
 export const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-function ago(date) {
+export function ago(date) {
   const s = (Date.now() - date) / 1000, f = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
   for (const [unit, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n) return f.format(-Math.floor(s / n), unit);
   return 'just now';

@@ -424,6 +424,16 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .starred { margin-left: auto; display: flex; }
 .starred .icon { width: 16px; height: 16px; fill: currentColor; }
 
+/* The clips of a match */
+.review[open] { height: fit-content; max-height: 84vh; }
+.match { overflow: auto; border-top: 1px solid var(--line); }
+.match .row { gap: 12px; padding: 10px 20px 10px 24px; }
+.match .row > div { flex: 1; min-width: 0; }
+.match .shot { position: relative; flex: none; width: 112px; height: 63px; padding: 0; overflow: hidden; background: #000; }
+.match .shot img { width: 100%; height: 100%; object-fit: cover; }
+.match .shot time { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; border-radius: 4px; background: #000b; color: #fff; font-size: 12px; line-height: 18px; }
+.match .off > :not(input) { opacity: .4; }
+
 /* Settings */
 #settings > div { max-width: 760px; }
 .group { margin-top: 24px; }

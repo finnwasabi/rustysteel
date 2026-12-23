@@ -94,6 +94,15 @@ pub fn processes(mut each: impl FnMut(&str, u32) -> bool) {
     }
 }
 
+pub fn exists(pid: u32) -> bool {
+    let mut found = false;
+    processes(|_, p| {
+        found = p == pid;
+        !found
+    });
+    found
+}
+
 /// Programs that have a window now, as games that could be added
 pub fn candidates() -> Vec<Game> {
     extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {

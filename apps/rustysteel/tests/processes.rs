@@ -33,7 +33,9 @@ impl Run {
 
     fn command(name: &str, dir: &PathBuf) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_rustysteel"));
-        c.env("RUSTYSTEEL_INSTANCE", name).env("RUSTYSTEEL_DATA", dir);
+        c.env("RUSTYSTEEL_INSTANCE", name)
+            .env("RUSTYSTEEL_DATA", dir)
+            .env("RUSTYSTEEL_UNSEEN", "1");
         c
     }
 
@@ -123,6 +125,41 @@ fn an_automatic_clip_gets_its_reason_as_title() {
     let notes = rustysteel_common::clips::notes(&run.dir);
     assert!(notes[&clip].auto && notes[&clip].title == "Ace");
     assert_eq!(status(&mut c).last_clip, Some(Ok(clip)));
+}
+
+#[test]
+fn clips_of_a_match_are_shown_once_the_game_is_gone() {
+    let run = Run::new("review");
+    let mut c = run.connect();
+    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+        panic!()
+    };
+    config.capture.notify = false; // a test must not be heard
+    c.ask(&Request::SetConfig { config }).unwrap();
+    let clip = run.dir.join("x.mp4");
+    std::fs::write(&clip, "x").unwrap();
+    let clip = clip.display().to_string();
+    let saved = Request::ClipSaved {
+        result: Ok(clip.clone()),
+        title: None,
+    };
+    let mut game = Command::new("ping")
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    c.ask(&saved).unwrap();
+    c.ask(&Request::GameOver { pid: game.id() }).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(status(&mut c).review.is_empty(), "the game still runs");
+    game.kill().unwrap();
+    game.wait().unwrap();
+    until("the clips of the match", || status(&mut c).review == [clip.clone()]);
+    c.ask(&Request::Reviewed).unwrap();
+    assert!(status(&mut c).review.is_empty());
+    c.ask(&Request::GameOver { pid: u32::MAX }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(status(&mut c).review.is_empty(), "nothing new since then");
 }
 
 #[test]

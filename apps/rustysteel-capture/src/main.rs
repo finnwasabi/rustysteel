@@ -264,11 +264,12 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             }
         }
     };
+    let gone = target.gone();
     stop.store(true, Relaxed);
     for s in saves {
         let _ = finish(main, s);
     }
-    if !clipped.is_empty() {
+    if !clipped.is_empty() && !cfg.review {
         let _ = main.ask(&Request::Tell {
             title: match clipped.len() {
                 1 => "1 moment clipped".into(),
@@ -282,6 +283,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     }
     let result = video.join().unwrap_or_else(|_| Err(windows::Win32::Foundation::E_UNEXPECTED.into()));
     let _ = main.ask(&Request::Recording { game: None });
+    if let Some(g) = game.filter(|_| gone) {
+        let _ = main.ask(&Request::GameOver { pid: g.pid });
+    }
     ended.and(result.map_err(Into::into))
 }
 
