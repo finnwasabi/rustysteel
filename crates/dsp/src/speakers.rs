@@ -214,8 +214,8 @@ mod tests {
     fn stereo_passes_untouched() {
         let h = responses(&settings()).unwrap();
         for (c, own) in [(0, 0), (1, 1)] {
-            for s in 0..2 {
-                for (i, x) in h[c][s].iter().enumerate() {
+            for (s, h) in h[c].iter().enumerate() {
+                for (i, x) in h.iter().enumerate() {
                     let want = if s == own && i == START { 1.0 } else { 0.0 };
                     assert!((x - want).abs() < 1e-6, "channel {c}, speaker {s}, sample {i}: {x}");
                 }
