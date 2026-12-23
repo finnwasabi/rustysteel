@@ -16,6 +16,7 @@ use windows::{
 };
 
 use std::{
+    cell::Cell,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         Arc,
@@ -310,6 +311,67 @@ impl Slider {
 }
 
 impl Drop for Slider {
+    fn drop(&mut self) {
+        // SAFETY: registered in `new`.
+        unsafe {
+            let _ = self.gauge.volume.UnregisterControlChangeNotify(&self.bell);
+        }
+    }
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct Moved(Arc<AtomicBool>);
+
+impl IAudioEndpointVolumeCallback_Impl for Moved_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+}
+
+/// A `Gauge` for whoever draws it many times a second: Windows says when the volume changes, so it is read only then.
+pub struct Dial {
+    gauge: Gauge,
+    bell: IAudioEndpointVolumeCallback,
+    moved: Arc<AtomicBool>,
+    last: Cell<Option<((f32, bool), Instant)>>,
+}
+
+impl Dial {
+    /// Read again after this time anyway, which also finds out when the device has gone.
+    const SURE: Duration = Duration::from_secs(1);
+
+    pub fn new(id: &str) -> Result<Self> {
+        let moved = Arc::new(AtomicBool::new(false));
+        let (gauge, bell) = (Gauge::new(id)?, Moved(moved.clone()).into());
+        // SAFETY: `bell` is taken back when this value goes.
+        unsafe { gauge.volume.RegisterControlChangeNotify(&bell)? };
+        Ok(Self {
+            gauge,
+            bell,
+            moved,
+            last: Cell::new(None),
+        })
+    }
+
+    /// Linear slider position, and whether it is muted
+    pub fn volume(&self) -> Result<(f32, bool)> {
+        let moved = self.moved.swap(false, Relaxed);
+        if let Some((volume, _)) = self.last.get().filter(|(_, t)| !moved && t.elapsed() < Self::SURE) {
+            return Ok(volume);
+        }
+        self.last.set(None);
+        let volume = self.gauge.volume()?;
+        self.last.set(Some((volume, Instant::now())));
+        Ok(volume)
+    }
+
+    pub fn peak(&self) -> Result<f32> {
+        self.gauge.peak()
+    }
+}
+
+impl Drop for Dial {
     fn drop(&mut self) {
         // SAFETY: registered in `new`.
         unsafe {
