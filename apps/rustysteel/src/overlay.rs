@@ -416,3 +416,35 @@ impl Panel {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "to look at, shows the panel for a moment"]
+    fn look() {
+        for theme in ["dark", "light"] {
+            for note in [
+                Note::Volume {
+                    channel: 0,
+                    volume: 0.62,
+                    muted: false,
+                },
+                Note::Volume {
+                    channel: 1,
+                    volume: 0.45,
+                    muted: true,
+                },
+                Note::Clip {
+                    title: "VALORANT".into(),
+                    detail: "Valorant Pro Preset".into(),
+                    good: true,
+                },
+            ] {
+                show(note, theme);
+                std::thread::sleep(Duration::from_millis(1100));
+            }
+        }
+    }
+}

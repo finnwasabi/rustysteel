@@ -77,7 +77,7 @@ function clipSettings(anchor) {
     row('Quality', choose('Quality', options([[8000, 'Low, 8 Mbit/s'], [12000, 'Medium, 12 Mbit/s'], [20000, 'High, 20 Mbit/s'], [40000, 'Very high, 40 Mbit/s'], [80000, 'Best, 80 Mbit/s']], c().bitrate_kbps), c().bitrate_kbps, set('bitrate_kbps'))),
     row('Resolution', choose('Resolution', options([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '2160p']], c().height), c().height, set('height'))),
     row('Frames per second', choose('Frames per second', options([[30, '30'], [60, '60'], [120, '120']], c().fps), c().fps, set('fps'))),
-    make('div', { className: 'facts2' }, make('div', { className: 'fact' }, 'One clip', size), make('div', { className: 'fact' }, 'Clips that still fit', room), disk, make('div', { className: 'fact' }, `${megabytes(library.free)} free`, `${megabytes(library.total)} disk`)),
+    make('div', { className: 'facts2' }, make('div', { className: 'fact' }, 'One clip', size), make('div', { className: 'fact' }, 'Clips that still fit', room), disk, make('div', { className: 'fact' }, text('', `${megabytes(library.free)} free`), text('', `${megabytes(library.total)} disk`))),
     make('p', { className: 'dim', textContent: 'A change starts the recording anew, so do it before the match.' }));
   sum();
 }

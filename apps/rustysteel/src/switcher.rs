@@ -41,13 +41,30 @@ fn process(window: HWND) -> u32 {
     pid
 }
 
+/// Whether SteelSeries Sonar runs. It and this program must not both handle the sound.
+pub fn sonar_runs() -> bool {
+    processes(|name, _| (name == "steelseriessonar.exe").then_some(())).is_some()
+}
+
+fn squeezed(name: &str) -> String {
+    name.replace(' ', "").to_lowercase()
+}
+
 fn running(games: &[Game]) -> Option<Seen> {
     // Most programs are ruled out by their name alone, which costs next to nothing.
-    let squeezed = |n: &str| n.replace(' ', "").to_lowercase();
     let names: Vec<String> = games
         .iter()
         .map(|g| squeezed(g.exe.rsplit(['\\', '/']).next().unwrap_or_default()))
         .collect();
+    processes(|name, pid| {
+        let path = names.iter().any(|n| n == name).then(|| programs::path(pid))??;
+        let game = games.iter().find(|g| g.is_exe(&path))?.exe.clone();
+        Some(Seen { game, pid, path })
+    })
+}
+
+/// Goes through all processes until `pick` answers. Names come in lower case and without spaces.
+fn processes<T>(mut pick: impl FnMut(&str, u32) -> Option<T>) -> Option<T> {
     let mut found = None;
     // SAFETY: the entry has its size set, and the snapshot is closed here.
     unsafe {
@@ -59,14 +76,7 @@ fn running(games: &[Game]) -> Option<Seen> {
         let mut more = Process32FirstW(all, &mut e);
         while more.is_ok() && found.is_none() {
             let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-            let name = squeezed(&String::from_utf16_lossy(&e.szExeFile[..end]));
-            if names.contains(&name) {
-                let pid = e.th32ProcessID;
-                found = programs::path(pid).and_then(|path| {
-                    let game = games.iter().find(|g| g.is_exe(&path))?.exe.clone();
-                    Some(Seen { game, pid, path })
-                });
-            }
+            found = pick(&squeezed(&String::from_utf16_lossy(&e.szExeFile[..end])), e.th32ProcessID);
             more = Process32NextW(all, &mut e);
         }
         let _ = CloseHandle(all);

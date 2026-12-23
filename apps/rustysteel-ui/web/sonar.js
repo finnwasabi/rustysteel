@@ -44,7 +44,7 @@ $('switch').onclick = () => sound(true);
 
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
-  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : undefined;
+  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? ['SteelSeries GG is running too, so you may hear an echo.', 'Right click its icon in the tray and choose Exit. Turn off its start with Windows as well.'] : undefined;
   $('offer').hidden = s.enabled && !trouble;
   $('switch').hidden = s.enabled;
   const [title, detail] = trouble || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];

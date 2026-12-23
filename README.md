@@ -4,8 +4,8 @@ A light Windows replacement for the Sonar and Moments parts of SteelSeries GG. P
 
 | Process | Job |
 |---|---|
-| `rustysteel` | tray icon, settings, later the audio engine. Starts and watches the other two |
-| `rustysteel-capture` | game capture (stub for now) |
+| `rustysteel` | tray icon, settings, hotkeys, volume panel and the audio engine. Starts and watches the other two |
+| `rustysteel-capture` | records the game and saves clips |
 | `rustysteel-ui` | the window, only alive while it is open |
 
 They talk over a named pipe, one JSON object per line (`crates/common/src/ipc.rs`). Settings live in `%APPDATA%\RustySteelGG`.

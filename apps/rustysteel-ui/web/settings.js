@@ -1,5 +1,5 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, fail, hotkey, invoke, make, onRefresh, question, segments, slider, state, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, fail, hotkey, invoke, make, onRefresh, question, refresh, segments, slider, state, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
 let heads, outputs, filled;
@@ -19,7 +19,14 @@ export async function importSonar() {
   } catch (e) { fail('Not imported')(e); }
 }
 export async function sound(on) {
-  if (on && !await question({ title: 'Switch your sound to RustySteel?', detail: 'Quit SteelSeries GG first: right click its icon in the tray, then Exit. Your headset, channels and presets stay as they are, and you can switch back here at any time.', action: 'Switch' })) return;
+  // Both at once would be heard as an echo.
+  while (on) {
+    await refresh();
+    const sonar = state.status.sonar;
+    if (!await question({ title: 'Switch your sound to RustySteel?', action: sonar ? 'I have quit it' : 'Switch',
+      detail: sonar ? 'SteelSeries GG is still running. Right click its icon in the tray and choose Exit, then come back here.' : 'Channels, presets and volumes stay as they are. You can switch back here at any time.' })) return;
+    if (!sonar) break;
+  }
   await change(c => { c.sound.enabled = on; });
 }
 

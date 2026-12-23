@@ -177,6 +177,8 @@ pub struct Status {
     pub sound: Option<Sound>,
     /// `exe` of the game whose profile is in use, `None` on the desktop
     pub profile: Option<String>,
+    /// SteelSeries Sonar is running too
+    pub sonar: bool,
 }
 
 pub const CURVE: usize = 200;

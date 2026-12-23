@@ -362,6 +362,7 @@ impl App {
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             sound: lock(&self.sound).status(),
+            sonar: switcher::sonar_runs(),
             profile: lock(&self.playing).as_ref().map(|s| s.game.clone()),
         }
     }
