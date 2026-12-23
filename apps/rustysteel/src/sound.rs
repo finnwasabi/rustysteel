@@ -266,10 +266,12 @@ impl Sound {
     /// Moves every channel by as much as this one moves.
     pub fn set_volumes(&self, channel: u32, volume: f32) -> io::Result<()> {
         let _com = Com::new()?;
-        let step = volume - device::volume(&endpoint(channel)?)?.0;
-        for d in device::list()?.iter().filter(|d| number(d) != 0) {
-            let to = if number(d) == channel { volume } else { device::volume(&d.id)?.0 + step };
-            device::set_volume(&d.id, to.clamp(0.0, 1.0))?;
+        let mut now = vec![];
+        for d in device::list()?.into_iter().filter(|d| number(d) != 0) {
+            now.push((number(&d), device::volume(&d.id)?.0, d.id));
+        }
+        for (id, to) in together(&now, channel, volume) {
+            device::set_volume(id, to)?;
         }
         Ok(())
     }
@@ -384,6 +386,12 @@ impl Sound {
     }
 }
 
+/// New volume for each device when one channel goes to `volume` and the others keep their distance. Takes channel, volume and id.
+fn together(now: &[(u32, f32, String)], channel: u32, volume: f32) -> Vec<(&str, f32)> {
+    let step = now.iter().find(|n| n.0 == channel).map_or(0.0, |n| volume - n.1);
+    now.iter().map(|(_, v, id)| (id.as_str(), (v + step).clamp(0.0, 1.0))).collect()
+}
+
 /// Outputs with the next or previous device in front, or nothing when there is no other. `all` are the devices that may be used.
 pub fn step(all: &[String], outputs: &[String], now: Option<&String>, next: bool) -> Option<Vec<String>> {
     let at = all.iter().position(|d| Some(d) == now);
@@ -420,5 +428,14 @@ mod tests {
         assert_eq!(step(&all, &ids("gone"), None, true), Some(ids("a gone")));
         assert_eq!(step(&ids("a"), &ids("a"), Some(&now("a")), true), None);
         assert_eq!(step(&[], &[], None, true), None);
+    }
+
+    #[test]
+    fn linked_channels_keep_their_distance() {
+        let now = [(1, 0.5, "g".into()), (3, 0.75, "c".into()), (4, 0.25, "m".into())];
+        assert_eq!(together(&now, 1, 0.625), [("g", 0.625), ("c", 0.875), ("m", 0.375)]);
+        assert_eq!(together(&now, 1, 0.0), [("g", 0.0), ("c", 0.25), ("m", 0.0)]);
+        // A channel that is not there moves nothing.
+        assert_eq!(together(&now, 5, 1.0)[0], ("g", 0.5));
     }
 }

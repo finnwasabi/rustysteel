@@ -110,7 +110,7 @@ input[type=range]:disabled { opacity: .4; }
 .pop.start { position-area: block-end span-inline-end; }
 .pop.full { position-area: block-end; min-width: anchor-size(width); max-width: 320px; }
 .pop.right { position-area: inline-end span-block-start; margin: 0 6px; position-try-fallbacks: flip-inline; }
-.pop > button { width: 100%; justify-content: flex-start; gap: 12px; height: 36px; padding: 0 10px; border: 0; background: none; font-weight: 400; }
+.pop > button { display: flex; width: 100%; justify-content: flex-start; gap: 12px; height: 36px; padding: 0 10px; border: 0; background: none; font-weight: 400; }
 .pop > button:hover, .pop > button:focus-visible { background: var(--hover); outline: none; }
 .pop > button.bad { color: var(--bad); }
 .pop > button .icon:last-child:not(:first-child) { margin-left: auto; }

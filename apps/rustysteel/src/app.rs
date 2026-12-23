@@ -240,12 +240,15 @@ impl App {
 
     fn route(&self, exe: &str, channel: u32) -> std::io::Result<()> {
         let exe = exe.to_lowercase();
-        routes::route(&exe, channel)?;
         let mut config = self.config();
-        match channel {
-            0 => drop(config.sound.routes.remove(&exe)),
-            n => drop(config.sound.routes.insert(exe, n)),
+        if channel == 0 {
+            // Forgotten first, or it could be put back at once.
+            config.sound.routes.remove(&exe);
+            self.set_config(config)?;
+            return routes::route(&exe, 0);
         }
+        routes::route(&exe, channel)?;
+        config.sound.routes.insert(exe, channel);
         self.set_config(config)
     }
 
