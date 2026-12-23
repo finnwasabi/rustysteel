@@ -94,13 +94,13 @@ input[type=checkbox]:focus-visible { outline: 2px solid var(--ink); outline-offs
 /* --v is where the thumb is and --z where zero is, both from 0 to 1. */
 /* The cap of a slider: glass with a line in the colour of the channel. It lights up under the hand. */
 :root { --glass: linear-gradient(light-dark(#fff, #444), light-dark(#e2e2e2, #1c1c1c)); --rim: inset 0 0 0 1px light-dark(#0005, #fff6), inset 0 1.5px 0 light-dark(#fff, #fff5); }
-input[type=range] { --t: calc(9px + var(--v, 0) * (100% - 18px)); --glow: transparent; appearance: none; flex: 1; min-width: 60px; height: 28px; margin: 0; background: none; cursor: grab; }
+input[type=range] { --t: calc(6px + var(--v, 0) * (100% - 12px)); --glow: transparent; appearance: none; flex: 1; min-width: 60px; height: 28px; margin: 0; background: none; cursor: grab; }
 input[type=range]:hover { --glow: color-mix(in srgb, var(--c) 35%, transparent); }
 input[type=range]:active { --glow: color-mix(in srgb, var(--c) 70%, transparent); cursor: grabbing; }
 input[type=range]:disabled { --glow: transparent; cursor: default; }
-input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--track) min(var(--t), var(--o)), var(--c) min(var(--t), var(--o)) max(var(--t), var(--o)), var(--track) max(var(--t), var(--o))); }
-input[type=range]::-webkit-slider-thumb { appearance: none; width: 18px; height: 26px; margin-top: -10px; border-radius: 6px; background: linear-gradient(90deg, transparent 8px, var(--c) 8px 10px, transparent 10px), var(--glass); box-shadow: var(--rim), 0 0 10px 1px var(--glow), 0 2px 6px #0007; transition: box-shadow .15s; }
-input[type=range].middle { background: linear-gradient(var(--edge) 0 0) center / 2px 16px no-repeat; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--track) min(var(--t), var(--o)), var(--c) min(var(--t), var(--o)) max(var(--t), var(--o)), var(--track) max(var(--t), var(--o))); }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 12px; height: 20px; margin-top: -8px; border-radius: 4px; background: linear-gradient(90deg, transparent 5px, var(--c) 5px 7px, transparent 7px), var(--glass); box-shadow: var(--rim), 0 0 8px 1px var(--glow), 0 1px 4px #0007; transition: box-shadow .15s; }
+input[type=range].middle { background: linear-gradient(var(--edge) 0 0) center / 2px 12px no-repeat; }
 input[type=range]:focus-visible { outline-offset: 0; border-radius: 4px; }
 input:is([type=range], [type=checkbox]):disabled { opacity: .4; }
 
@@ -159,15 +159,16 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top
 #rail button[aria-current] { background: var(--ink); color: var(--paper); font-weight: 600; }
 #theme { margin-top: auto; }
 main { overflow: hidden; position: relative; }
-main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; scrollbar-gutter: stable; }
+/* Every page but the library is one column in the middle, as wide as its content needs. */
+main > section { --wide: 100%; height: 100%; overflow: hidden auto; padding: 24px max(32px, (100% - var(--wide)) / 2) 32px; scrollbar-gutter: stable; }
 .head { display: flex; align-items: center; gap: 12px; }
-.notice { display: flex; align-items: center; gap: 24px; margin-bottom: 16px; padding: 12px 12px 12px 20px; border: 1px solid var(--edge); border-radius: 8px; max-width: 1240px; }
+.notice { display: flex; align-items: center; gap: 24px; margin-bottom: 16px; padding: 12px 12px 12px 20px; border: 1px solid var(--edge); border-radius: 8px; }
 .notice p { flex: 1; color: var(--dim); text-wrap: pretty; }
 .notice strong { color: var(--ink); font-weight: 600; }
 
 /* Sonar */
-#sonar { display: flex; flex-direction: column; }
-.tabrow { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 20px; max-width: 1240px; }
+#sonar { --wide: 1240px; display: flex; flex-direction: column; }
+.tabrow { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 20px; }
 #tabs { display: flex; gap: 4px; margin-left: -14px; }
 #tabs button { border: 0; background: none; font-size: 16px; font-weight: 600; font-stretch: 108%; color: var(--dim); }
 #tabs button:hover { color: var(--ink); }
@@ -175,7 +176,7 @@ main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; s
 #tabs button:first-child { margin-right: 25px; overflow: visible; position: relative; }
 #tabs button:first-child::after { content: ""; position: absolute; right: -15px; top: 9px; height: 18px; border-right: 1px solid var(--edge); }
 
-#mixer { flex: 1; min-height: 520px; max-height: 860px; max-width: 1240px; display: grid; grid-template-rows: 1fr auto; grid-template-columns: 1.2fr repeat(var(--n, 3), 1fr); }
+#mixer { flex: 1; min-height: 520px; max-height: 860px; display: grid; grid-template-rows: 1fr auto; grid-template-columns: 1.2fr repeat(var(--n, 3), 1fr); }
 .strip { display: grid; grid-template-rows: 56px 48px 1fr 72px 44px 124px; min-width: 0; background: var(--panel); border: solid var(--line); border-width: 1px 1px 1px 0; }
 .strip:first-child { border-left-width: 1px; border-radius: 10px 0 0 10px; }
 .last { border-radius: 0 10px 10px 0; }
@@ -196,15 +197,15 @@ main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; s
 .strip .choice .icon { width: 16px; height: 16px; color: var(--dim); }
 .fader { position: relative; display: grid; justify-items: center; margin: 24px 0 8px; }
 .fader > * { grid-area: 1 / 1; height: 100%; }
-.slot { width: 8px; padding: 0; border-radius: 4px; background: var(--track); overflow: hidden; position: relative; margin: 0; }
-.slot { height: calc(100% - 26px); align-self: center; }
+.slot { width: 6px; padding: 0; border-radius: 3px; background: var(--track); overflow: hidden; position: relative; margin: 0; }
+.slot { height: calc(100% - 18px); align-self: center; }
 .slot :is(i, b) { position: absolute; inset: 0; background: var(--c); transform-origin: bottom; scale: 1 0; }
 /* How far the fader is up. The sound that moves on top of it is in the full colour. */
 .slot b { background: color-mix(in oklab, var(--c) 45%, var(--track)); }
-.scale { width: 92px; height: calc(100% - 26px); align-self: center; pointer-events: none; opacity: .9; background: repeating-linear-gradient(var(--track) 0 1px, transparent 1px calc((100% - 1px) / 10)); mask: linear-gradient(90deg, #000 14px, transparent 14px calc(100% - 14px), #000 0); }
+.scale { width: 76px; height: calc(100% - 18px); align-self: center; pointer-events: none; opacity: .9; background: repeating-linear-gradient(var(--track) 0 1px, transparent 1px calc((100% - 1px) / 10)); mask: linear-gradient(90deg, #000 14px, transparent 14px calc(100% - 14px), #000 0); }
 .fader input[type=range] { position: relative; writing-mode: vertical-lr; direction: rtl; width: 56px; min-width: 0; height: 100%; }
-.fader input[type=range]::-webkit-slider-runnable-track { width: 8px; height: 100%; background: none; }
-.fader input[type=range]::-webkit-slider-thumb { width: 46px; height: 26px; margin: 0 0 0 -19px; border-radius: 8px; background: linear-gradient(transparent 12px, var(--c) 12px 14px, transparent 14px), var(--glass); box-shadow: var(--rim), 0 0 0 4px var(--panel), 0 0 16px 4px var(--glow), 0 6px 14px #0008; }
+.fader input[type=range]::-webkit-slider-runnable-track { width: 6px; height: 100%; background: none; }
+.fader input[type=range]::-webkit-slider-thumb { width: 32px; height: 18px; margin: 0 0 0 -13px; border-radius: 6px; background: linear-gradient(transparent 8px, var(--c) 8px 10px, transparent 10px), var(--glass); box-shadow: var(--rim), 0 0 0 3px var(--panel), 0 0 12px 3px var(--glow), 0 4px 10px #0007; }
 .fader input[type=range]:focus-visible { outline: none; }
 .fader input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--ink); }
 .strip.muted .slot i { opacity: 0; }
@@ -237,7 +238,6 @@ main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; s
 .keycaps { gap: 4px; }
 
 /* Channel */
-#channel { max-width: 1240px; }
 .presetbar { display: grid; grid-template-columns: 340px 64px 1fr; gap: 12px; margin-bottom: 16px; }
 .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .current { display: grid; grid-template-columns: 72px 1fr 32px; align-items: center; gap: 0 14px; padding: 10px; }
@@ -416,8 +416,7 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .facts2 { display: grid; gap: 8px; }
 
 /* Home */
-#home { max-width: none; }
-#home > * { max-width: 1080px; }
+#home { --wide: 1080px; }
 .lead { color: var(--dim); max-width: 72ch; margin: 4px 0 24px; }
 .profiles { margin-bottom: 16px; }
 .games { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
@@ -468,7 +467,7 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .match .off > :not(input) { opacity: .4; }
 
 /* Settings */
-#settings > div { max-width: 760px; }
+#settings { --wide: 840px; }
 .group { margin-top: 24px; }
 .group > h2 { margin-bottom: 8px; }
 .row { display: flex; align-items: center; gap: 24px; min-height: 64px; padding: 12px 20px; border-top: 1px solid var(--line); }

@@ -1,5 +1,5 @@
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
-import { $, ask, change, decibels, empty, fail, hotkey, keycaps, latest, make, menu, onRefresh, question, refresh, search, segments, slider, square, state, text, toast, toggle } from './ui.js';
+import { $, ask, change, decibels, empty, fail, hotkey, keycaps, latest, make, menu, onRefresh, question, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
@@ -205,7 +205,7 @@ const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: 'ChatMix, f
 chatmix.append(make('h3', {}, 'ChatMix', mix.out), icon('game'), mix, icon('chat'));
 
 async function meters() {
-  if (page || $('sonar').hidden || document.hidden || !state.config) return;
+  if (page || $('sonar').hidden || unseen() || !state.config) return;
   const { strips: all } = await ask({ type: 'mixer' });
   const add = hidden.includes(5);
   if (all.length !== strips.size || all.some(a => !strips.has(a.channel)) || add !== !!$('addaux')) {

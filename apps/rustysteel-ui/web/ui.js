@@ -65,6 +65,11 @@ export const change = edit => queue = queue.then(async () => {
 /// Ends when all settings are saved
 export const settled = () => queue;
 
+let away = false;
+/// Nobody can see the page. A minimised window does not count as hidden for the page, so the window tells.
+export const unseen = () => away || document.hidden;
+addEventListener('away', e => { away = e.detail; if (!away) refresh(); });
+
 export const fail = what => e => toast(what, e, true);
 
 /// Sends only the newest value while an older one is on its way.

@@ -39,7 +39,8 @@ function read(c) {
   return { date, game, label: c.title || `${game}, ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` };
 }
 export const megabytes = b => b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
-export const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+/// Lengths are a little short of the full second at times.
+export const clock = t => { const s = t + 0.01; return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 export function ago(date) {
   const s = (Date.now() - date) / 1000, f = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
   for (const [unit, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n) return f.format(-Math.floor(s / n), unit);

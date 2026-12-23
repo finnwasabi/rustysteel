@@ -12,7 +12,14 @@ use rustysteel_common::{
     log, logging,
     single::Single,
 };
-use std::{path::Path, sync::Mutex, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Mutex,
+    },
+    time::Duration,
+};
 use tauri::{Manager, State, WebviewWindow};
 use windows::{
     core::w,
@@ -302,6 +309,16 @@ fn main() {
         .manage(Library::default())
         .manage(Exports::default())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Resized(_) = event {
+                // Minimising is a change of size, too. The page has nothing to draw then.
+                static AWAY: AtomicBool = AtomicBool::new(false);
+                let away = window.is_minimized().unwrap_or_default();
+                if AWAY.swap(away, Relaxed) != away {
+                    if let Some(page) = window.get_webview_window(window.label()) {
+                        let _ = page.eval(format!("dispatchEvent(new CustomEvent('away', {{ detail: {away} }}))"));
+                    }
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let Some(page) = window.get_webview_window(window.label()) else { return };
                 api.prevent_close();

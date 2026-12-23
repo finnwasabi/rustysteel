@@ -1,6 +1,6 @@
 // The frame: title bar, pages and theme.
 import { icon } from './icons.js';
-import { $, change, invoke, menu, onRefresh, refresh, settled, state, toast } from './ui.js';
+import { $, change, invoke, menu, onRefresh, refresh, settled, state, toast, unseen } from './ui.js';
 import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as moments from './moments.js';
@@ -65,4 +65,4 @@ addEventListener('unhandledrejection', e => toast('Something went wrong in the w
 
 go(localStorage.page in pages ? localStorage.page : 'sonar');
 refresh().finally(() => invoke('window', { action: 'show' })).then(() => state.config && !state.config.general.welcomed && settings.welcome());
-setInterval(() => document.hidden || refresh(), 2000);
+setInterval(() => unseen() || refresh(), 2000);
