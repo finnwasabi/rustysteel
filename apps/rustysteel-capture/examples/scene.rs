@@ -61,7 +61,7 @@ fn main() -> Result<()> {
         };
         RegisterClassW(&class);
         let window = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
+            if behind { WS_EX_NOACTIVATE | WS_EX_APPWINDOW } else { WS_EX_APPWINDOW },
             class.lpszClassName,
             w!("RustySteel test scene"),
             WS_POPUP,
@@ -76,6 +76,10 @@ fn main() -> Result<()> {
         )?;
         let place = if behind { HWND_BOTTOM } else { HWND_TOP };
         SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+        if !behind {
+            let front = SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window;
+            println!("in front: {front}");
+        }
         let desc = DXGI_SWAP_CHAIN_DESC {
             BufferDesc: DXGI_MODE_DESC {
                 Width: width,
