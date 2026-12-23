@@ -1,7 +1,7 @@
 //! Turns the sound settings into plans for the engine.
 use crate::switcher;
 use rustysteel_audio::{
-    device::{self, Choice, Com},
+    device::{self, Choice, Com, Gauge},
     engine::{Channel, Engine},
     mic::{self, Mic, Test},
     presets, takeover, tones,
@@ -24,6 +24,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
+    time::{Duration, Instant},
 };
 
 /// Endpoint names and channel numbers, in the order the engine gets them. The microphone goes its own way.
@@ -153,6 +154,36 @@ pub fn endpoint(channel: u32) -> io::Result<String> {
     found
         .map(|d| d.id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("channel {channel} is not there")))
+}
+
+/// The virtual channels as the mixer last found them. Finding them costs far more than reading them, so that happens once
+/// a second. Belongs to one thread.
+#[derive(Default)]
+pub struct Gauges {
+    // Before `com`, because the first field goes first.
+    open: Vec<(usize, u32, Gauge)>,
+    found: Option<Instant>,
+    com: Option<Com>,
+}
+
+impl Gauges {
+    fn look(&mut self) -> io::Result<()> {
+        if self.found.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return Ok(());
+        }
+        if self.com.is_none() {
+            self.com = Some(Com::new()?);
+        }
+        self.open.clear();
+        let all = device::list()?;
+        for (i, (name, channel)) in NAMES.iter().chain([&(mic::NAME, presets::MIC)]).enumerate() {
+            if let Some(d) = all.iter().find(|d| d.is_virtual() && d.name == *name) {
+                self.open.push((i, *channel, Gauge::new(&d.id)?));
+            }
+        }
+        self.found = Some(Instant::now());
+        Ok(())
+    }
 }
 
 pub struct Sound {
@@ -347,22 +378,22 @@ impl Sound {
         Ok(device::set_mute(&endpoint(channel)?, muted)?)
     }
 
-    pub fn mixer(&self, config: &config::Sound) -> io::Result<Response> {
-        let _com = Com::new()?;
+    pub fn mixer(&self, config: &config::Sound, gauges: &mut Gauges) -> io::Result<Response> {
+        gauges.look()?;
         let peaks = self.engine.as_ref().map(Engine::peaks).unwrap_or_default();
         let peak = |i: usize| peaks.get(i).copied().unwrap_or_default();
-        let all = device::list()?;
         let mut strips = vec![Strip {
             channel: 0,
             volume: config.master,
             muted: config.master_muted,
             peak: peak(0),
         }];
-        for (i, (name, channel)) in NAMES.iter().chain([&(mic::NAME, presets::MIC)]).enumerate() {
-            let Some(d) = all.iter().find(|d| d.is_virtual() && d.name == *name) else {
+        for (i, channel, gauge) in &gauges.open {
+            let Ok((volume, muted)) = gauge.volume() else {
+                // It has just gone. The next look sorts that out.
+                gauges.found = None;
                 continue;
             };
-            let (volume, _, muted) = device::volume(&d.id)?;
             strips.push(Strip {
                 channel: *channel,
                 volume,
@@ -373,7 +404,7 @@ impl Sound {
                 } else if self.engine.is_some() {
                     peak(i + 1)
                 } else {
-                    device::peak(&d.id).unwrap_or_default()
+                    gauge.peak().unwrap_or_default()
                 },
             });
         }

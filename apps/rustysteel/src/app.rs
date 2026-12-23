@@ -4,7 +4,7 @@ use crate::{
     children::Job,
     overlay::{self, Note},
     routes,
-    sound::Sound,
+    sound::{Gauges, Sound},
     switcher::{self, Seen},
     tray,
 };
@@ -500,6 +500,7 @@ impl App {
 
     fn talk(self: &Arc<Self>, mut conn: Conn) {
         let mut role = None;
+        let mut gauges = Gauges::default();
         loop {
             let req = match conn.receive() {
                 Ok(Some(r)) => r,
@@ -570,7 +571,7 @@ impl App {
                 }
                 Request::Mixer => {
                     let config = self.config().sound;
-                    tell(lock(&self.sound).mixer(&config))
+                    tell(lock(&self.sound).mixer(&config, &mut gauges))
                 }
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),

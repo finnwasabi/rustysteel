@@ -151,10 +151,34 @@ pub fn format(id: &str) -> Result<(u32, u16)> {
     }
 }
 
-/// Loudest sample that a device plays now, from 0 to 1
-pub fn peak(id: &str) -> Result<f32> {
-    // SAFETY: plain COM calls on an interface that lives through this block.
-    unsafe { open(id)?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)?.GetPeakValue() }
+/// Volume and level of one device, kept open for whoever asks many times a second
+pub struct Gauge {
+    volume: IAudioEndpointVolume,
+    meter: IAudioMeterInformation,
+}
+
+impl Gauge {
+    pub fn new(id: &str) -> Result<Self> {
+        // SAFETY: plain COM calls on an interface that lives through this block.
+        unsafe {
+            let d = open(id)?;
+            Ok(Self {
+                volume: d.Activate(CLSCTX_ALL, None)?,
+                meter: d.Activate(CLSCTX_ALL, None)?,
+            })
+        }
+    }
+
+    /// Linear slider position, and whether it is muted
+    pub fn volume(&self) -> Result<(f32, bool)> {
+        // SAFETY: plain calls on an interface owned here.
+        unsafe { Ok((self.volume.GetMasterVolumeLevelScalar()?, self.volume.GetMute()?.as_bool())) }
+    }
+
+    pub fn peak(&self) -> Result<f32> {
+        // SAFETY: as above.
+        unsafe { self.meter.GetPeakValue() }
+    }
 }
 
 /// Process id of every program connected to a device, and whether it plays now.

@@ -222,10 +222,13 @@ async function meters() {
     const level = a.peak > 0 ? Math.max(0, Math.min(1, (20 * Math.log10(a.peak) + 60) / 60)) : 0;
     s.meter.style.scale = `1 ${level * s.slider.value / 100}`;
   }
+  return all.some(a => a.peak > 0);
 }
 (async function loop() {
-  try { await meters(); } catch { /* the settings poll tells of a lost connection */ }
-  setTimeout(loop, 60);
+  let quiet = true;
+  try { quiet = !await meters(); } catch { /* the settings poll tells of a lost connection */ }
+  // Nothing moves while nothing plays.
+  setTimeout(loop, quiet ? 200 : 60);
 })();
 
 // Channel page: the presets at the top, then one panel for each part of the sound.
