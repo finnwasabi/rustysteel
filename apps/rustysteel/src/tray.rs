@@ -1,8 +1,12 @@
 //! Tray icon and its menu, on a hidden window. Runs the main thread's message loop.
-use crate::app::App;
+use crate::{
+    app::App,
+    overlay::{self, Note},
+};
 use rustysteel_common::{hotkey, log};
 use std::{
     cell::RefCell,
+    collections::HashMap,
     sync::{
         atomic::{AtomicIsize, Ordering::SeqCst},
         Arc,
@@ -17,8 +21,8 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
             Shell::{
-                Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
+                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
+                NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
             },
             WindowsAndMessaging::*,
         },
@@ -31,9 +35,12 @@ const RESTART: usize = 2;
 const AUTOSTART: usize = 3;
 const QUIT: usize = 4;
 
-const UP: usize = 1;
-const DOWN: usize = 2;
-const MUTE: usize = 3;
+/// Hotkey numbers are the channel times 3, plus one of these.
+const UP: usize = 0;
+const DOWN: usize = 1;
+const MUTE: usize = 2;
+/// From here on, the desktop and then each game profile
+const PROFILES: usize = 100;
 /// Milliseconds between two looks at the hotkeys and the unsaved volume
 const CHORES: u32 = 1000;
 
@@ -44,7 +51,7 @@ struct State {
     icon: NOTIFYICONDATAW,
     taskbar_created: u32,
     /// Text of the hotkeys that are registered now, by number
-    keys: [String; 4],
+    keys: HashMap<usize, String>,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -58,35 +65,24 @@ pub fn quit() {
 }
 
 /// Says that a clip was saved, or why not. Safe to call from any thread.
-pub fn tell_clip(result: &std::result::Result<String, String>) {
-    let (title, text) = match result {
-        Ok(path) => (
-            "Clip saved",
-            std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        ),
-        Err(e) => ("Clip not saved", e.clone()),
+pub fn tell_clip(result: &std::result::Result<String, String>, theme: &str) {
+    let note = match result {
+        Ok(path) => Note::Clip {
+            title: "Clip saved".into(),
+            detail: std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            good: true,
+        },
+        Err(e) => Note::Clip {
+            title: "Clip not saved".into(),
+            detail: e.clone(),
+            good: false,
+        },
     };
-    let mut note = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: HWND(WINDOW.load(SeqCst) as *mut _),
-        uID: 1,
-        uFlags: NIF_INFO,
-        // The sound below is heard in full screen games too, where Windows holds the message back.
-        dwInfoFlags: NIIF_NOSOUND,
-        ..Default::default()
-    };
-    let fill = |to: &mut [u16], from: &str| {
-        let room = to.len() - 1;
-        to.iter_mut().take(room).zip(from.encode_utf16()).for_each(|(t, f)| *t = f);
-    };
-    fill(&mut note.szInfoTitle, title);
-    fill(&mut note.szInfo, &text);
+    overlay::show(note, theme);
+    // Heard in exclusive full screen too, where no other window can be seen.
     let sound = if result.is_ok() { w!("SystemAsterisk") } else { w!("SystemHand") };
-    // SAFETY: `note` is initialised with its size, and the sound name is static.
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &note);
-        let _ = PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
-    }
+    // SAFETY: the sound name is static.
+    let _ = unsafe { PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
 }
 
 pub fn run(app: &Arc<App>) -> Result<()> {
@@ -176,9 +172,11 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
         WM_HOTKEY => {
             if let Some(app) = find(&|s| Some(s.app.clone())) {
-                match wp.0 {
-                    MUTE => app.toggle_master(),
-                    n => app.turn_master(n == UP),
+                let channel = wp.0 as u32 / 3;
+                match wp.0 % 3 {
+                    _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
+                    MUTE => app.toggle(channel),
+                    n => app.turn(channel, n == UP),
                 }
             }
             LRESULT(0)
@@ -212,22 +210,59 @@ fn hotkeys(hwnd: HWND) {
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
         let c = s.app.config().sound;
-        for (id, text) in [(UP, c.master_up), (DOWN, c.master_down), (MUTE, c.master_mute)] {
+        let all = [
+            (0, c.master_up, c.master_down, c.master_mute),
+            (1, c.game.up, c.game.down, c.game.mute),
+            (3, c.chat.up, c.chat.down, c.chat.mute),
+            (4, c.media.up, c.media.down, c.media.mute),
+            (5, c.aux.up, c.aux.down, c.aux.mute),
+        ];
+        let all = all
+            .into_iter()
+            .flat_map(|(n, up, down, mute)| [(n * 3 + UP, up), (n * 3 + DOWN, down), (n * 3 + MUTE, mute)]);
+        let games = c.profiles.games.into_iter().map(|g| g.key);
+        let profiles = std::iter::once(c.profiles.desktop_key).chain(games).enumerate();
+        let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
+        // Profiles that are gone leave their key behind.
+        let gone = s.keys.keys().filter(|k| all.iter().all(|(id, _)| id != *k));
+        all.extend(gone.map(|k| (*k, String::new())).collect::<Vec<_>>());
+        for (id, text) in all {
             let text = if c.enabled { text } else { String::new() };
-            if s.keys[id] == text {
+            if s.keys.get(&id).map_or("", |k| k) == text {
                 continue;
             }
             // SAFETY: called on the thread that owns the window.
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), id as i32);
-                s.keys[id].clear();
+                s.keys.remove(&id);
                 let Some((mods, key)) = hotkey::parse(&text) else { continue };
                 // Holding the key, or turning a knob, must repeat.
-                let mods = if id == MUTE { mods } else { HOT_KEY_MODIFIERS(mods.0 & !0x4000) };
+                let mods = if id >= PROFILES || id % 3 == MUTE {
+                    mods
+                } else {
+                    HOT_KEY_MODIFIERS(mods.0 & !0x4000)
+                };
                 if RegisterHotKey(Some(hwnd), id as i32, mods, key).is_ok() {
-                    s.keys[id] = text;
+                    s.keys.insert(id, text);
                 }
             }
+        }
+    });
+}
+
+/// Away from the message loop: a new preset can take a moment.
+fn profile(app: Arc<App>, number: usize) {
+    let games = app.config().sound.profiles.games;
+    let exe = match number {
+        0 => String::new(),
+        n => match games.get(n - 1) {
+            Some(g) => g.exe.clone(),
+            None => return,
+        },
+    };
+    std::thread::spawn(move || {
+        if let Err(e) = app.use_profile(&exe, true) {
+            log!("profile: {e}");
         }
     });
 }

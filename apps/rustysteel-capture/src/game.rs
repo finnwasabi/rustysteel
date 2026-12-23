@@ -1,5 +1,5 @@
 //! Decides which window is a game, from the folder of its executable. Only the path is read, never the game itself.
-use rustysteel_common::config::Capture;
+use rustysteel_common::{config::Capture, games::Game as Profile};
 use windows::{
     core::{BOOL, PWSTR},
     Win32::{
@@ -27,8 +27,9 @@ const FOLDERS: [&str; 8] = [
     r"\battlestate games\",
 ];
 /// Store programs that live in those folders.
-const NOT_GAMES: [&str; 6] = [
+const NOT_GAMES: [&str; 7] = [
     r"\riot client\",
+    r"\leagueclient",
     r"\epic games\launcher\",
     r"\epic games\epic online services\",
     r"\riot vanguard\",
@@ -45,16 +46,17 @@ fn listed(list: &[String], exe: &str) -> bool {
 }
 
 /// Games known by folder must have been in front once. Names the user added count at any time.
-pub fn is_game(path: &str, in_front: bool, cfg: &Capture) -> bool {
+pub fn is_game(path: &str, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> bool {
     let exe = file_name(path);
-    if listed(&cfg.ignored_games, exe) {
+    if listed(&cfg.ignored_games, exe) || profiles.iter().any(|p| p.is_launcher(path)) {
         return false;
     }
     if listed(&cfg.extra_games, exe) {
         return true;
     }
     let low = path.to_lowercase();
-    in_front && FOLDERS.iter().any(|f| low.contains(f)) && !NOT_GAMES.iter().any(|f| low.contains(f))
+    let by_folder = FOLDERS.iter().any(|f| low.contains(f)) && !NOT_GAMES.iter().any(|f| low.contains(f));
+    in_front && (by_folder || profiles.iter().any(|p| p.owns(path)))
 }
 
 /// `VALORANT-Win64-Shipping.exe` becomes `VALORANT`.
@@ -80,7 +82,7 @@ pub fn process_path(pid: u32) -> Option<String> {
     }
 }
 
-fn check(window: HWND, in_front: bool, cfg: &Capture) -> Option<Game> {
+fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
     let mut r = RECT::default();
     let mut pid = 0;
     // SAFETY: a stale window handle only makes these calls fail.
@@ -95,16 +97,16 @@ fn check(window: HWND, in_front: bool, cfg: &Capture) -> Option<Game> {
         return None;
     }
     let path = process_path(pid)?;
-    is_game(&path, in_front, cfg).then(|| Game {
+    is_game(&path, in_front, cfg, profiles).then(|| Game {
         window,
         pid,
-        name: title(&path),
+        name: profiles.iter().find(|p| p.owns(&path)).map_or_else(|| title(&path), |p| p.name.clone()),
     })
 }
 
-pub fn find(cfg: &Capture) -> Option<Game> {
+pub fn find(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
     // SAFETY: no preconditions.
-    if let Some(g) = check(unsafe { GetForegroundWindow() }, true, cfg) {
+    if let Some(g) = check(unsafe { GetForegroundWindow() }, true, cfg, profiles) {
         return Some(g);
     }
     if cfg.extra_games.is_empty() {
@@ -118,7 +120,7 @@ pub fn find(cfg: &Capture) -> Option<Game> {
     let mut all: Vec<HWND> = vec![];
     // SAFETY: the callback only runs during this call.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
-    all.into_iter().find_map(|h| check(h, false, cfg))
+    all.into_iter().find_map(|h| check(h, false, cfg, profiles))
 }
 
 #[cfg(test)]
@@ -129,20 +131,22 @@ mod tests {
     fn folders_decide() {
         let c = Capture::default();
         let valorant = r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe";
-        assert!(is_game(valorant, true, &c));
-        assert!(!is_game(valorant, false, &c));
+        assert!(is_game(valorant, true, &c, &[]));
+        assert!(!is_game(valorant, false, &c, &[]));
         assert!(is_game(
             r"D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
             true,
-            &c
+            &c,
+            &[]
         ));
         for no in [
+            r"C:\Riot Games\League of Legends\LeagueClientUx.exe",
             r"C:\Riot Games\Riot Client\UX\RiotClientUx.exe",
             r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"D:\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe",
         ] {
-            assert!(!is_game(no, true, &c), "{no}");
+            assert!(!is_game(no, true, &c, &[]), "{no}");
         }
     }
 
@@ -153,8 +157,13 @@ mod tests {
             ignored_games: vec!["CS2.exe".into()],
             ..Default::default()
         };
-        assert!(is_game(r"C:\x\my.EXE", false, &c));
-        assert!(!is_game(r"D:\steamapps\common\cs\cs2.exe", true, &c));
+        assert!(is_game(r"C:\x\my.EXE", false, &c, &[]));
+        let mine = Profile {
+            folder: r"D:\Games\Mine".into(),
+            ..Default::default()
+        };
+        assert!(is_game(r"D:\Games\Mine\play.exe", true, &c, &[mine]));
+        assert!(!is_game(r"D:\steamapps\common\cs\cs2.exe", true, &c, &[]));
     }
 
     #[test]

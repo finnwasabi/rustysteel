@@ -2390,8 +2390,10 @@ dependencies = [
  "rustysteel-audio",
  "rustysteel-common",
  "rustysteel-dsp",
+ "serde",
  "serde_json",
  "windows",
+ "windows-numerics",
  "winresource",
 ]
 
@@ -2441,6 +2443,7 @@ name = "rustysteel-ui"
 version = "0.1.0"
 dependencies = [
  "rustysteel-common",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",

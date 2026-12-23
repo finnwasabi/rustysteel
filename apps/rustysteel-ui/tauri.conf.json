@@ -6,9 +6,9 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "RustySteel GG", "width": 1280, "height": 800, "minWidth": 960, "minHeight": 600, "theme": "Dark", "backgroundColor": "#000000" }
+      { "title": "RustySteel GG", "width": 1360, "height": 860, "minWidth": 1000, "minHeight": 640, "decorations": false, "visible": false }
     ],
-    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost" }
+    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' http://clip.localhost; media-src http://clip.localhost; style-src 'self' 'unsafe-inline'" }
   },
   "bundle": { "active": false, "icon": ["../../assets/icon.ico"] }
 }

@@ -1,5 +1,5 @@
 //! Named pipe protocol: one JSON object per line, the client asks and the main process answers.
-use crate::config::Config;
+use crate::{config::Config, games::Game};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs::File,
@@ -83,8 +83,30 @@ pub enum Request {
     ResetPreset {
         id: String,
     },
+    /// Name and star. What is left out stays.
+    EditPreset {
+        id: String,
+        name: Option<String>,
+        favourite: Option<bool>,
+    },
+    CopyPreset {
+        id: String,
+        name: String,
+    },
+    /// Only presets that the user made. Channels that use it are left without one.
+    DeletePreset {
+        id: String,
+    },
+    /// Programs that play sound, by channel
+    Apps,
     /// Copies Sonar's presets, and its choices for channels that have none here.
     ImportSonar,
+    /// Games that SteelSeries GG knows and programs with a window, to pick a new profile from
+    Games,
+    /// Uses the preset of a game now, by its `exe`. Empty means the desktop.
+    UseProfile {
+        exe: String,
+    },
     OpenUi,
     Quit,
 }
@@ -122,8 +144,19 @@ pub enum Response {
         /// Gain in dB of the whole equaliser at `CURVE` frequencies from 20 Hz to 20 kHz, evenly spaced to the ear
         curve: Vec<f64>,
     },
+    Copied {
+        id: String,
+    },
+    Apps {
+        apps: Vec<AppEntry>,
+    },
+    Games {
+        games: Vec<Game>,
+    },
     Imported {
         presets: usize,
+        /// Game profiles taken over from QuickSet
+        profiles: usize,
         /// Presets that could not be read, and why
         skipped: Vec<String>,
     },
@@ -142,9 +175,12 @@ pub struct Status {
     pub last_clip: Option<Result<String, String>>,
     /// `None` while the sound path is off
     pub sound: Option<Sound>,
+    /// `exe` of the game whose profile is in use, `None` on the desktop
+    pub profile: Option<String>,
 }
 
 pub const CURVE: usize = 200;
+pub const SMALL_CURVE: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Strip {
@@ -156,11 +192,23 @@ pub struct Strip {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppEntry {
+    pub channel: u32,
+    pub name: String,
+    /// Heard right now, not only connected
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresetEntry {
     pub id: String,
     pub name: String,
     pub favourite: bool,
     pub built_in: bool,
+    /// Its settings are not the ones it came with
+    pub changed: bool,
+    /// The equaliser in dB, from 20 Hz to 20 kHz like `Preset::curve` but with `SMALL_CURVE` points
+    pub curve: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

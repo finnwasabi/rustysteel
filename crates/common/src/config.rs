@@ -1,4 +1,5 @@
 //! User settings, stored as TOML. A missing key falls back to its default, a broken file is set aside, never overwritten.
+use crate::games::Game;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
@@ -16,6 +17,8 @@ pub struct Config {
 #[serde(default)]
 pub struct General {
     pub start_with_windows: bool,
+    /// `light`, `dark`, or anything else to follow Windows
+    pub theme: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +36,8 @@ pub struct Capture {
     pub microphone: bool,
     /// Sound and message when a clip is saved
     pub notify: bool,
+    /// Show the clips of SteelSeries Moments in the library too. They are never changed, only sent to the bin on request.
+    pub show_gg_clips: bool,
     /// Apps recorded on the chat track.
     pub chat_apps: Vec<String>,
     /// Executables to record besides the games that are recognised by their folder.
@@ -52,6 +57,10 @@ pub struct Sound {
     pub master_muted: bool,
     /// dB on top of everything. The default is as loud as Sonar with the same sliders.
     pub boost: f64,
+    /// From -1, only Game, to 1, only Chat
+    pub chat_mix: f32,
+    /// Show the volume on screen when a key or knob changes it
+    pub overlay: bool,
     /// Such as `Ctrl+F13`. Empty means none.
     pub master_up: String,
     pub master_down: String,
@@ -64,6 +73,29 @@ pub struct Sound {
     pub chat: Channel,
     pub media: Channel,
     pub aux: Channel,
+    pub profiles: Profiles,
+}
+
+/// Presets for the Game channel that follow the game being played
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profiles {
+    pub enabled: bool,
+    /// Used while no game runs. Empty means the preset from before the game.
+    pub desktop: String,
+    pub desktop_key: String,
+    pub games: Vec<Game>,
+}
+
+impl Default for Profiles {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            desktop: String::new(),
+            desktop_key: String::new(),
+            games: vec![],
+        }
+    }
 }
 
 impl Default for Sound {
@@ -74,6 +106,8 @@ impl Default for Sound {
             master: 1.0,
             master_muted: false,
             boost: 4.5,
+            chat_mix: 0.0,
+            overlay: true,
             master_up: "Ctrl+F13".into(),
             master_down: "Ctrl+F14".into(),
             master_mute: String::new(),
@@ -83,6 +117,7 @@ impl Default for Sound {
             chat: Channel::default(),
             media: Channel::default(),
             aux: Channel::default(),
+            profiles: Profiles::default(),
         }
     }
 }
@@ -93,6 +128,10 @@ impl Default for Sound {
 pub struct Channel {
     /// Id of a preset in the `presets` folder. Empty leaves the sound as it is.
     pub preset: String,
+    /// Hotkeys, empty means none
+    pub up: String,
+    pub down: String,
+    pub mute: String,
 }
 
 impl Capture {
@@ -118,6 +157,7 @@ impl Default for Capture {
             clip_dir: String::new(),
             microphone: true,
             notify: true,
+            show_gg_clips: true,
             chat_apps: vec!["Discord.exe".into()],
             extra_games: vec![],
             ignored_games: vec!["wallpaper32.exe".into(), "wallpaper64.exe".into()],

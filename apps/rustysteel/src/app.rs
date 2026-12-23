@@ -1,5 +1,12 @@
 //! State shared by the tray, the pipe and the capture supervisor.
-use crate::{autostart, children::Job, sound::Sound, tray};
+use crate::{
+    autostart,
+    children::Job,
+    overlay::{self, Note},
+    sound::Sound,
+    switcher::{self, Seen},
+    tray,
+};
 use rustysteel_common::{
     config::{self, Config},
     hotkey,
@@ -34,6 +41,10 @@ pub struct App {
     game: Mutex<Option<String>>,
     last_clip: Mutex<Option<Result<String, String>>>,
     sound: Mutex<Sound>,
+    /// The game whose preset is in use
+    playing: Mutex<Option<Seen>>,
+    /// The preset from before the game
+    before: Mutex<Option<String>>,
     /// The master volume has changed since the last save
     unsaved: AtomicBool,
 }
@@ -47,6 +58,8 @@ impl App {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
         Self {
             sound: Mutex::new(Sound::new(&dir)),
+            playing: Mutex::new(None),
+            before: Mutex::new(None),
             unsaved: AtomicBool::new(false),
             dir,
             config: Mutex::new(config),
@@ -74,7 +87,15 @@ impl App {
             &new.sound.master_up,
             &new.sound.master_down,
             &new.sound.master_mute,
-        ] {
+            &new.sound.profiles.desktop_key,
+        ]
+        .into_iter()
+        .chain(new.sound.profiles.games.iter().map(|g| &g.key))
+        .chain(
+            [&new.sound.game, &new.sound.chat, &new.sound.media, &new.sound.aux]
+                .into_iter()
+                .flat_map(|c| [&c.up, &c.down, &c.mute]),
+        ) {
             if !key.is_empty() && hotkey::parse(key).is_none() {
                 return Err(std::io::Error::other(format!("not a hotkey: {key}")));
             }
@@ -84,7 +105,8 @@ impl App {
         if new.general.start_with_windows != cur.general.start_with_windows {
             autostart::apply(new.general.start_with_windows)?;
         }
-        if new.capture != cur.capture {
+        let exes = |c: &Config| c.sound.profiles.games.iter().map(|g| g.exe.clone()).collect::<Vec<_>>();
+        if new.capture != cur.capture || exes(&new) != exes(&cur) {
             self.restart_capture(); // it reads its settings once, at start
         }
         let sound = new.sound != cur.sound;
@@ -134,15 +156,121 @@ impl App {
     }
 
     /// One step of the volume knob, up or down.
-    pub fn turn_master(&self, up: bool) {
-        let _ = self.set_master(|s| {
-            s.master += if up { 0.02 } else { -0.02 };
-            s.master_muted &= !up;
+    pub fn turn(&self, channel: u32, up: bool) {
+        let (volume, muted) = self.volume(channel);
+        let step = if up { 0.02 } else { -0.02 };
+        let result = self.set_volume(channel, (volume + step).clamp(0.0, 1.0));
+        let result = if muted && up {
+            result.and_then(|()| self.set_mute(channel, false))
+        } else {
+            result
+        };
+        self.show_volume(channel, result);
+    }
+
+    pub fn toggle(&self, channel: u32) {
+        let (_, muted) = self.volume(channel);
+        self.show_volume(channel, self.set_mute(channel, !muted));
+    }
+
+    fn volume(&self, channel: u32) -> (f32, bool) {
+        if channel != 0 {
+            return lock(&self.sound).volume(channel).unwrap_or_default();
+        }
+        let s = &lock(&self.config).sound;
+        (s.master, s.master_muted)
+    }
+
+    fn show_volume(&self, channel: u32, result: std::io::Result<()>) {
+        if let Err(e) = result {
+            return log!("volume of channel {channel}: {e}");
+        }
+        let config = self.config();
+        if config.sound.overlay {
+            let (volume, muted) = self.volume(channel);
+            overlay::show(Note::Volume { channel, volume, muted }, &config.general.theme);
+        }
+    }
+
+    fn delete_preset(&self, id: &str) -> std::io::Result<()> {
+        lock(&self.sound).delete(id)?;
+        let mut config = self.config();
+        let s = &mut config.sound;
+        for c in [&mut s.game, &mut s.chat, &mut s.media, &mut s.aux] {
+            if c.preset == id {
+                c.preset.clear();
+            }
+        }
+        for p in s.profiles.games.iter_mut().map(|g| &mut g.preset).chain([&mut s.profiles.desktop]) {
+            if p == id {
+                p.clear();
+            }
+        }
+        self.set_config(config)
+    }
+
+    /// Looks for games for as long as this process runs.
+    pub fn follow_games(self: Arc<Self>) {
+        std::thread::spawn(move || {
+            // Starting up counts as coming back to the desktop: the last run may have ended during a game.
+            let mut first = true;
+            while !self.stopping.load(SeqCst) {
+                let p = self.config().sound.profiles;
+                if p.enabled {
+                    let before = lock(&self.playing).clone();
+                    let now = switcher::look(&p.games, before.as_ref());
+                    let game = |s: &Option<Seen>| s.as_ref().map(|s| s.game.clone());
+                    let new = game(&now) != game(&before);
+                    *lock(&self.playing) = now.clone();
+                    if new || (first && !p.games.is_empty()) {
+                        log!("playing: {:?}", game(&now));
+                        if let Err(e) = self.use_profile(&game(&now).unwrap_or_default(), new) {
+                            log!("profile: {e}");
+                        }
+                    }
+                    first = false;
+                } else {
+                    *lock(&self.playing) = None;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
         });
     }
 
-    pub fn toggle_master(&self) {
-        let _ = self.set_master(|s| s.master_muted = !s.master_muted);
+    /// Puts the preset of a game on the Game channel. An empty `exe` means the desktop.
+    pub fn use_profile(&self, exe: &str, tell: bool) -> std::io::Result<()> {
+        let mut config = self.config();
+        let s = &mut config.sound;
+        let (name, preset) = if exe.is_empty() {
+            let before = lock(&self.before).take();
+            (
+                "Desktop".to_string(),
+                Some(s.profiles.desktop.clone()).filter(|d| !d.is_empty()).or(before),
+            )
+        } else {
+            let g = s.profiles.games.iter().find(|g| g.exe == exe);
+            let g = g.ok_or_else(|| std::io::Error::other("this game has no profile"))?;
+            lock(&self.before).get_or_insert_with(|| s.game.preset.clone());
+            (g.name.clone(), Some(g.preset.clone()).filter(|p| !p.is_empty()))
+        };
+        let Some(preset) = preset.filter(|p| *p != s.game.preset) else {
+            return Ok(());
+        };
+        s.game.preset = preset.clone();
+        let (show, theme) = (tell && s.overlay && s.enabled, config.general.theme.clone());
+        self.set_config(config)?;
+        if show {
+            let detail = lock(&self.sound).name(&preset);
+            overlay::show(
+                Note::Clip {
+                    title: name,
+                    detail,
+                    good: true,
+                },
+                &theme,
+            );
+        }
+        Ok(())
     }
 
     pub fn save_volume(&self) {
@@ -174,8 +302,22 @@ impl App {
         if s.outputs.is_empty() {
             s.outputs.extend(found.output);
         }
+        let mut profiles = 0;
+        if s.profiles.games.is_empty() {
+            match crate::sound::quickset(&self.dir) {
+                Ok((games, desktop)) => {
+                    profiles = games.len();
+                    s.profiles.games = games;
+                    if s.profiles.desktop.is_empty() {
+                        s.profiles.desktop = desktop;
+                    }
+                }
+                Err(e) => log!("QuickSet: {e}"),
+            }
+        }
         self.set_config(config)?;
         Ok(Response::Imported {
+            profiles,
             presets: found.new,
             skipped: found.skipped,
         })
@@ -220,6 +362,7 @@ impl App {
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             sound: lock(&self.sound).status(),
+            profile: lock(&self.playing).as_ref().map(|s| s.game.clone()),
         }
     }
 
@@ -283,8 +426,9 @@ impl App {
                 }
                 Request::ClipSaved { result } => {
                     log!("clip: {result:?}");
-                    if self.config().capture.notify {
-                        tray::tell_clip(&result);
+                    let config = self.config();
+                    if config.capture.notify {
+                        tray::tell_clip(&result, &config.general.theme);
                     }
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
@@ -300,7 +444,13 @@ impl App {
                 Request::GetPreset { id } => tell(lock(&self.sound).preset(&id)),
                 Request::SavePreset { id, data } => tell(self.edit_preset(&id, |s| s.save_preset(&id, data))),
                 Request::ResetPreset { id } => tell(self.edit_preset(&id, |s| s.reset_preset(&id))),
+                Request::EditPreset { id, name, favourite } => done(lock(&self.sound).edit(&id, name, favourite)),
+                Request::CopyPreset { id, name } => tell(lock(&self.sound).copy(&id, &name)),
+                Request::DeletePreset { id } => done(self.delete_preset(&id)),
+                Request::Apps => tell(crate::sound::apps()),
                 Request::ImportSonar => tell(self.import_sonar()),
+                Request::Games => crate::sound::games(),
+                Request::UseProfile { exe } => done(self.use_profile(&exe, false)),
                 Request::OpenUi => done(self.open_ui()),
                 Request::Quit => {
                     tray::quit();

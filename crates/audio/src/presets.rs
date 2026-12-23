@@ -1,5 +1,6 @@
 //! Presets on disk, one JSON file each, with the settings in Sonar's own format. The first ones come from Sonar's database.
 use rusqlite::{Connection, OpenFlags};
+use rustysteel_common::games::{plain, Game};
 use rustysteel_dsp::preset::Preset;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -39,8 +40,18 @@ pub struct Imported {
     pub output: Option<String>,
 }
 
+fn gg(path: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default())
+        .join(r"SteelSeries\GG")
+        .join(path)
+}
+
 pub fn sonar_database() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"SteelSeries\GG\apps\sonar\db\database.db")
+    gg(r"apps\sonar\db\database.db")
+}
+
+pub fn quickset_database() -> PathBuf {
+    gg(r"db\database.db")
 }
 
 fn file(dir: &Path, id: &str) -> io::Result<PathBuf> {
@@ -108,6 +119,114 @@ pub fn reset(dir: &Path, id: &str) -> io::Result<()> {
         write(dir, id, &stored)?;
     }
     Ok(())
+}
+
+/// Changes the name or the star. What is `None` stays.
+pub fn edit(dir: &Path, id: &str, name: Option<String>, favourite: Option<bool>) -> io::Result<()> {
+    let mut stored = read(dir, id)?;
+    if let Some(n) = name {
+        let n = n.trim();
+        if n.is_empty() || stored.built_in {
+            return Err(io::Error::other(if n.is_empty() {
+                "a preset needs a name"
+            } else {
+                "presets from Sonar keep their name"
+            }));
+        }
+        stored.name = n.into();
+    }
+    stored.favourite = favourite.unwrap_or(stored.favourite);
+    write(dir, id, &stored)
+}
+
+/// A preset of the user's own, with the settings that another one has now. Returns its id.
+pub fn copy(dir: &Path, id: &str, name: &str) -> io::Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(io::Error::other("a preset needs a name"));
+    }
+    let stored = Stored {
+        name: name.into(),
+        favourite: false,
+        built_in: false,
+        original: None,
+        ..read(dir, id)?
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let new = (0..)
+        .map(|n| format!("own-{:x}-{n}", now.as_millis()))
+        .find(|i| !dir.join(format!("{i}.json")).exists())
+        .expect("endless");
+    write(dir, &new, &stored)?;
+    Ok(new)
+}
+
+pub fn delete(dir: &Path, id: &str) -> io::Result<()> {
+    if read(dir, id)?.built_in {
+        return Err(io::Error::other("presets from Sonar cannot be deleted"));
+    }
+    fs::remove_file(file(dir, id)?)
+}
+
+/// What QuickSet has: the game profiles, the preset of the desktop, and every installed game. The database is only read.
+pub fn quickset(database: &Path) -> io::Result<(Vec<Game>, Option<String>, Vec<Game>)> {
+    let read = || -> rusqlite::Result<_> {
+        let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let game = |r: &rusqlite::Row| -> rusqlite::Result<Game> {
+            Ok(Game {
+                name: r.get(0)?,
+                exe: on_disk(&r.get::<_, String>(1)?),
+                folder: on_disk(&r.get::<_, String>(2)?),
+                launchers: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                preset: r.get(4)?,
+                key: String::new(),
+            })
+        };
+        let profiles = db
+            .prepare(
+                "select l.name, s.exe_path, s.directory, coalesce(s.launcher_executables, ''), c.config_id
+                 from loadouts l
+                 join loadouts_bindings b on b.loadout_id = l.id and b.binding_type = 'game'
+                 join library_scan s on s.unique_identifier = b.binding_value
+                 join loadouts_configs c on c.loadout_id = l.id and c.config_type = 'sonar'
+                 where s.exe_path != '' order by l.name",
+            )?
+            .query_map([], game)?
+            .collect::<rusqlite::Result<_>>()?;
+        let desktop = db
+            .query_row(
+                "select c.config_id from loadouts l join loadouts_configs c on c.loadout_id = l.id and c.config_type = 'sonar'
+                 where l.id not in (select loadout_id from loadouts_bindings) limit 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        let installed = db
+            .prepare(
+                "select name, exe_path, directory, coalesce(launcher_executables, ''), '' from library_scan
+                 where uninstalled = 0 and exe_path != '' order by name",
+            )?
+            .query_map([], game)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((profiles, desktop, installed))
+    };
+    read().map_err(|e| io::Error::other(format!("{}: {e}", database.display())))
+}
+
+/// The path as it is written on disk, where there is such a file. GG drops the spaces.
+fn on_disk(path: &str) -> String {
+    let mut parts = path.split(['/', '\\']).filter(|p| !p.is_empty());
+    let Some(drive) = parts.next() else { return String::new() };
+    let mut out = PathBuf::from(drive.to_uppercase() + "\\");
+    for part in parts {
+        let names = fs::read_dir(&out).into_iter().flatten().flatten().map(|f| f.file_name());
+        let found = names.into_iter().find(|n| plain(&n.to_string_lossy()) == plain(part));
+        match found {
+            Some(n) => out.push(n),
+            None => return path.replace('/', "\\"),
+        }
+    }
+    out.display().to_string()
 }
 
 /// Copies every preset out of Sonar's database, which is only read.
@@ -238,6 +357,48 @@ mod tests {
         reset(&d, "one").unwrap();
         assert_eq!(gain(), 1.0);
         assert_eq!(read(&d, "one").unwrap(), first);
+        assert!(edit(&d, "one", Some("Other".into()), None).is_err() && delete(&d, "one").is_err());
+        edit(&d, "one", None, Some(true)).unwrap();
+        let mine = copy(&d, "one", " Mine ").unwrap();
+        let mine2 = copy(&d, "one", "Mine").unwrap();
+        assert_ne!(mine, mine2);
+        edit(&d, &mine, Some("Yours".into()), None).unwrap();
+        let m = read(&d, &mine).unwrap();
+        assert_eq!((m.name.as_str(), m.favourite, m.built_in, m.channel), ("Yours", false, false, MIC));
+        assert!(read(&d, "one").unwrap().favourite && copy(&d, "one", " ").is_err());
+        delete(&d, &mine).unwrap();
+        assert!(read(&d, &mine).is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn quickset_profiles_come_with_their_presets() {
+        let d = folder("quickset");
+        fs::create_dir_all(d.join("Riot Games")).unwrap();
+        fs::write(d.join(r"Riot Games\My Game.exe"), "").unwrap();
+        let squeezed = plain(&d.display().to_string()).replace('\\', "/");
+        let db = Connection::open(d.join("gg.db")).unwrap();
+        db.execute_batch(&format!(
+            "create table loadouts (id text, name text);
+             create table loadouts_bindings (loadout_id text, binding_type text, binding_value text);
+             create table loadouts_configs (loadout_id text, config_type text, config_id text);
+             create table library_scan (unique_identifier text, name text, exe_path text, directory text, launcher_executables text, uninstalled int);
+             insert into loadouts values ('a', 'My Game'), ('b', 'Desktop');
+             insert into loadouts_bindings values ('a', 'game', '7_my');
+             insert into loadouts_configs values ('a', 'sonar', 'p-1'), ('a', 'engine', 'x'), ('b', 'sonar', 'p-2');
+             insert into library_scan values ('7_my', 'My Game', '{squeezed}/riotgames/mygame.exe', '{squeezed}/riotgames/', '[\"L.exe\"]', 0),
+                                             ('1_x', 'Gone', 'z:/gone/gone.exe', 'z:/gone/', '[]', 1);"
+        ))
+        .unwrap();
+        drop(db);
+        let (profiles, desktop, installed) = quickset(&d.join("gg.db")).unwrap();
+        assert_eq!((profiles.len(), desktop.as_deref(), installed.len()), (1, Some("p-2"), 1));
+        assert_eq!(
+            (profiles[0].preset.as_str(), &profiles[0].launchers[..]),
+            ("p-1", &["L.exe".to_string()][..])
+        );
+        assert!(profiles[0].exe.ends_with(r"\Riot Games\My Game.exe"), "{}", profiles[0].exe);
+        assert_eq!(on_disk("z:/gone/gone.exe"), r"z:\gone\gone.exe");
         fs::remove_dir_all(d).unwrap();
     }
 

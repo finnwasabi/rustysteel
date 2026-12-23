@@ -2,7 +2,7 @@
 use rustysteel_common::ipc::{connect, Conn, Request, Response, Status};
 use std::{
     path::PathBuf,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -126,6 +126,37 @@ fn settings_and_restart_reach_the_capture_process() {
 }
 
 #[test]
+fn the_preset_follows_the_game() {
+    let run = Run::new("profiles");
+    let mut c = run.connect();
+    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+        panic!()
+    };
+    let exe = run.dir.join("My Game.exe");
+    let system = std::env::var("SystemRoot").unwrap();
+    std::fs::copy(format!(r"{system}\System32\PING.EXE"), &exe).unwrap();
+    config.capture.enabled = false;
+    config.sound.game.preset = "mine".into();
+    config.sound.profiles.games = vec![rustysteel_common::games::Game {
+        name: "My Game".into(),
+        // As SteelSeries GG writes it
+        exe: rustysteel_common::games::plain(&exe.display().to_string()).replace('\\', "/"),
+        preset: "loud-steps".into(),
+        ..Default::default()
+    }];
+    assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
+    let mut preset = || match c.ask(&Request::GetConfig).unwrap() {
+        Response::Config { config } => config.sound.game.preset,
+        r => panic!("{r:?}"),
+    };
+    let mut game = Command::new(&exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+    until("the preset of the game", || preset() == "loud-steps");
+    game.kill().unwrap();
+    game.wait().unwrap();
+    until("the preset from before", || preset() == "mine");
+}
+
+#[test]
 fn quit_ends_everything() {
     let mut run = Run::new("quit");
     let pid = capture_pid(&mut run.connect(), 0);
@@ -143,7 +174,7 @@ fn sound_path_with_the_presets_of_this_machine() {
     let run = Run::new("sound");
     let mut c = run.connect();
     match c.ask(&Request::ImportSonar).unwrap() {
-        Response::Imported { presets, skipped } => assert!(presets > 0 && skipped.is_empty(), "{presets} {skipped:?}"),
+        Response::Imported { presets, skipped, .. } => assert!(presets > 0 && skipped.is_empty(), "{presets} {skipped:?}"),
         r => panic!("{r:?}"),
     }
     let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {

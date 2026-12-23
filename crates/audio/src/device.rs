@@ -1,10 +1,14 @@
 //! Render endpoints: Sonar's virtual channels, and the real devices to play on.
 use windows::{
-    core::{Result, HSTRING, PWSTR},
+    core::{Interface, Result, HSTRING, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
         Foundation::PROPERTYKEY,
-        Media::Audio::{eRender, Endpoints::IAudioEndpointVolume, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE},
+        Media::Audio::{
+            eRender, AudioSessionStateActive, AudioSessionStateExpired,
+            Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
+            IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+        },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
     },
 };
@@ -109,6 +113,33 @@ pub fn set_mute(id: &str, mute: bool) -> Result<()> {
     unsafe {
         let v: IAudioEndpointVolume = open(id)?.Activate(CLSCTX_ALL, None)?;
         v.SetMute(mute, std::ptr::null())
+    }
+}
+
+/// Loudest sample that a device plays now, from 0 to 1
+pub fn peak(id: &str) -> Result<f32> {
+    // SAFETY: plain COM calls on an interface that lives through this block.
+    unsafe { open(id)?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)?.GetPeakValue() }
+}
+
+/// Process id of every program connected to a device, and whether it plays now.
+pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
+    // SAFETY: plain COM calls on interfaces that live through this block.
+    unsafe {
+        let all = open(id)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+        let mut out = vec![];
+        for i in 0..all.GetCount()? {
+            let Ok(s) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else {
+                continue;
+            };
+            let state = s.GetState()?;
+            // The pid is 0 for the system sounds.
+            let pid = s.GetProcessId().unwrap_or_default();
+            if pid != 0 && state != AudioSessionStateExpired {
+                out.push((pid, state == AudioSessionStateActive));
+            }
+        }
+        Ok(out)
     }
 }
 

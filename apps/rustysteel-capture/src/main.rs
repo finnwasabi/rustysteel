@@ -61,8 +61,8 @@ fn run() -> io::Result<()> {
         role: Role::Capture,
         pid: std::process::id(),
     })?;
-    let cfg = match main.ask(&Request::GetConfig)? {
-        Response::Config { config } => config.capture.checked(),
+    let (cfg, profiles) = match main.ask(&Request::GetConfig)? {
+        Response::Config { config } => (config.capture.checked(), config.sound.profiles.games),
         r => return Err(io::Error::other(format!("no settings: {r:?}"))),
     };
     // SAFETY: process wide setup, done once before anything else.
@@ -74,7 +74,7 @@ fn run() -> io::Result<()> {
         if main.ask(&Request::Poll)? == Response::Stop {
             return Ok(());
         }
-        if let Some(g) = game::find(&cfg) {
+        if let Some(g) = game::find(&cfg, &profiles) {
             return record(&mut main, &cfg, g);
         }
         std::thread::sleep(Duration::from_millis(500));

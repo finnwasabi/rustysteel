@@ -1,0 +1,422 @@
+//! The clips on disk. Titles and stars are kept in `clips.json` beside the settings, the clips themselves are not changed.
+use rustysteel_common::{config::Capture, data_dir, log};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs,
+    hash::{Hash, Hasher},
+    io::{self, Read, Seek, SeekFrom},
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+    time::UNIX_EPOCH,
+};
+use tauri::http::{header, Request, Response, StatusCode};
+use windows::{
+    core::{Interface, HSTRING, PCWSTR},
+    Win32::{
+        Foundation::{PROPERTYKEY, SIZE},
+        Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS},
+        Storage::{EnhancedStorage::*, FileSystem::GetDiskFreeSpaceExW},
+        System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+        UI::Shell::{
+            FileOperation, IFileOperation, IShellItem, IShellItemImageFactory,
+            PropertiesSystem::{IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT},
+            SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SIIGBF_BIGGERSIZEOK,
+            SIIGBF_THUMBNAILONLY,
+        },
+    },
+};
+
+/// Most that one answer of the player carries
+const PIECE: u64 = 4 << 20;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Note {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    starred: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Clip {
+    id: String,
+    path: String,
+    /// File name without its ending
+    name: String,
+    title: String,
+    starred: bool,
+    /// Milliseconds since 1970
+    time: u64,
+    size: u64,
+    /// Recorded by SteelSeries Moments
+    gg: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Details {
+    seconds: f64,
+    height: u32,
+    fps: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Listing {
+    folder: String,
+    clips: Vec<Clip>,
+    free: u64,
+    total: u64,
+}
+
+/// Clips by id. Only files that were listed can be read, played or deleted by the page.
+#[derive(Default)]
+pub struct Library(Mutex<HashMap<String, PathBuf>>);
+
+/// COM for the current thread, for as long as this value lives.
+struct Com;
+
+impl Com {
+    fn new() -> windows::core::Result<Self> {
+        // SAFETY: balanced by the drop below, on the same thread.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        // SAFETY: matches the successful call in `new`.
+        unsafe { CoUninitialize() }
+    }
+}
+
+fn notes_file() -> PathBuf {
+    data_dir().join("clips.json")
+}
+
+fn notes() -> HashMap<String, Note> {
+    match fs::read(notes_file()) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+            log!("clips.json: {e}");
+            HashMap::new()
+        }),
+        Err(_) => HashMap::new(),
+    }
+}
+
+fn id(path: &Path) -> String {
+    let mut h = std::hash::DefaultHasher::new();
+    path.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+impl Library {
+    fn known(&self) -> MutexGuard<'_, HashMap<String, PathBuf>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn path(&self, id: &str) -> io::Result<PathBuf> {
+        let found = self.known().get(id).cloned();
+        found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this clip is not in the library any more"))
+    }
+
+    pub fn list(&self, videos: &Path, config: &Capture) -> Listing {
+        let own = if config.clip_dir.is_empty() {
+            videos.join("RustySteelGG")
+        } else {
+            PathBuf::from(&config.clip_dir)
+        };
+        let gg = videos.join("SteelSeries Moments");
+        let notes = notes();
+        let mut clips = vec![];
+        let mut known = HashMap::new();
+        for (folder, is_gg) in [(&own, false), (&gg, true)] {
+            if is_gg && (!config.show_gg_clips || gg == own) {
+                continue;
+            }
+            for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = file.path();
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let ending = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+                // `.part` is a clip that is being written.
+                let (true, false, Ok(meta)) = (ending, name.ends_with(".part"), file.metadata()) else {
+                    continue;
+                };
+                let id = id(&path);
+                let note = notes.get(&path.display().to_string()).cloned().unwrap_or_default();
+                let time = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
+                clips.push(Clip {
+                    id: id.clone(),
+                    path: path.display().to_string(),
+                    name,
+                    title: note.title,
+                    starred: note.starred,
+                    time: time.as_millis() as u64,
+                    size: meta.len(),
+                    gg: is_gg,
+                });
+                known.insert(id, path);
+            }
+        }
+        *self.known() = known;
+        clips.sort_by_key(|c| std::cmp::Reverse(c.time));
+        let there = own.ancestors().find(|p| p.exists()).unwrap_or(&own);
+        let (mut free, mut total) = (0, 0);
+        // SAFETY: the path ends with a zero and the numbers live through the call.
+        let _ = unsafe { GetDiskFreeSpaceExW(PCWSTR(wide(there).as_ptr()), Some(&mut free), Some(&mut total), None) };
+        Listing {
+            folder: own.display().to_string(),
+            clips,
+            free,
+            total,
+        }
+    }
+
+    pub fn details(&self, id: &str) -> io::Result<Details> {
+        let path = self.path(id)?;
+        let _com = Com::new()?;
+        // SAFETY: plain COM calls, the path ends with a zero.
+        let store: IPropertyStore = unsafe { SHGetPropertyStoreFromParsingName(PCWSTR(wide(&path).as_ptr()), None, GPS_DEFAULT)? };
+        // SAFETY: as above.
+        let number = |k: &PROPERTYKEY| unsafe { store.GetValue(k).ok().and_then(|v| u64::try_from(&v).ok()) }.unwrap_or_default();
+        Ok(Details {
+            seconds: number(&PKEY_Media_Duration) as f64 / 1e7,
+            height: number(&PKEY_Video_FrameHeight) as u32,
+            fps: number(&PKEY_Video_FrameRate) as f64 / 1000.0,
+        })
+    }
+
+    pub fn edit(&self, id: &str, title: Option<String>, starred: Option<bool>) -> io::Result<()> {
+        let path = self.path(id)?.display().to_string();
+        let mut all = notes();
+        let note = all.entry(path.clone()).or_default();
+        if let Some(t) = title {
+            note.title = t.trim().to_string();
+        }
+        note.starred = starred.unwrap_or(note.starred);
+        if *note == Note::default() {
+            all.remove(&path);
+        }
+        // Another file first, so a crash cannot leave half of it.
+        let part = notes_file().with_extension("part");
+        fs::write(&part, serde_json::to_vec_pretty(&all)?)?;
+        fs::rename(part, notes_file())
+    }
+
+    /// Moves a clip to the recycle bin. Fails, instead of deleting for good, where there is no bin.
+    pub fn delete(&self, id: &str) -> io::Result<()> {
+        let path = self.path(id)?;
+        let _com = Com::new()?;
+        // SAFETY: plain COM calls on objects that live through this block, the path ends with a zero.
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE)?;
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(&path).as_ptr()), None)?;
+            op.DeleteItem(&item, None)?;
+            op.PerformOperations()?;
+            if op.GetAnyOperationsAborted()?.as_bool() || path.exists() {
+                return Err(io::Error::other("Windows did not move the clip to the recycle bin"));
+            }
+        }
+        self.known().remove(id);
+        Ok(())
+    }
+
+    /// Opens the folder with the clip selected.
+    pub fn reveal(&self, id: &str) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        let path = self.path(id)?;
+        let select = format!("/select,\"{}\"", path.display());
+        std::process::Command::new("explorer.exe").raw_arg(select).spawn().map(drop)
+    }
+
+    /// Pictures and video for the page: `/thumb/<id>` and `/video/<id>`.
+    pub fn serve(&self, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+        let mut parts = request.uri().path().trim_start_matches('/').splitn(2, '/');
+        let (kind, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let range = request.headers().get(header::RANGE).and_then(|r| r.to_str().ok());
+        let answer = self.path(id).and_then(|path| match kind {
+            "thumb" => Ok(Response::builder()
+                .header(header::CONTENT_TYPE, "image/bmp")
+                .header(header::CACHE_CONTROL, "max-age=3600")
+                .body(thumb(&path)?)),
+            "video" => video(&path, range),
+            _ => Err(io::Error::other("unknown address")),
+        });
+        answer
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+            .unwrap_or_else(|e| {
+                log!("{kind} {id}: {e}");
+                let mut r = Response::new(vec![]);
+                *r.status_mut() = StatusCode::NOT_FOUND;
+                r
+            })
+    }
+}
+
+/// First and last byte wanted, or `None` for a range that is not in the file
+fn wanted(range: Option<&str>, length: u64) -> Option<(u64, u64)> {
+    let last = length.checked_sub(1)?;
+    let Some(r) = range.and_then(|r| r.strip_prefix("bytes=")) else {
+        return Some((0, last));
+    };
+    let (from, to) = r.split(',').next()?.trim().split_once('-')?;
+    let (from, to) = match (from.parse::<u64>(), to.parse::<u64>()) {
+        (Ok(a), Ok(b)) => (a, b.min(last)),
+        (Ok(a), Err(_)) => (a, last),
+        (Err(_), Ok(n)) => (length.saturating_sub(n), last),
+        _ => return None,
+    };
+    (from <= to).then_some((from, to))
+}
+
+fn video(path: &Path, range: Option<&str>) -> io::Result<tauri::http::Result<Response<Vec<u8>>>> {
+    let mut file = fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let Some((from, to)) = wanted(range, length) else {
+        return Ok(Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{length}"))
+            .body(vec![]));
+    };
+    // The player asks again for the rest, so a clip is never in memory as a whole.
+    let to = to.min(from + PIECE - 1);
+    let mut body = vec![0; (to - from + 1) as usize];
+    file.seek(SeekFrom::Start(from))?;
+    file.read_exact(&mut body)?;
+    Ok(Response::builder()
+        .status(StatusCode::PARTIAL_CONTENT)
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_RANGE, format!("bytes {from}-{to}/{length}"))
+        .body(body))
+}
+
+/// The picture that Explorer shows, which Windows keeps in its own cache, as a BMP file
+fn thumb(path: &Path) -> io::Result<Vec<u8>> {
+    let _com = Com::new()?;
+    // SAFETY: the path ends with a zero. The bitmap and the screen DC are released below, and the buffer has the size that the
+    // header promises.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None)?;
+        let size = SIZE { cx: 640, cy: 360 };
+        let picture = item
+            .cast::<IShellItemImageFactory>()?
+            .GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)?;
+        let mut b = BITMAP::default();
+        GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some((&raw mut b).cast()));
+        let bytes = b.bmWidth as usize * b.bmHeight as usize * 4;
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: b.bmWidth,
+                biHeight: b.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biSizeImage: bytes as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let start = 14 + size_of::<BITMAPINFOHEADER>();
+        let mut out = vec![0u8; start + bytes];
+        let screen = GetDC(None);
+        let lines = GetDIBits(
+            screen,
+            picture,
+            0,
+            b.bmHeight as u32,
+            Some(out[start..].as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(None, screen);
+        let _ = DeleteObject(picture.into());
+        if lines == 0 {
+            return Err(io::Error::other("no picture"));
+        }
+        out[..2].copy_from_slice(b"BM");
+        let total = out.len() as u32;
+        out[2..6].copy_from_slice(&total.to_le_bytes());
+        out[10..14].copy_from_slice(&(start as u32).to_le_bytes());
+        info.bmiHeader.biClrUsed = 0;
+        let header = std::slice::from_raw_parts((&raw const info.bmiHeader).cast::<u8>(), size_of::<BITMAPINFOHEADER>());
+        out[14..start].copy_from_slice(header);
+        Ok(out)
+    }
+}
+
+pub fn open_folder(folder: &str) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    std::process::Command::new("explorer.exe")
+        .arg(HSTRING::from(folder).to_os_string())
+        .spawn()
+        .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(wanted(None, 10), Some((0, 9)));
+        assert_eq!(wanted(Some("bytes=0-"), 10), Some((0, 9)));
+        assert_eq!(wanted(Some("bytes=2-5"), 10), Some((2, 5)));
+        assert_eq!(wanted(Some("bytes=5-99"), 10), Some((5, 9)));
+        assert_eq!(wanted(Some("bytes=-3"), 10), Some((7, 9)));
+        for (r, n) in [("bytes=10-", 10), ("bytes=5-2", 10), ("bytes=x", 10), ("bytes=0-", 0)] {
+            assert_eq!(wanted(Some(r), n), None, "{r} of {n}");
+        }
+    }
+
+    #[test]
+    fn lists_only_finished_clips_and_serves_only_listed_files() {
+        let videos = std::env::temp_dir().join(format!("rustysteel-library-{}", std::process::id()));
+        let own = videos.join("RustySteelGG");
+        let gg = videos.join("SteelSeries Moments");
+        for d in [&own, &gg] {
+            fs::create_dir_all(d).unwrap();
+        }
+        for f in [
+            own.join("Game 1.mp4"),
+            own.join("Game 2.part.mp4"),
+            own.join("note.txt"),
+            gg.join("Old.mp4"),
+        ] {
+            fs::write(f, "0123456789").unwrap();
+        }
+        let library = Library::default();
+        let mut config = Capture::default();
+        let names = |l: &Listing| {
+            let mut n: Vec<_> = l.clips.iter().map(|c| (c.name.clone(), c.gg)).collect();
+            n.sort();
+            n
+        };
+        let all = library.list(&videos, &config);
+        assert_eq!(names(&all), [("Game 1".into(), false), ("Old".into(), true)]);
+        assert!(all.free > 0 && all.total > all.free);
+        let get = |id: &str| {
+            library.serve(
+                &Request::builder()
+                    .uri(format!("clip://localhost/video/{id}"))
+                    .header("range", "bytes=2-4")
+                    .body(vec![])
+                    .unwrap(),
+            )
+        };
+        let r = get(&all.clips[0].id);
+        assert_eq!((r.status(), r.body().as_slice()), (StatusCode::PARTIAL_CONTENT, b"234".as_slice()));
+        assert_eq!(get("../../note.txt").status(), StatusCode::NOT_FOUND);
+        config.show_gg_clips = false;
+        assert_eq!(names(&library.list(&videos, &config)), [("Game 1".into(), false)]);
+        fs::remove_dir_all(videos).unwrap();
+    }
+}

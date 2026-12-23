@@ -1,5 +1,8 @@
 //! The window. It holds no state: everything is asked from the main process, and closing it ends this process.
 #![windows_subsystem = "windows"]
+mod library;
+
+use library::{Details, Library, Listing};
 use rustysteel_common::{
     data_dir, instance,
     ipc::{connect, pipe_name, Conn, Request, Response, Role},
@@ -7,6 +10,7 @@ use rustysteel_common::{
     single::Single,
 };
 use std::{sync::Mutex, time::Duration};
+use tauri::{Manager, State, WebviewWindow};
 use windows::{
     core::w,
     Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE},
@@ -35,6 +39,60 @@ fn ask(link: tauri::State<Link>, request: Request) -> Result<Response, String> {
     })
 }
 
+fn text<T>(r: std::io::Result<T>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn clips(app: tauri::AppHandle, library: State<Library>, link: State<Link>) -> Result<Listing, String> {
+    let videos = app.path().video_dir().map_err(|e| e.to_string())?;
+    match ask(link, Request::GetConfig)? {
+        Response::Config { config } => Ok(library.list(&videos, &config.capture)),
+        other => Err(format!("unexpected answer: {other:?}")),
+    }
+}
+
+#[tauri::command(async)]
+fn clip_details(library: State<Library>, id: &str) -> Result<Details, String> {
+    text(library.details(id))
+}
+
+#[tauri::command(async)]
+fn edit_clip(library: State<Library>, id: &str, title: Option<String>, starred: Option<bool>) -> Result<(), String> {
+    text(library.edit(id, title, starred))
+}
+
+#[tauri::command(async)]
+fn delete_clip(library: State<Library>, id: &str) -> Result<(), String> {
+    text(library.delete(id))
+}
+
+#[tauri::command(async)]
+fn reveal_clip(library: State<Library>, id: &str) -> Result<(), String> {
+    text(library.reveal(id))
+}
+
+#[tauri::command(async)]
+fn open_folder(folder: &str) -> Result<(), String> {
+    text(library::open_folder(folder))
+}
+
+/// The buttons of our own title bar
+#[tauri::command]
+fn window(window: WebviewWindow, action: &str) -> Result<(), String> {
+    let r = match action {
+        "minimize" => window.minimize(),
+        "maximize" if window.is_maximized().unwrap_or_default() => window.unmaximize(),
+        "maximize" => window.maximize(),
+        "close" => window.close(),
+        // The page is painted, so there is no white flash.
+        "show" => window.show().and_then(|()| window.set_focus()),
+        "drag" => window.start_dragging(),
+        _ => return Err(format!("unknown action {action}")),
+    };
+    r.map_err(|e| e.to_string())
+}
+
 fn main() {
     let _ = logging::init(&data_dir(), "ui");
     let guard = Single::acquire(&format!("RustySteelGG-ui{}", instance()));
@@ -50,7 +108,21 @@ fn main() {
     }
     let r = tauri::Builder::default()
         .manage(Link(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![ask])
+        .manage(Library::default())
+        .register_asynchronous_uri_scheme_protocol("clip", |context, request, responder| {
+            let app = context.app_handle().clone();
+            std::thread::spawn(move || responder.respond(app.state::<Library>().serve(&request)));
+        })
+        .invoke_handler(tauri::generate_handler![
+            ask,
+            clips,
+            clip_details,
+            edit_clip,
+            delete_clip,
+            reveal_clip,
+            open_folder,
+            window
+        ])
         .run(tauri::generate_context!());
     if let Err(e) = r {
         log!("window: {e}");
