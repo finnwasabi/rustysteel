@@ -176,8 +176,9 @@ pub fn record(window: HWND, cfg: &Capture, ring: &Mutex<Ring>, stop: &AtomicBool
             }
         }
         log!("recorded {tick} frames, left out {late}");
-        let _ = session.Close();
-        let _ = pool.Close();
+        // This process ends after each recording. Releasing these can hang in the driver when the window is gone,
+        // so they are left for Windows to clean up.
+        std::mem::forget((session, pool, frame, item, enc, events, scaler, path, surfaces, dxgi, rt, dev, ctx));
         Ok(())
     }
 }
