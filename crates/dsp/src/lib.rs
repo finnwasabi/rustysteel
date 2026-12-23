@@ -1,4 +1,5 @@
 //! Sound processing without any Windows code, so all of it can be tested by numbers.
+pub mod chain;
 pub mod eq;
 pub mod head;
 pub mod preset;

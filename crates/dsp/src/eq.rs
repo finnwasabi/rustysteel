@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
 pub const BANDS: usize = 10;
+/// The bands plus the bass, voice and treble sliders.
+pub const SECTIONS: usize = BANDS + 3;
 /// Seconds to fade from one set of bands to the next, so that moving a slider does not click.
 const FADE: f64 = 0.02;
 
@@ -112,19 +114,19 @@ pub fn response(bands: &[Band], frequency: f64, rate: f64) -> f64 {
 /// One set of sections with its state for every channel. Fixed size, so nothing is allocated while sound runs.
 #[derive(Clone)]
 struct Bank<const C: usize> {
-    sections: [Option<Section>; BANDS],
-    state: [[[f64; 2]; BANDS]; C],
+    sections: [Option<Section>; SECTIONS],
+    state: [[[f64; 2]; SECTIONS]; C],
 }
 
 impl<const C: usize> Bank<C> {
     fn new(bands: &[Band], rate: f64) -> Self {
-        let mut sections = [None; BANDS];
+        let mut sections = [None; SECTIONS];
         for (s, b) in sections.iter_mut().zip(bands) {
             *s = Section::new(b, rate);
         }
         Self {
             sections,
-            state: [[[0.0; 2]; BANDS]; C],
+            state: [[[0.0; 2]; SECTIONS]; C],
         }
     }
 

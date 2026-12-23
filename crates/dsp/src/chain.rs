@@ -1,0 +1,270 @@
+//! What happens to the sound of one channel: surround or a plain downmix, then the equaliser, then the volume.
+use crate::{
+    db,
+    eq::{Band, Equalizer, Kind, BANDS, SECTIONS},
+    preset::{Listening, Preset},
+    surround::{Filters, Settings, Surround, CHANNELS},
+};
+use std::sync::Arc;
+
+const RATE: f64 = 48_000.0;
+/// Frames to fade between surround and the downmix.
+const FADE: f32 = 1024.0;
+/// Seconds for a volume change to get most of the way.
+const GAIN: f64 = 0.005;
+
+/// Everything a preset asks for, ready for the audio thread.
+#[derive(Clone)]
+pub struct Plan {
+    pub surround: Option<Arc<Filters>>,
+    pub bands: [Band; SECTIONS],
+    /// Linear
+    pub gain: f64,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            surround: None,
+            bands: [OFF; SECTIONS],
+            gain: 1.0,
+        }
+    }
+}
+
+const OFF: Band = Band {
+    enabled: false,
+    q: std::f64::consts::FRAC_1_SQRT_2,
+    frequency: 1000.0,
+    gain: 0.0,
+    kind: Kind::Peak,
+};
+
+/// The bass, voice and treble sliders. Bass follows Sonar, measured with its slider at 5.3: 3.05 dB around 108 Hz.
+/// Voice and treble are our own shapes until they are measured too.
+fn sliders(p: &Listening) -> [Band; SECTIONS - BANDS] {
+    [
+        (p.bass_boost_state, Kind::Peak, 108.0, 1.37, 3.05 / 5.3),
+        (p.voice_clarity_state, Kind::Peak, 2500.0, OFF.q, 1.0),
+        (p.treble_boost_state, Kind::HighShelf, 6000.0, OFF.q, 1.0),
+    ]
+    .map(|(a, kind, frequency, q, scale)| Band {
+        enabled: a.enabled,
+        gain: a.value * scale,
+        frequency,
+        q,
+        kind,
+    })
+}
+
+/// Surround settings of a preset, or `None` when it has surround off.
+pub fn surround_settings(preset: &Preset, base: &Settings) -> Option<Settings> {
+    match preset {
+        Preset::Listening(p) if p.global_enable_state && p.virtual_surround_state => Some(Settings {
+            room: Some(p.reverb_gain),
+            ..base.clone().with_speakers(&p.virtual_surround_channels)
+        }),
+        _ => None,
+    }
+}
+
+impl Plan {
+    /// `volume` is linear and comes on top of the gain in the preset.
+    pub fn new(preset: &Preset, surround: Option<Arc<Filters>>, volume: f64) -> Self {
+        let mut plan = Self {
+            surround,
+            gain: volume,
+            ..Self::default()
+        };
+        let (on, eq) = match preset {
+            Preset::Listening(p) => (p.global_enable_state, &p.equalizer),
+            Preset::Voice(p) => (p.global_enable_state, &p.equalizer),
+        };
+        if on && eq.enabled {
+            plan.bands[..BANDS].copy_from_slice(&eq.bands());
+        }
+        if let (true, Preset::Listening(p)) = (on, preset) {
+            plan.bands[BANDS..].copy_from_slice(&sliders(p));
+            plan.gain *= db(p.general_gain);
+        }
+        plan
+    }
+}
+
+pub struct Chain {
+    surround: Option<Surround>,
+    /// 0 is the downmix, 1 is surround
+    wet: f32,
+    wanted: f32,
+    eq: Equalizer<2>,
+    gain: f64,
+    target: f64,
+    work: Vec<[f32; 2]>,
+}
+
+impl Chain {
+    /// `frames` is the most that one call to `process` gets.
+    pub fn new(plan: &Plan, frames: usize) -> Self {
+        let wet = if plan.surround.is_some() { 1.0 } else { 0.0 };
+        Self {
+            surround: plan.surround.clone().map(Surround::new),
+            wet,
+            wanted: wet,
+            eq: Equalizer::new(&plan.bands, RATE),
+            gain: plan.gain,
+            target: plan.gain,
+            work: vec![[0.0; 2]; frames],
+        }
+    }
+
+    /// Moves to other settings without a click. Turning surround on for the first time allocates, later changes do not.
+    pub fn set(&mut self, plan: &Plan) {
+        self.eq.set(&plan.bands);
+        self.target = plan.gain;
+        self.wanted = 0.0;
+        if let Some(f) = &plan.surround {
+            self.wanted = 1.0;
+            match &mut self.surround {
+                Some(s) if self.wet > 0.0 => s.set(f.clone()),
+                Some(s) => s.restart(f.clone()),
+                None => self.surround = Some(Surround::new(f.clone())),
+            }
+        }
+    }
+
+    pub fn process(&mut self, input: &[[f32; CHANNELS]], output: &mut [[f32; 2]]) {
+        assert_eq!(input.len(), output.len());
+        for (i, o) in input.chunks(self.work.len()).zip(output.chunks_mut(self.work.len())) {
+            self.part(i, o);
+        }
+    }
+
+    fn part(&mut self, input: &[[f32; CHANNELS]], output: &mut [[f32; 2]]) {
+        let wet = match &mut self.surround {
+            Some(s) if self.wet > 0.0 || self.wanted > 0.0 => {
+                s.process(input, output);
+                true
+            }
+            _ => false,
+        };
+        if !wet {
+            for (o, i) in output.iter_mut().zip(input) {
+                *o = downmix(i);
+            }
+        } else if self.wet < 1.0 || self.wanted < 1.0 {
+            let step = if self.wanted > 0.0 { 1.0 / FADE } else { -1.0 / FADE };
+            for (o, i) in output.iter_mut().zip(input) {
+                let d = downmix(i);
+                *o = [d[0] + (o[0] - d[0]) * self.wet, d[1] + (o[1] - d[1]) * self.wet];
+                self.wet = (self.wet + step).clamp(0.0, 1.0);
+            }
+        }
+        self.eq.process(output);
+        if self.gain != self.target {
+            for o in output.iter_mut() {
+                self.gain += (self.target - self.gain) / (GAIN * RATE);
+                *o = o.map(|x| (x as f64 * self.gain) as f32);
+            }
+            if (self.gain - self.target).abs() < 1e-6 {
+                self.gain = self.target;
+            }
+        } else if self.gain != 1.0 {
+            for o in output.iter_mut() {
+                *o = o.map(|x| (x as f64 * self.gain) as f32);
+            }
+        }
+    }
+}
+
+/// 7.1 to stereo, the usual way: the LFE channel is left out.
+fn downmix(x: &[f32; CHANNELS]) -> [f32; 2] {
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let c = K * x[2];
+    [x[0] + c + K * (x[4] + x[6]), x[1] + c + K * (x[5] + x[7])]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(n: usize) -> Vec<[f32; CHANNELS]> {
+        (0..n)
+            .map(|i| {
+                let v = (i as f32 * 0.03).sin() * 0.2;
+                [v, v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            })
+            .collect()
+    }
+
+    fn run(c: &mut Chain, x: &[[f32; CHANNELS]]) -> Vec<[f32; 2]> {
+        let mut y = vec![[0.0; 2]; x.len()];
+        for (x, y) in x.chunks(480).zip(y.chunks_mut(480)) {
+            c.process(x, y);
+        }
+        y
+    }
+
+    #[test]
+    fn a_flat_plan_leaves_stereo_untouched() {
+        let x = tone(5000);
+        let y = run(&mut Chain::new(&Plan::default(), 480), &x);
+        assert!(x.iter().zip(&y).all(|(x, y)| x[0] == y[0] && x[1] == y[1]));
+    }
+
+    #[test]
+    fn every_change_is_smooth_and_ends_where_a_fresh_chain_would_be() {
+        let filters = Arc::new(Filters::new(&Settings::default()).unwrap());
+        let mut loud = Plan {
+            gain: 0.5,
+            ..Plan::default()
+        };
+        loud.bands[0] = Band {
+            enabled: true,
+            gain: 6.0,
+            frequency: 200.0,
+            ..OFF
+        };
+        let round = Plan {
+            surround: Some(filters),
+            ..loud.clone()
+        };
+        let plans = [Plan::default(), round.clone(), loud, round, Plan::default()];
+        let x = tone(24000);
+        let mut c = Chain::new(&plans[0], 480);
+        for p in &plans {
+            c.set(p);
+            let got = run(&mut c, &x);
+            let fresh = run(&mut Chain::new(p, 480), &x);
+            // The input starts again from zero phase each time, so only the settled end is comparable.
+            for (a, b) in got[20000..].iter().zip(&fresh[20000..]) {
+                assert!((a[0] - b[0]).abs() < 1e-4, "{} should be {}", a[0], b[0]);
+            }
+        }
+        // Again, with changes in the middle of the sound
+        let mut c = Chain::new(&plans[0], 480);
+        let long = tone(24000 * plans.len());
+        let mut out = vec![];
+        for (p, x) in plans.iter().zip(long.chunks(24000)) {
+            c.set(p);
+            out.extend(run(&mut c, x));
+        }
+        let step = out[4800..].windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0f32, f32::max);
+        // The volume arrives before the equaliser, so for a moment full volume meets the 6 dB boost. A click is far steeper.
+        assert!(step < 0.2 * 0.03 * 2.0 * 1.1, "step {step}");
+    }
+
+    #[test]
+    fn surround_turned_on_again_does_not_replay_old_sound() {
+        let on = Plan {
+            surround: Some(Arc::new(Filters::new(&Settings::default()).unwrap())),
+            ..Plan::default()
+        };
+        let mut c = Chain::new(&on, 480);
+        run(&mut c, &tone(9600));
+        c.set(&Plan::default());
+        run(&mut c, &tone(9600));
+        c.set(&on);
+        let y = run(&mut c, &vec![[0.0; CHANNELS]; 9600]);
+        assert!(y.iter().flatten().all(|v| *v == 0.0));
+    }
+}

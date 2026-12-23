@@ -312,6 +312,18 @@ impl Surround {
         self.waiting = Some(filters);
     }
 
+    /// Forgets all past sound and goes on with these filters at once.
+    pub fn restart(&mut self, filters: Arc<Filters>) {
+        self.now = filters;
+        self.next = None;
+        self.waiting = None;
+        self.input.fill([0.0; BLOCK * 2]);
+        self.past.fill([[Complex32::default(); SPECTRUM]; PARTS - 1]);
+        self.far = [[[0.0; BLOCK]; 2]; 2];
+        self.silent = [QUIET; CHANNELS];
+        self.at = 0;
+    }
+
     /// `input` and `output` have the same number of frames, any number.
     pub fn process(&mut self, input: &[[f32; CHANNELS]], output: &mut [[f32; 2]]) {
         assert_eq!(input.len(), output.len());
