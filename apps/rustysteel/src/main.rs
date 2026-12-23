@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 mod app;
 mod autostart;
+mod channels;
 mod children;
 mod chime;
 mod overlay;
@@ -23,6 +24,11 @@ use std::{sync::Arc, time::Duration};
 
 fn main() {
     let dir = data_dir();
+    // Started by ourselves with the rights of an administrator, next to the app that waits for it.
+    if let Some(what) = std::env::args().skip_while(|a| a != channels::DRIVER).nth(1) {
+        let _ = logging::init(&dir, "driver");
+        std::process::exit(channels::run(&what, std::env::args_os().next_back().map(Into::into).unwrap_or(dir)));
+    }
     let guard = Single::acquire(&format!("RustySteelGG{}", instance()));
     if let Ok(None) = guard {
         // Already running. `--quit` is for the installer, anything else opens the window.
@@ -63,6 +69,12 @@ fn main() {
     } {
         log!("autostart: {e}");
     }
+    let copy = dir.clone();
+    std::thread::spawn(move || match rustysteel_audio::driver::keep(&copy) {
+        Ok(true) => log!("kept a copy of the driver of the channels"),
+        Ok(false) => {}
+        Err(e) => log!("no copy of the driver: {e}"),
+    });
     let app = Arc::new(app::App::new(dir, config));
     app.serve(server);
     app.apply_sound();

@@ -129,6 +129,8 @@ pub enum Request {
     AddChannel {
         channel: u32,
     },
+    /// Installs the driver of the channels from the copy that the app keeps. Windows asks for an administrator.
+    InstallChannels,
     /// Plays a quiet test sound from one speaker after the other into a channel. `None` stops it.
     TestSpeakers {
         channel: Option<u32>,

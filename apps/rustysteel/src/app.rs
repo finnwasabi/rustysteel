@@ -349,6 +349,28 @@ impl App {
         })
     }
 
+    fn install_channels(&self) -> std::io::Result<()> {
+        crate::channels::install(&self.dir)?;
+        let sound = self.config().sound;
+        if sound.enabled {
+            // New channels are switched off, and stand at full volume.
+            lock(&self.sound).level(sound.master, sound.with_aux)?;
+        }
+        // Windows still knows programs by the old channels. From here on the app sends them to the new ones.
+        let old = rustysteel_audio::heirs::routes(&self.dir).unwrap_or_else(|e| {
+            log!("programs may have to be put on their channels again: {e}");
+            vec![]
+        });
+        self.update(|c| {
+            for (file, channel) in old {
+                crate::routes::adopt(&mut c.sound.routes, &file, &channel);
+            }
+            Ok(())
+        })?;
+        self.apply_sound();
+        Ok(())
+    }
+
     fn test_speakers(&self, channel: Option<u32>) -> std::io::Result<()> {
         let stop = Arc::new(AtomicBool::new(false));
         std::mem::replace(&mut *lock(&self.testing), stop.clone()).store(true, SeqCst);
@@ -679,6 +701,7 @@ impl App {
                 Request::Apps => tell(routes::apps()),
                 Request::RouteApp { exe, channel } => done(self.route(&exe, channel)),
                 Request::AddChannel { channel } => done(self.add_channel(channel)),
+                Request::InstallChannels => done(self.install_channels()),
                 Request::TestSpeakers { channel } => done(self.test_speakers(channel)),
                 Request::ImportSonar => tell(self.import_sonar()),
                 Request::Games => crate::sound::games(),

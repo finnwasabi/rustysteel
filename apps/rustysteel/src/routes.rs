@@ -143,6 +143,14 @@ pub fn route(exe: &str, channel: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Notes the channel of a program, unless there is a note about it already.
+pub fn adopt(routes: &mut BTreeMap<String, u32>, path: &str, channel: &str) {
+    let exe = file(path);
+    if let Some(n) = sound::named(channel).filter(|_| !LEFT_OUT.contains(&exe.as_str())) {
+        routes.entry(exe).or_insert(n);
+    }
+}
+
 /// Windows remembers a choice for the file of a program. This one remembers its name, so that it still holds after an update
 /// has put the program in another folder.
 #[derive(Default)]

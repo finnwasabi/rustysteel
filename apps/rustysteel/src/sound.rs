@@ -3,6 +3,7 @@ use crate::switcher;
 use rustysteel_audio::{
     device::{self, Choice, Com, Gauge},
     engine::{Channel, Engine},
+    heirs,
     mic::{self, Mic, Test},
     presets, takeover, tones,
 };
@@ -150,6 +151,11 @@ pub fn number(d: &device::Device) -> u32 {
     NAMES.iter().find(|(name, _)| d.is_virtual() && d.name == *name).map_or(0, |(_, n)| *n)
 }
 
+/// Number of the channel with this name in Windows
+pub fn named(name: &str) -> Option<u32> {
+    NAMES.iter().find(|n| n.0 == name).map(|n| n.1)
+}
+
 /// Switches a channel on that Sonar has hidden, and takes Sonar's effect off it when the others have none either.
 pub fn add_channel(dir: &Path, channel: u32) -> io::Result<()> {
     let _com = Com::new()?;
@@ -177,7 +183,7 @@ fn claim(dir: &Path, aux: bool) -> io::Result<()> {
         0 => {}
         n => log!("took Sonar's effect off {n} channels"),
     }
-    Ok(())
+    heirs::remember(dir)
 }
 
 /// Gives everything back: Sonar's effect, and the channels as they were. COM must be ready on this thread.
@@ -507,6 +513,16 @@ impl Sound {
             let volume = (part * to).clamp(0.0, 1.0);
             device::set_volume(&d.id, volume)?;
             self.shares.push((n, part, volume));
+        }
+        Ok(())
+    }
+
+    /// Switches the channels on, and puts all but the microphone on one volume.
+    pub fn level(&self, volume: f32, aux: bool) -> io::Result<()> {
+        let _com = Com::new()?;
+        claim(&self.dir, aux)?;
+        for d in device::list()?.iter().filter(|d| number(d) != 0) {
+            device::set_volume(&d.id, volume)?;
         }
         Ok(())
     }
