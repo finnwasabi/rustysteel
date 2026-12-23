@@ -66,6 +66,7 @@ pub fn surround_settings(preset: &Preset, base: &Settings) -> Option<Settings> {
     match preset {
         Preset::Listening(p) if p.global_enable_state && p.virtual_surround_state => Some(Settings {
             room: Some(p.reverb_gain),
+            speakers: p.form_factor == "speakers",
             ..base.clone().with_speakers(&p.virtual_surround_channels)
         }),
         _ => None,
@@ -97,7 +98,9 @@ impl Plan {
                 _ => -23.0,
             };
             plan.loudness = s.enabled.then_some(Target {
-                level: level + s.volume_level,
+                level,
+                // Sonar only says that the slider sets the impact. Here it starts at half the way.
+                amount: 0.5 + s.volume_level.clamp(0.0, 1.0) / 2.0,
             });
         }
         plan

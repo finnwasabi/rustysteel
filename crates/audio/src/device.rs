@@ -7,7 +7,7 @@ use windows::{
         Media::Audio::{
             eRender, AudioSessionStateActive, AudioSessionStateExpired,
             Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
-            IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+            IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
     },
@@ -116,6 +116,17 @@ pub fn set_mute(id: &str, mute: bool) -> Result<()> {
     }
 }
 
+/// Samples per second and channels that Windows mixes for a device
+pub fn format(id: &str) -> Result<(u32, u16)> {
+    // SAFETY: the format is allocated by the call, read once and freed.
+    unsafe {
+        let f = open(id)?.Activate::<IAudioClient>(CLSCTX_ALL, None)?.GetMixFormat()?;
+        let found = ((*f).nSamplesPerSec, (*f).nChannels);
+        CoTaskMemFree(Some(f.cast()));
+        Ok(found)
+    }
+}
+
 /// Loudest sample that a device plays now, from 0 to 1
 pub fn peak(id: &str) -> Result<f32> {
     // SAFETY: plain COM calls on an interface that lives through this block.
@@ -143,10 +154,25 @@ pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
     }
 }
 
+/// Which real devices may be used, and in what order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Choice {
+    /// Device ids, best first
+    pub wanted: Vec<String>,
+    /// Never used, not even when nothing else is there
+    pub excluded: Vec<String>,
+    /// Only the first wanted device will do. Without it the sound waits instead of moving to another device.
+    pub strict: bool,
+}
+
 /// The first wanted device that is there, else any real device. Never a virtual channel: that would feed back.
-pub fn pick<'a>(all: &'a [Device], wanted: &[String]) -> Option<&'a Device> {
-    let real = || all.iter().filter(|d| !d.is_virtual());
-    wanted.iter().find_map(|w| real().find(|d| d.id == *w)).or_else(|| real().next())
+pub fn pick<'a>(all: &'a [Device], choice: &Choice) -> Option<&'a Device> {
+    let real = || all.iter().filter(|d| !d.is_virtual() && !choice.excluded.contains(&d.id));
+    let mut wanted = choice.wanted.iter().filter(|w| !choice.excluded.contains(w));
+    if let (true, Some(only)) = (choice.strict, wanted.clone().next()) {
+        return real().find(|d| d.id == *only);
+    }
+    wanted.find_map(|w| real().find(|d| d.id == *w)).or_else(|| real().next())
 }
 
 #[cfg(test)]
@@ -161,11 +187,26 @@ mod tests {
             adapter: adapter.into(),
         };
         let all = [d("v", VIRTUAL), d("a", "Realtek"), d("b", "Headset")];
-        let id = |w: &[&str]| pick(&all, &w.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|d| d.id.as_str());
-        assert_eq!(id(&["b", "a"]), Some("b"));
-        assert_eq!(id(&["gone", "b"]), Some("b"));
-        assert_eq!(id(&["v"]), Some("a"));
-        assert_eq!(id(&[]), Some("a"));
-        assert_eq!(pick(&all[..1], &[]), None);
+        let ids = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let id = |wanted: &[&str], excluded: &[&str], strict| {
+            let choice = Choice {
+                wanted: ids(wanted),
+                excluded: ids(excluded),
+                strict,
+            };
+            pick(&all, &choice).map(|d| d.id.as_str())
+        };
+        assert_eq!(id(&["b", "a"], &[], false), Some("b"));
+        assert_eq!(id(&["gone", "b"], &[], false), Some("b"));
+        assert_eq!(id(&["v"], &[], false), Some("a"));
+        assert_eq!(id(&[], &[], false), Some("a"));
+        assert_eq!(pick(&all[..1], &Choice::default()), None);
+        // Left out for good
+        assert_eq!(id(&["a", "b"], &["a"], false), Some("b"));
+        assert_eq!(id(&[], &["a", "b"], false), None);
+        // Without a stand-in
+        assert_eq!(id(&["gone", "b"], &[], true), None);
+        assert_eq!(id(&["b", "a"], &[], true), Some("b"));
+        assert_eq!(id(&[], &[], true), Some("a"));
     }
 }

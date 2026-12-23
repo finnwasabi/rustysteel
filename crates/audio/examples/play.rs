@@ -1,7 +1,8 @@
 //! Tries the sound path on this machine without the app.
-//! `play devices` lists devices. `play run <seconds> <volume> [output id]` runs every channel with surround on.
+//! `play devices` lists devices. `play run <seconds> <volume> [output id] [another for chat]` runs every channel with
+//! surround on.
 use rustysteel_audio::{
-    device::{self, Com},
+    device::{self, Choice, Com},
     engine::{Channel, Engine},
 };
 use rustysteel_dsp::{
@@ -16,7 +17,14 @@ fn main() {
     let _com = Com::new().unwrap();
     if arg(1) != "run" {
         for d in device::list().unwrap() {
-            println!("{} | {} | {} | volume {:?}", d.id, d.name, d.adapter, device::volume(&d.id));
+            println!(
+                "{} | {} | {} | volume {:?} | {:?}",
+                d.id,
+                d.name,
+                d.adapter,
+                device::volume(&d.id),
+                device::format(&d.id)
+            );
         }
         return;
     }
@@ -25,8 +33,16 @@ fn main() {
         ..Plan::default()
     };
     let names = ["Gaming", "Media", "Chat"].map(|n| format!("SteelSeries Sonar - {n}"));
-    let channels = names.map(|name| Channel { name, plan: plan.clone() }).to_vec();
-    let engine = Engine::start(channels, a.get(4).cloned().into_iter().collect(), arg(3).parse().unwrap());
+    let channels = names.map(|name| Channel {
+        output: if name.ends_with("Chat") { arg(5).into() } else { String::new() },
+        name,
+        plan: plan.clone(),
+    });
+    let outputs = Choice {
+        wanted: a.get(4).cloned().into_iter().collect(),
+        ..Choice::default()
+    };
+    let engine = Engine::start(channels.to_vec(), outputs, arg(3).parse().unwrap());
     for _ in 0..arg(2).parse::<u64>().unwrap() / 5 {
         std::thread::sleep(Duration::from_secs(5));
         println!("{:?} {:?}", engine.stats(), engine.peaks());

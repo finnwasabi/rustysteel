@@ -3,4 +3,5 @@ pub mod device;
 pub mod engine;
 pub mod mix;
 pub mod presets;
+pub mod routing;
 pub mod takeover;
