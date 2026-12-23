@@ -38,6 +38,8 @@ pub struct Imported {
     pub selected: Vec<(u32, String)>,
     /// Device id that Sonar plays games on
     pub output: Option<String>,
+    /// Device id of the microphone that Sonar uses
+    pub input: Option<String>,
 }
 
 fn gg(path: &str) -> PathBuf {
@@ -282,8 +284,9 @@ pub fn import(database: &Path, dir: &Path) -> io::Result<Imported> {
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(failed)?;
     // Nice to have only, so a missing table or entry is fine.
-    let output = "select value from key_value where key = 'LAST_SELECTED_GAME'";
-    out.output = db.query_row(output, [], |r| r.get(0)).ok();
+    let device = |key: &str| db.query_row("select value from key_value where key = ?1", [key], |r| r.get(0)).ok();
+    out.output = device("LAST_SELECTED_GAME");
+    out.input = device("LAST_SELECTED_CHAT_CAPTURE");
     Ok(out)
 }
 

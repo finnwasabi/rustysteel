@@ -2,6 +2,7 @@
 use crate::{programs, sound, switcher};
 use rustysteel_audio::{
     device::{self, Com},
+    mic, presets,
     routing::Router,
 };
 use rustysteel_common::{
@@ -87,9 +88,28 @@ pub fn apps() -> io::Result<Response> {
         stubborn: STUBBORN.contains(&exe.as_str()),
         exe,
     };
-    Ok(Response::Apps {
-        apps: found.into_iter().map(entry).collect(),
-    })
+    let mut apps: Vec<_> = found.into_iter().map(entry).collect();
+    // Programs record from the other end of the virtual microphone.
+    let recording = device::inputs()?.into_iter().find(|d| d.is_virtual() && d.name == mic::NAME);
+    let first = apps.len();
+    for (pid, active) in recording.and_then(|d| device::sessions(&d.id).ok()).unwrap_or_default() {
+        let Some(exe) = programs::path(pid).map(|p| file(&p)) else { continue };
+        if LEFT_OUT.contains(&exe.as_str()) {
+            continue;
+        }
+        // A program often has several sessions. It is one entry, heard when any of them is.
+        match apps[first..].iter_mut().find(|a| a.exe == exe) {
+            Some(a) => a.active |= active,
+            None => apps.push(AppEntry {
+                channel: presets::MIC,
+                name: programs::name(pid).unwrap_or_default(),
+                active,
+                stubborn: false,
+                exe,
+            }),
+        }
+    }
+    Ok(Response::Apps { apps })
 }
 
 /// Moves a program that runs, and answers how many of its processes followed. COM must be ready on this thread.
@@ -108,6 +128,10 @@ fn send(router: &Router, exe: &str, device: Option<&str>) -> usize {
 
 /// Puts a program on a channel, or with 0 on the default device of Windows.
 pub fn route(exe: &str, channel: u32) -> io::Result<()> {
+    if channel == presets::MIC {
+        // Its sound would go out through the microphone.
+        return Err(io::Error::other("programs cannot play on the microphone"));
+    }
     let _com = Com::new()?;
     let device = if channel == 0 { None } else { Some(sound::endpoint(channel)?) };
     let moved = send(&Router::new()?, exe, device.as_deref());
@@ -135,7 +159,7 @@ impl Keeper {
         }
         let mut here = vec![];
         switcher::processes(|name, pid| {
-            if let Some(channel) = routes.get(&name.to_lowercase()) {
+            if let Some(channel) = routes.get(&name.to_lowercase()).filter(|c| **c != presets::MIC) {
                 here.push((pid, *channel));
             }
             true

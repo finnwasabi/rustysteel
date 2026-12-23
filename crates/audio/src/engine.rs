@@ -36,7 +36,7 @@ use windows::{
     },
 };
 
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 /// How often to look for devices that came or went.
 const LOOK: Duration = Duration::from_millis(500);
 const SLOWEST: Duration = Duration::from_secs(10);
@@ -83,7 +83,7 @@ struct Shared {
     master: AtomicU32,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -351,7 +351,7 @@ pub(crate) fn client(id: &str) -> Result<IAudioClient> {
 }
 
 /// A shared stream with the shortest period the device offers. Returns its channel count.
-fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORMATEX) -> bool) -> Result<Option<usize>> {
+pub(crate) fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORMATEX) -> bool) -> Result<Option<usize>> {
     let c: IAudioClient3 = client.cast()?;
     // SAFETY: `f` is a format allocated by the call, freed once and not used after that.
     unsafe {
@@ -465,7 +465,7 @@ fn loudest<const N: usize>(x: &[[f32; N]]) -> f32 {
     x.iter().flatten().fold(0f32, |m, v| m.max(v.abs()))
 }
 
-struct Event(HANDLE);
+pub(crate) struct Event(pub HANDLE);
 
 impl Drop for Event {
     fn drop(&mut self) {
@@ -477,7 +477,7 @@ impl Drop for Event {
 }
 
 /// Real time priority for the current thread.
-struct Priority(HANDLE);
+pub(crate) struct Priority(pub HANDLE);
 
 impl Drop for Priority {
     fn drop(&mut self) {

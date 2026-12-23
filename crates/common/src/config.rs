@@ -135,6 +135,9 @@ pub struct Sound {
     pub chat: Channel,
     pub media: Channel,
     pub aux: Channel,
+    pub mic: Channel,
+    /// Microphones by device id, best first, like `outputs`
+    pub inputs: Vec<String>,
     pub profiles: Profiles,
     /// Channel number of each program that has one, by its file name in small letters
     pub routes: BTreeMap<String, u32>,
@@ -186,6 +189,8 @@ impl Default for Sound {
             chat: Channel::default(),
             media: Channel::default(),
             aux: Channel::default(),
+            mic: Channel::default(),
+            inputs: vec![],
             profiles: Profiles::default(),
             routes: BTreeMap::new(),
         }

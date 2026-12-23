@@ -2,9 +2,10 @@
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, invoke, make, menu, onRefresh, question, refresh, segments, slider, square, state, text, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
-let heads, outputs, screens = [], filled;
+let heads, outputs, inputs = [], screens = [], filled;
 export async function show() {
   try { ({ heads, outputs } = await ask({ type: 'outputs' })); } catch (e) { fail('Devices not found')(e); }
+  inputs = await ask({ type: 'inputs' }).then(r => r.inputs).catch(() => []);
   screens = await invoke('screens').catch(() => []);
   filled = undefined;
   draw();
@@ -97,6 +98,8 @@ function draw() {
     return make('li', { className: out ? 'out' : '' }, make('span', { className: 'cut', textContent: name, title: name }), arrow('up', 'Move up', -1), arrow('down', 'Move down', 1),
       toggle(`Use ${name}`, !out, v => change(c => { c.sound.excluded = [...c.sound.excluded.filter(o => o !== id), ...v ? [] : [id]]; })));
   };
+  const mic = s.inputs[0] || '', mics = [['', 'Any microphone'], ...inputs];
+  if (!mics.some(d => d[0] === mic)) mics.push([mic, 'Chosen microphone, not connected']);
   const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: set('sound', 'boost') });
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
@@ -116,6 +119,7 @@ function draw() {
       make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Output devices' }), make('p', { textContent: 'The first one that is connected plays. Switch off devices that you never want to use.' }), make('ol', { className: 'order' }, ...all.map(device)))),
       row('Use the next device when one is unplugged', s.fallback ? '' : 'The sound waits until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
       key('Next output device', 'next_output'), key('Previous output device', 'previous_output'),
+      row('Microphone', 'Apps hear it as SteelSeries Sonar - Microphone, with the effects of the Mic channel.', choose('Microphone', mics, mic, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); }))),
       row('Loudness', '+4.5 dB is as loud as Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),
       row('Head for spatial audio', 'Ears differ. Pick the one where sounds seem to come from outside your head.', choose('Head for spatial audio', heads.map(h => [h, h]), s.head, set('sound', 'head'))),
       row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from Sonar', icon: 'bring', onclick: importSonar }))),

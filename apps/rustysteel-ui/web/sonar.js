@@ -3,6 +3,7 @@ import { $, ask, change, decibels, empty, fail, hotkey, keycaps, latest, make, m
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
+import { check, voice } from './voice.js';
 
 let page = 0; // 0 is the mixer
 const key = number => channel(number)[2];
@@ -69,7 +70,7 @@ function strip(number) {
     make('button', { className: 'choice', icon: number ? undefined : 'device', onclick: e => number ? favourites(e.currentTarget, number) : output(e.currentTarget, 0) }, s.choice, icon('down')),
     make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.meter), s.slider),
     make('div', { className: 'level' }, s.mute, s.value),
-    number && make('button', { className: 'choice', icon: 'device', onclick: e => output(e.currentTarget, number) }, s.device, icon('down')), s.apps].filter(Boolean);
+    number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), s.apps].filter(Boolean);
   const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute };
   const field = (label, which) => make('label', {}, label, hotkey(`${name} ${label}`, () => keys()[which], (c, v) => { number ? c.sound[key(number)][which] = v : c.sound[`master_${which}`] = v; }));
   const flip = on => {
@@ -102,8 +103,16 @@ async function output(anchor, number) {
     null, ['Device settings', 'settings', settings]], number ? 'full' : 'start');
 }
 
+async function input(anchor) {
+  let all;
+  try { all = (await ask({ type: 'inputs' })).inputs; } catch (e) { return fail('Microphones not found')(e); }
+  const now = state.status.sound?.mic?.input || state.config.sound.inputs[0];
+  menu(anchor, [...all.map(([id, name]) => [name, 'mic', () => change(c => { c.sound.inputs = [id, ...c.sound.inputs.filter(i => i !== id)]; }), { checked: id === now }]),
+    null, ['Microphone settings', 'settings', settings]], 'full');
+}
+
 let names = [], hidden = [];
-const lookup = () => devices().then(d => { names = d.outputs; hidden = d.hidden; }).catch(() => {});
+const lookup = () => Promise.all([devices(), ask({ type: 'inputs' })]).then(([d, i]) => { names = [...d.outputs, ...i.inputs]; hidden = d.hidden; }).catch(() => {});
 let looked = lookup();
 async function labels() {
   if ($('sonar').hidden || !strips.size) return;
@@ -113,9 +122,9 @@ async function labels() {
   strips.get(0).choice.textContent = id ? called(id) : 'Any device';
   for (const [n, x] of strips) if (n) {
     x.choice.textContent = (await presets(n)).find(p => p.id === s[key(n)].preset)?.name || 'No preset';
-    const own = s[key(n)].output;
-    x.device.textContent = own ? called(own) : 'Same as Master';
-    x.device.parentElement.classList.toggle('same', !own);
+    const own = n === 2 ? state.status.sound?.mic?.input || s.inputs[0] : s[key(n)].output;
+    x.device.textContent = own ? called(own) : n === 2 ? 'Any microphone' : 'Same as Master';
+    x.device.parentElement.classList.toggle('same', !own && n !== 2);
   }
   chips((await ask({ type: 'apps' })).apps);
 }
@@ -132,7 +141,7 @@ function chips(apps) {
     const mine = apps.filter(a => a.channel === n);
     x.apps.replaceChildren(...!n ? [make('h3', { textContent: 'Volume knob' }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
       ...n || mine.length ? [make('h3', { textContent: n ? 'Apps' : 'Not on a channel' })] : [],
-      mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, chip(a)))) : n ? make('p', { className: 'dim', textContent: 'Nothing plays here' }) : '');
+      mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? 'Nothing records' : 'Nothing plays here' }) : '');
   }
 }
 async function route(app, n) {
@@ -143,9 +152,11 @@ async function route(app, n) {
   } catch (e) { fail(`${app.name} not moved`)(e); }
   await refresh();
 }
+// Which microphone a program uses is its own setting, so this one stays where it is.
+const recorder = app => make('span', { className: `chip${app.active ? ' on' : ''}`, title: `${app.name}, ${app.active ? 'recording now' : 'quiet'}` }, text('cut', app.name));
 function chip(app) {
   const b = make('button', { className: `chip${app.active ? ' on' : ''}`, ariaLabel: `${app.name}, ${app.active ? 'playing now' : 'quiet'}, move to another channel`, title: `${app.name}. Drag it to another channel, or click.` }, text('cut', app.name));
-  const under = e => [...strips].find(([, x]) => { const r = x.box.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; });
+  const under = e => [...strips].find(([n, x]) => { if (n === 2) return false; const r = x.box.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; });
   let from, ghost, moved = false;
   const mark = to => { for (const [, x] of strips) x.box.classList.toggle('target', x === to); };
   const end = () => { ghost?.remove(); ghost = from = undefined; dragging = false; mark(); };
@@ -166,7 +177,7 @@ function chip(app) {
   b.onpointercancel = end;
   b.onclick = () => {
     if (moved) { moved = false; return; }
-    menu(b, [...[...strips.keys()].filter(Boolean).map(n => [`Move to ${named(n)}`, symbol(n), () => route(app, n), { checked: app.channel === n }]),
+    menu(b, [...[...strips.keys()].filter(n => n && n !== 2).map(n => [`Move to ${named(n)}`, symbol(n), () => route(app, n), { checked: app.channel === n }]),
       null, ['Windows default device', 'device', () => route(app, 0), { checked: !app.channel }]], 'start');
   };
   return b;
@@ -260,6 +271,7 @@ const more = (anchor, p) => menu(anchor, [
   ['Delete', 'bin', () => act(remove, p), { bad: true, off: p.built_in }]]);
 const starred = p => { const b = square('star', p.favourite ? `Remove ${p.name} from favourites` : `Add ${p.name} to favourites`, () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
 
+let mic; // the microphone test, which must survive a new drawing
 let current; // the picture and the small line of the preset in use
 function draw() {
   silence();
@@ -271,7 +283,7 @@ function draw() {
   const slots = Array.from({ length: 9 }, (_, i) => favourites[i]);
   const top = make('div', { className: 'presetbar' }, card, browse, make('div', { className: 'box favourites', role: 'group', ariaLabel: 'Favourites' },
     ...slots.map(p => p ? make('button', { ariaPressed: p.id === id, title: p.name, onclick: () => choose(p) }, tile(p, 100, 50), make('span', { textContent: p.name })) : make('div', { title: 'Star a preset to put it here' }))));
-  $('channel').replaceChildren(top, ...browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
+  $('channel').replaceChildren(top, ...page === 2 ? [mic = mic?.isConnected ? mic : check()] : [], ...browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), 'No preset on this channel', 'The sound goes through as it is. Pick a preset to shape it.', make('button', { className: 'main', textContent: 'Browse presets', onclick: () => { browsing = true; draw(); } })))]
       : editor());
   status();
@@ -486,7 +498,7 @@ function space() {
 }
 
 function editor() {
-  if (!data.bassBoostState) return [equaliser(), make('p', { className: 'dim', textContent: 'Noise reduction for Chat is not built yet. Of this preset, only the equaliser is heard.' })];
+  if (!data.bassBoostState) return [equaliser(), ...voice(data, page === 2, panel, edited)];
   const level = slider({ least: 0, most: 1, step: 0.01, value: data.smartVolume.volumeLevel, label: 'How much smart volume does', write: v => `${Math.round(v * 100)}%`, oninput: v => { data.smartVolume.volumeLevel = v; edited(); } });
   const smart = panel('Smart volume', toggle('Smart volume', data.smartVolume.enabled, v => { data.smartVolume.enabled = v; smart.classList.toggle('off', !v); edited(); }),
     make('p', { className: 'dim', textContent: 'Brings quiet and loud sounds closer together.' }),

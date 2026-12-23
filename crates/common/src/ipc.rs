@@ -142,6 +142,24 @@ pub enum Request {
     },
     OpenUi,
     Quit,
+    /// Microphones to choose from
+    Inputs,
+    /// Microphone test
+    Mic {
+        action: MicAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicAction {
+    /// Records for up to 10 seconds, only in memory
+    Record,
+    Play,
+    Stop,
+    /// Hear yourself, until `Deafen`
+    Listen,
+    Deafen,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -194,6 +212,10 @@ pub enum Response {
         profiles: usize,
         /// Presets that could not be read, and why
         skipped: Vec<String>,
+    },
+    /// Id and name of every microphone
+    Inputs {
+        inputs: Vec<(String, String)>,
     },
     Error {
         message: String,
@@ -265,6 +287,20 @@ pub struct Sound {
     pub underruns: u32,
     /// What went wrong when Sonar's effect was taken off
     pub problem: Option<String>,
+    pub mic: Mic,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mic {
+    /// Device id of the microphone in use. None while no app records.
+    pub input: Option<String>,
+    /// Why no app hears the microphone
+    pub problem: Option<String>,
+    pub recording: bool,
+    pub playing: bool,
+    pub listening: bool,
+    /// Length of the test recording in seconds
+    pub recorded: f32,
 }
 
 pub fn pipe_name() -> String {

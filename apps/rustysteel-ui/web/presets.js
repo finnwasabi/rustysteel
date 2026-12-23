@@ -1,7 +1,7 @@
 // Presets as pictures, and the dialog that picks one.
 import { ask, change, dialog, fail, make, question, search, square, state, text, toast } from './ui.js';
 
-export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 'media'], [5, 'Aux', 'aux']];
+export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 'media'], [5, 'Aux', 'aux'], [2, 'Mic', 'mic']];
 export const channel = number => CHANNELS.find(c => c[0] === number);
 
 const known = new Map();

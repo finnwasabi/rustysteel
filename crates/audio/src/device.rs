@@ -3,14 +3,15 @@ use windows::{
     core::{Interface, Result, HSTRING, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
-        Foundation::PROPERTYKEY,
+        Foundation::{CloseHandle, PROPERTYKEY},
         Media::Audio::{
-            eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired,
+            eCapture, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow,
             Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
             IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
             DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
     },
 };
 
@@ -74,12 +75,17 @@ unsafe fn take(p: PWSTR) -> String {
 
 /// Every active device that plays sound.
 pub fn list() -> Result<Vec<Device>> {
-    find(DEVICE_STATE_ACTIVE)
+    find(eRender, DEVICE_STATE_ACTIVE)
+}
+
+/// Every active device that records sound
+pub fn inputs() -> Result<Vec<Device>> {
+    find(eCapture, DEVICE_STATE_ACTIVE)
 }
 
 /// Virtual channels that Sonar has switched off
 pub fn hidden() -> Result<Vec<Device>> {
-    let mut all = find(DEVICE_STATE_DISABLED)?;
+    let mut all = find(eRender, DEVICE_STATE_DISABLED)?;
     all.retain(Device::is_virtual);
     Ok(all)
 }
@@ -90,10 +96,10 @@ pub fn default() -> Result<String> {
     unsafe { Ok(take(enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?.GetId()?)) }
 }
 
-fn find(state: DEVICE_STATE) -> Result<Vec<Device>> {
+fn find(flow: EDataFlow, state: DEVICE_STATE) -> Result<Vec<Device>> {
     // SAFETY: plain COM calls on interfaces that live through this block.
     unsafe {
-        let all = enumerator()?.EnumAudioEndpoints(eRender, state)?;
+        let all = enumerator()?.EnumAudioEndpoints(flow, state)?;
         let mut out = vec![];
         for i in 0..all.GetCount()? {
             let d = all.Item(i)?;
@@ -170,6 +176,21 @@ pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
         }
         Ok(out)
     }
+}
+
+/// File name of a running program
+pub fn program(pid: u32) -> Option<String> {
+    // SAFETY: the handle is closed once, and the length belongs to the buffer.
+    let path = unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut b = [0u16; 1024];
+        let mut n = b.len() as u32;
+        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(p);
+        r.ok()?;
+        String::from_utf16_lossy(&b[..n as usize])
+    };
+    path.rsplit('\\').next().map(str::to_string)
 }
 
 /// Which real devices may be used, and in what order.

@@ -5,8 +5,9 @@ use crate::{
     level::{Leveler, Target},
     preset::{Listening, Preset},
     surround::{Filters, Settings, Surround, CHANNELS},
+    voice::{self, Voice},
 };
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 const RATE: f64 = 48_000.0;
 /// Frames to fade between surround and the downmix.
@@ -23,6 +24,8 @@ pub struct Plan {
     pub gain: f64,
     /// Smart volume
     pub loudness: Option<Target>,
+    /// Effects for incoming chat
+    pub voice: voice::Settings,
 }
 
 impl Default for Plan {
@@ -32,6 +35,7 @@ impl Default for Plan {
             bands: [OFF; SECTIONS],
             gain: 1.0,
             loudness: None,
+            voice: voice::Settings::OFF,
         }
     }
 }
@@ -88,6 +92,9 @@ impl Plan {
         if on && eq.enabled {
             plan.bands[..BANDS].copy_from_slice(&eq.bands());
         }
+        if let Preset::Voice(p) = preset {
+            plan.voice = voice::Settings::new(p);
+        }
         if let (true, Preset::Listening(p)) = (on, preset) {
             plan.bands[BANDS..].copy_from_slice(&sliders(p));
             plan.gain *= db(p.general_gain);
@@ -115,6 +122,9 @@ pub struct Chain {
     eq: Equalizer<2>,
     leveler: Leveler,
     loudness: Option<Target>,
+    voice: Voice<2>,
+    /// Sound that came out of `voice` and was not passed on yet
+    spoken: VecDeque<[f32; 2]>,
     /// Volume in dB that Windows applied before the sound came here
     pub slider: f64,
     gain: f64,
@@ -133,6 +143,8 @@ impl Chain {
             eq: Equalizer::new(&plan.bands, RATE),
             leveler: Leveler::default(),
             loudness: plan.loudness,
+            voice: Voice::new(&plan.voice),
+            spoken: VecDeque::with_capacity(2 * frames + 2048),
             slider: 0.0,
             gain: plan.gain,
             target: plan.gain,
@@ -145,6 +157,7 @@ impl Chain {
         self.eq.set(&plan.bands);
         self.target = plan.gain;
         self.loudness = plan.loudness;
+        self.voice.set(&plan.voice);
         self.wanted = 0.0;
         if let Some(f) = &plan.surround {
             self.wanted = 1.0;
@@ -183,6 +196,11 @@ impl Chain {
                 self.wet = (self.wet + step).clamp(0.0, 1.0);
             }
         }
+        if !self.voice.idle() {
+            self.speak(output);
+        } else if !self.spoken.is_empty() {
+            self.spoken.clear();
+        }
         self.eq.process(output);
         if !self.leveler.idle(self.loudness) {
             self.leveler.process(output, self.loudness, self.slider);
@@ -199,6 +217,21 @@ impl Chain {
             for o in output.iter_mut() {
                 *o = o.map(|x| (x as f64 * self.gain) as f32);
             }
+        }
+    }
+}
+
+impl Chain {
+    /// The voice effects give sound in blocks, but here as much has to come out as went in. What is missing is filled up
+    /// with silence once, and that is the delay from then on.
+    fn speak(&mut self, sound: &mut [[f32; 2]]) {
+        let spoken = &mut self.spoken;
+        self.voice.process(sound, |x| spoken.extend(x));
+        let ready = spoken.len().min(sound.len());
+        let missing = sound.len() - ready;
+        sound[..missing].fill([0.0; 2]);
+        for (s, x) in sound[missing..].iter_mut().zip(spoken.drain(..ready)) {
+            *s = x;
         }
     }
 }

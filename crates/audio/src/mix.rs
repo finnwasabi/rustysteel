@@ -20,14 +20,14 @@ pub const PACKET: usize = 1024;
 /// Room for a second of sound, so that nothing is allocated while sound runs.
 const ROOM: usize = 48_000;
 
-const TAPS: usize = 32;
+pub(crate) const TAPS: usize = 32;
 const PHASES: usize = 256;
 
 /// Band limited interpolation: straight lines between samples would dull the treble, up to 6 dB at 16 kHz.
-struct Table(Vec<[f32; TAPS]>);
+pub(crate) struct Table(Vec<[f32; TAPS]>);
 
 impl Table {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         use std::f64::consts::PI;
         let row = |p: usize| {
             let t: [f64; TAPS] = std::array::from_fn(|i| {
@@ -44,15 +44,16 @@ impl Table {
     }
 
     /// The sound `at` (0 to 1) of the way from the middle sample of `x` to the next one.
-    fn read(&self, x: &[[f32; 2]; TAPS], at: f64) -> [f32; 2] {
+    pub(crate) fn read<const N: usize>(&self, x: &[[f32; N]; TAPS], at: f64) -> [f32; N] {
         let p = at * PHASES as f64;
         let i = (p as usize).min(PHASES - 1);
         let k = (p - i as f64) as f32;
-        let mut out = [0f32; 2];
+        let mut out = [0f32; N];
         for ((x, a), b) in x.iter().zip(&self.0[i]).zip(&self.0[i + 1]) {
             let h = a + (b - a) * k;
-            out[0] += x[0] * h;
-            out[1] += x[1] * h;
+            for (o, x) in out.iter_mut().zip(x) {
+                *o += x * h;
+            }
         }
         out
     }
