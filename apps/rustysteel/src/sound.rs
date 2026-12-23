@@ -1,7 +1,7 @@
 //! Turns the sound settings into plans for the engine.
 use crate::switcher;
 use rustysteel_audio::{
-    device::{self, Choice, Com, Gauge},
+    device::{self, Choice, Com, Dial, Watch},
     engine::{Channel, Engine},
     mic::{self, Mic, Test},
     presets, takeover, tones,
@@ -294,32 +294,43 @@ pub fn endpoint(channel: u32) -> io::Result<String> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("channel {channel} is not there")))
 }
 
-/// The virtual channels as the mixer last found them. Finding them costs far more than reading them, so that happens once
-/// a second. Belongs to one thread.
+/// The virtual channels as the mixer last found them. Finding them costs far more than reading them, so that happens only
+/// when Windows says that a device came, went or changed. Belongs to one thread.
 #[derive(Default)]
 pub struct Gauges {
     // Before `com`, because the first field goes first.
-    open: Vec<(usize, u32, Gauge)>,
-    found: Option<Instant>,
+    open: Vec<(usize, u32, Dial)>,
+    watch: Option<Watch>,
     com: Option<Com>,
 }
 
 impl Gauges {
     fn look(&mut self) -> io::Result<()> {
-        if self.found.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-            return Ok(());
-        }
         if self.com.is_none() {
             self.com = Some(Com::new()?);
         }
+        let watch = match &mut self.watch {
+            Some(w) => w,
+            None => self.watch.insert(Watch::new()?),
+        };
+        if !watch.changed() {
+            return Ok(());
+        }
+        let found = self.find();
+        if let (Err(_), Some(w)) = (&found, &mut self.watch) {
+            w.doubt();
+        }
+        found
+    }
+
+    fn find(&mut self) -> io::Result<()> {
         self.open.clear();
         let all = device::list()?;
         for (i, (name, channel)) in NAMES.iter().chain([&(mic::NAME, presets::MIC)]).enumerate() {
             if let Some(d) = all.iter().find(|d| d.is_virtual() && d.name == *name) {
-                self.open.push((i, *channel, Gauge::new(&d.id)?));
+                self.open.push((i, *channel, Dial::new(&d.id)?));
             }
         }
-        self.found = Some(Instant::now());
         Ok(())
     }
 }
@@ -556,7 +567,9 @@ impl Sound {
         for (i, channel, gauge) in &gauges.open {
             let Ok((volume, muted)) = gauge.volume() else {
                 // It has just gone. The next look sorts that out.
-                gauges.found = None;
+                if let Some(w) = &mut gauges.watch {
+                    w.doubt();
+                }
                 continue;
             };
             strips.push(Strip {
