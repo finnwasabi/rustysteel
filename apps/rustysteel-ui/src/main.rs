@@ -1,6 +1,7 @@
 //! The window. It holds no state: everything is asked from the main process, and closing it ends this process.
 #![windows_subsystem = "windows"]
 mod editor;
+mod levels;
 mod library;
 mod share;
 
@@ -308,6 +309,7 @@ fn main() {
         .manage(Link(Mutex::new(None)))
         .manage(Library::default())
         .manage(Exports::default())
+        .manage(levels::Turn::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Resized(_) = event {
                 // Minimising is a change of size, too. The page has nothing to draw then.
@@ -335,6 +337,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ask,
+            levels::levels,
+            levels::no_levels,
             clips,
             screens,
             clip_details,

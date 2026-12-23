@@ -271,9 +271,9 @@ impl Panel {
 
     fn draw(&self, s: &Shown) -> Result<()> {
         let (ground, line, ink, dim, track) = if s.light {
-            (0xffffff, 0xd9d9d9, 0x0a0a0a, 0x5c5c5c, 0xe4e4e4)
+            (0xffffff, 0xd9d9d9, 0x161616, 0x585858, 0xcccccc)
         } else {
-            (0x0e0e0e, 0x333333, 0xffffff, 0xa6a6a6, 0x2b2b2b)
+            (0x282828, 0x3a3a3a, 0xf0f0f0, 0xb1b1b1, 0x454545)
         };
         let t = &self.target;
         let rect = |x: f32, y: f32, w: f32, h: f32| D2D_RECT_F {
@@ -339,12 +339,12 @@ impl Panel {
                 Note::Volume { channel, volume, muted } => {
                     // The same names and colours as in the window
                     let (name, dark, light) = match channel {
-                        1 => ("Game", 0x45d99a, 0x0a8a56),
-                        2 => ("Mic", 0xffb340, 0xa86200),
-                        3 => ("Chat", 0x5aaeff, 0x1566d1),
-                        4 => ("Media", 0xff6bb3, 0xc9267c),
-                        5 => ("Aux", 0xb497ff, 0x6a45d4),
-                        _ => ("Master", 0xffffff, 0x0a0a0a),
+                        1 => ("Game", 0x5bd295, 0x0e8050),
+                        2 => ("Mic", 0xeea743, 0x965d14),
+                        3 => ("Chat", 0x7dbdfe, 0x276cba),
+                        4 => ("Media", 0xfc90bd, 0xb13572),
+                        5 => ("Aux", 0xbea7fb, 0x7750c1),
+                        _ => ("Master", 0xf0f0f0, 0x161616),
                     };
                     text(name, 14.0, true, false, rect(20.0, 12.0, 160.0, 24.0), &ink)?;
                     let value = if *muted { "Muted".into() } else { format!("{:.0}", volume * 100.0) };

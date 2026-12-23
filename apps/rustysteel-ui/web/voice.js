@@ -2,7 +2,7 @@
 import { ask, change, choose, decibels, fail, make, slider, state, text, toggle } from './ui.js';
 import { icon } from './icons.js';
 
-const percent = v => `${Math.round(v * 100)} %`;
+const percent = v => `${Math.round(v * 100)}%`;
 
 /// Panels for a voice preset. `panel` makes one, `edited` saves `data`.
 export function voice(data, mic, panel, edited) {
@@ -19,7 +19,7 @@ export function voice(data, mic, panel, edited) {
   // The number in the preset is a share of 60 dB. Sonar's slider runs along the gain, so most of it is the strong end.
   const [ai, aiShow] = box('AI noise cancelling', 'noiseCancelingState',
     make('p', { className: 'dim', textContent: mic ? 'Lets only your voice through. Adds about 10 ms of delay.' : 'Lets only the voices of the others through.' }),
-    slide('Effect', 'noiseCancelingState', { most: 100, step: 1, write: v => `${v} %`, from: v => 100 * 10 ** (3 * v - 3), to: v => v ? Math.max(0, (60 + 20 * Math.log10(v / 100)) / 60) : 0 }),
+    slide('Effect', 'noiseCancelingState', { most: 100, step: 1, write: v => `${v}%`, from: v => 100 * 10 ** (3 * v - 3), to: v => v ? Math.max(0, (60 + 20 * Math.log10(v / 100)) / 60) : 0 }),
     mic && make('div', { className: 'also' }, make('div', {}, make('h3', { textContent: 'Echo cancelling' }), make('p', { className: 'dim', textContent: 'For when you use speakers. Windows does this and takes some noise out too. Leave it off with a headset.' })),
       toggle('Echo cancelling', data.acousticEchoCancelingState, v => { data.acousticEchoCancelingState = v; edited(); })));
 

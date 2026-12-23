@@ -1,6 +1,4 @@
 /* The editor of a clip */
-:root { --mic: light-dark(#a86200, #f0a63c); }
-[data-channel=mic] { --c: var(--mic); }
 textarea { font: inherit; color: inherit; width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); resize: vertical; user-select: text; cursor: text; }
 textarea:hover { border-color: var(--edge); }
 textarea:focus { border-color: var(--ink); outline: 1px solid var(--ink); }
@@ -120,14 +118,14 @@ dialog.share > header { grid-column: 1 / -1; }
 .share .body .buttons { margin-top: 12px; }
 dialog.montage { width: 640px; }
 .montage ol { margin: 12px 0; padding: 0; max-height: 300px; overflow: auto; list-style: none; }
-.montage li { display: grid; grid-template-columns: 24px 80px 1fr auto 36px; align-items: center; gap: 12px; padding: 6px 4px; border-top: 1px solid var(--line); cursor: grab; }
+.montage li { display: grid; grid-template-columns: 24px 80px 1fr auto 36px; align-items: center; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); cursor: grab; }
 .montage li.here { background: var(--hover); }
 .montage li img { width: 80px; height: 45px; object-fit: cover; border-radius: 4px; background: var(--raised); }
-.montage .options { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.montage .options { display: grid; padding: 16px 0 0; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .montage .music { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
 
 /* Library: choosing several, and what was done with a clip */
-.choosing { position: sticky; top: 36px; z-index: 2; display: flex; align-items: center; gap: 8px; margin: 0 -8px 12px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
+.choosing { position: sticky; top: 36px; z-index: 2; display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
 .choosing > span { margin-right: auto; }
 .shot .badge { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 4px; padding: 0 7px; font-size: 13px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; border-radius: 4px; background: #000c; color: #fff; }
 .shot .badge:empty { display: none; }
@@ -138,6 +136,6 @@ dialog.montage { width: 640px; }
 .clip.picked .tick { background: #fff; color: #000; }
 .clip.picked .tick .icon { visibility: visible; }
 .clip.picked .shot { outline: 2px solid var(--ink); outline-offset: 2px; }
-.rows .clip .tick { top: 14px; left: 132px; }
+.rows .clip .tick { top: 14px; left: 156px; }
 .rows .shot .badge { display: none; }
 .toast button.act { width: auto; height: 30px; margin: 10px 0 0; padding: 0 12px; }

@@ -14,6 +14,7 @@ export function go(name) {
   for (const p in pages) $(p).hidden = p !== name;
   for (const b of document.querySelectorAll('#rail [data-page]')) b.ariaCurrent = b.dataset.page === name ? 'page' : null;
   localStorage.page = name;
+  sonar.listen();
   pages[name].show?.();
 }
 for (const b of document.querySelectorAll('#rail [data-page]')) b.onclick = () => go(b.dataset.page);
