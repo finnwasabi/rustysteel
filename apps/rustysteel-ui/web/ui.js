@@ -97,7 +97,8 @@ let opened;
 export function popover(anchor, className, ...children) {
   if (opened?.anchor === anchor) return opened.pop.hidePopover();
   const pop = make('div', { className: `pop ${className}`, popover: 'auto' }, ...children);
-  document.body.append(pop);
+  // Inside a dialog it must be a part of it, or a click on it counts as one beside the dialog and closes that.
+  (anchor.closest('dialog') ?? document.body).append(pop);
   anchor.ariaExpanded = 'true';
   pop.addEventListener('toggle', e => {
     if (e.newState !== 'closed') return;

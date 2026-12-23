@@ -10,7 +10,7 @@ use windows::{
         Foundation::*,
         Graphics::{Direct3D::Fxc::D3DCompile, Direct3D::*, Direct3D11::*, Dxgi::Common::*, Dxgi::*},
         Media::timeBeginPeriod,
-        System::{LibraryLoader::GetModuleHandleW, Power::*},
+        System::{LibraryLoader::GetModuleHandleW, Power::*, Threading::{AttachThreadInput, GetCurrentThreadId}},
         UI::{
             HiDpi::*,
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
@@ -81,7 +81,12 @@ fn main() -> Result<()> {
         let place = if behind { HWND_BOTTOM } else { HWND_TOP };
         SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
         if !behind {
-            let front = SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window;
+            // Windows only lets the program in front hand over the front, so this joins it for a moment.
+            let (now, me) = (GetWindowThreadProcessId(GetForegroundWindow(), None), GetCurrentThreadId());
+            let _ = AttachThreadInput(now, me, true);
+            let _ = SetForegroundWindow(window);
+            let _ = AttachThreadInput(now, me, false);
+            let front = GetForegroundWindow() == window;
             println!("in front: {front}");
         }
         let desc = DXGI_SWAP_CHAIN_DESC {

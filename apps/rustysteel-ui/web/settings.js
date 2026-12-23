@@ -100,7 +100,7 @@ function draw() {
       row('Record the microphone', 'On its own sound track.', toggle('Record the microphone', capture.microphone, set('capture', 'microphone'))),
       row('Tell me when a clip is saved', 'A sound and a message.', toggle('Tell me when a clip is saved', capture.notify, set('capture', 'notify'))),
       row('Loudness of that sound', '', make('div', { className: 'slide' }, chime, chime.out)),
-      record('Recording on or off', 'hotkey'), record('Desktop recording on or off', 'desktop_hotkey'), record('Microphone in clips on or off', 'mic_hotkey'),
+      record('Key for recording on or off', 'hotkey'), record('Key for the desktop on or off', 'desktop_hotkey'), record('Key for the microphone in clips', 'mic_hotkey'),
       row('Show clips from SteelSeries Moments', 'They stay where they are.', toggle('Show clips from SteelSeries Moments', capture.show_gg_clips, set('capture', 'show_gg_clips'))),
       row('Clip folder', '', folder)),
     group('About', row(`RustySteel GG ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : 'The recording process is not running', make('button', { textContent: 'Restart recording', icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording starts again'), fail('Not restarted')) })))));
