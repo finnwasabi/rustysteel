@@ -2,7 +2,7 @@
 //! Records both at the same time and compares when the same sound arrives. Only reads. The sound stays in memory and is
 //! never saved or played, only delays are printed.
 //!
-//! delay.exe <seconds> <part of the name of the real microphone> [off | gate | plain | ai | all]
+//! delay.exe <seconds> <part of the name of the real microphone> [off | gate | plain | ai | all | echo]
 //! Without the last argument it measures what is there, for example Sonar. With it, our own path runs too. While Sonar
 //! runs, both are heard and both delays are printed. Not possible while an app uses the virtual microphone.
 use realfft::{num_complex::Complex32, RealFftPlanner};
@@ -72,6 +72,7 @@ fn main() -> windows::core::Result<()> {
                     settings,
                     bands: chain::Plan::default().bands,
                     gain: 1.0,
+                    echo: effects == "echo",
                 })
             }
             None => None,
@@ -134,7 +135,7 @@ fn main() -> windows::core::Result<()> {
         }
         compare(real, app);
         if let Some(m) = mic {
-            println!("{:?}", m.stats());
+            println!("{:?}, loudest sample out {}", m.stats(), m.peak());
         }
     }
     Ok(())

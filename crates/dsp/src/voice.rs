@@ -361,6 +361,8 @@ pub struct Plan {
     pub bands: [Band; SECTIONS],
     /// Linear
     pub gain: f32,
+    /// Take out what the speakers play. Not done here: Windows does that where it reads the microphone.
+    pub echo: bool,
 }
 
 impl Plan {
@@ -371,6 +373,7 @@ impl Plan {
             settings: plan.voice,
             bands: plan.bands,
             gain: volume,
+            echo: matches!(preset, Preset::Voice(p) if p.global_enable_state && p.acoustic_echo_canceling_state),
         }
     }
 }
@@ -534,6 +537,7 @@ mod tests {
             settings: Settings::OFF,
             bands: crate::chain::Plan::default().bands,
             gain: 4.0,
+            echo: false,
         };
         let mut m = Mic::new(&plan);
         m.process(&tone(0.9, 4800), |y| assert!(peak(y) <= CEILING * 1.0001));

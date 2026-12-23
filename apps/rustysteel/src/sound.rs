@@ -255,6 +255,7 @@ impl Sound {
             settings: voice::Settings::OFF,
             bands: Plan::default().bands,
             gain: 1.0,
+            echo: false,
         };
         if id.is_empty() {
             return plain;

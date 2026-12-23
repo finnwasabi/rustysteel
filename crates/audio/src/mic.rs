@@ -20,12 +20,13 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{w, Result},
+    core::{w, Interface, Result, HSTRING},
     Win32::{
         Foundation::WAIT_OBJECT_0,
         Media::Audio::{
-            IAudioCaptureClient, IAudioClient, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED,
-            AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
+            AudioCategory_Speech, AudioClientProperties, IAcousticEchoCancellationControl, IAudioCaptureClient, IAudioClient, IAudioClient2,
+            IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
         },
         System::Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
     },
@@ -211,6 +212,8 @@ struct Setup {
     wire: String,
     /// Where to hear yourself
     monitor: Option<String>,
+    /// Output device whose sound is to be taken out of the voice
+    echo: Option<String>,
 }
 
 impl Setup {
@@ -240,12 +243,14 @@ impl Setup {
             return Err("SteelSeries GG is still running the microphone".into());
         }
         let input = device::pick(&inputs, &lock(&shared.inputs)).ok_or("no microphone found")?.clone();
-        let monitor = if listen {
-            device::pick(&outputs, &lock(&shared.outputs)).map(|d| d.id.clone())
-        } else {
-            None
-        };
-        Ok(Some(Self { input, wire, monitor }))
+        let output = device::pick(&outputs, &lock(&shared.outputs)).map(|d| d.id.clone());
+        let echo = lock(&shared.plan).as_ref().is_some_and(|p| p.echo);
+        Ok(Some(Self {
+            input,
+            wire,
+            monitor: output.clone().filter(|_| listen),
+            echo: output.filter(|_| echo),
+        }))
     }
 }
 
@@ -319,19 +324,44 @@ struct Capture {
 }
 
 impl Capture {
-    fn new(id: &str) -> Result<Self> {
-        let mut c = client(id)?;
+    fn new(id: &str, echo: Option<&str>) -> Result<Self> {
+        let open = || -> Result<IAudioClient> {
+            let c = client(id)?;
+            if echo.is_some() {
+                // Windows 11 takes echo out of streams for speech, at the full 48 kHz, and steady noise with it. The other
+                // kind of stream that has this, for communication, may turn all other sound down.
+                let p = AudioClientProperties {
+                    cbSize: size_of::<AudioClientProperties>() as u32,
+                    eCategory: AudioCategory_Speech,
+                    ..Default::default()
+                };
+                // SAFETY: the properties live through the call, and the client is not initialised yet.
+                unsafe { c.cast::<IAudioClient2>()?.SetClientProperties(&p)? };
+            }
+            Ok(c)
+        };
+        let mut c = open()?;
         let fits = |f: &WAVEFORMATEX| f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
         let channels = match quick(&c, 0, fits) {
             Ok(Some(n)) => n,
             _ => {
                 // Another sample rate, or a driver without short periods: let Windows convert.
-                c = client(id)?;
+                c = open()?;
                 // SAFETY: the format lives through the call.
                 unsafe { c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT, 0, 0, &format(2).Format, None)? };
                 2
             }
         };
+        if let Some(output) = echo {
+            // SAFETY: the client is initialised and the string lives through the call.
+            let r = unsafe {
+                c.GetService::<IAcousticEchoCancellationControl>()
+                    .and_then(|a| a.SetEchoCancellationRenderEndpoint(&HSTRING::from(output)))
+            };
+            if let Err(e) = r {
+                log!("microphone: this Windows cannot take out echo: {e}");
+            }
+        }
         // SAFETY: the client is initialised.
         let packets = unsafe { c.GetService()? };
         Ok(Self {
@@ -477,7 +507,7 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     shared.fresh.store(false, Relaxed);
     let Some(plan) = plan else { return Ok(()) };
     let mut chain = Chain::new(&plan);
-    let mut capture = Capture::new(&setup.input.id)?;
+    let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref())?;
     // SAFETY: plain call. The event is declared before the player and so goes after it.
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
     let wire = Player::new(&setup.wire, AUDCLNT_STREAMFLAGS_EVENTCALLBACK)?;
