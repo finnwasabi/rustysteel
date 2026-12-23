@@ -478,6 +478,10 @@ mod tests {
             w.write(0, p, BLOCK as u32, true).unwrap();
         }
         w.finish().unwrap();
+        // Windows reads it too, and it is stricter than most players.
+        let mut heard = vec![[0.0; 2]; 24_000];
+        Music::open(&path).unwrap().add(&mut heard, |_| 1.0).unwrap();
+        assert!(heard.iter().any(|f| f[0].abs() > 0.05));
         let clip = Mp4::open(&path).unwrap();
         let mut tape = Tape::new(&clip.tracks[0]).unwrap();
         // In an order that needs going back, on, and beyond both ends

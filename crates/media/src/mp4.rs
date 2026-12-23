@@ -501,7 +501,7 @@ impl Writer {
         make(b"moov", |b| {
             b.extend(make(b"mvhd", |b| {
                 put(b, &[0, 0, 0, MOVIE, longest, 0x10000]);
-                b.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                b.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
                 put(b, &MATRIX);
                 put(b, &[0, 0, 0, 0, 0, 0, self.tracks.len() as u32 + 1]);
             }));
