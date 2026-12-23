@@ -1,5 +1,6 @@
 //! Shared by the three RustySteel GG processes: settings, logging and the named pipe protocol.
 pub mod config;
+pub mod hotkey;
 pub mod ipc;
 pub mod logging;
 pub mod single;

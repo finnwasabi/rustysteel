@@ -43,6 +43,17 @@ pub struct Capture {
 #[serde(default)]
 pub struct Sound {
     pub enabled: bool,
+    /// Take Sonar's own effect off the channels while the sound path runs. Without this everything is heard twice.
+    pub take_over: bool,
+    /// Slider position from 0 to 1, on the same curve as Windows volume
+    pub master: f32,
+    pub master_muted: bool,
+    /// dB on top of everything. The default is as loud as Sonar with the same sliders.
+    pub boost: f64,
+    /// Such as `Ctrl+F13`. Empty means none.
+    pub master_up: String,
+    pub master_down: String,
+    pub master_mute: String,
     /// Device ids, best first. When none of them is there, any real device is used.
     pub outputs: Vec<String>,
     /// Measured head for virtual surround
@@ -57,6 +68,13 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             enabled: false,
+            take_over: true,
+            master: 1.0,
+            master_muted: false,
+            boost: 4.5,
+            master_up: "Ctrl+F13".into(),
+            master_down: "Ctrl+F14".into(),
+            master_mute: String::new(),
             outputs: vec![],
             head: "D1".into(),
             game: Channel::default(),

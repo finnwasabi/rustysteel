@@ -94,6 +94,11 @@ impl Source {
         self.chain.set(plan);
     }
 
+    /// Volume of the virtual channel in dB, see `Leveler::process`.
+    pub fn set_slider(&mut self, slider: f64) {
+        self.chain.slider = slider;
+    }
+
     /// Frames that can still be read.
     fn ready(&self) -> usize {
         (self.queue.len() - self.at).saturating_sub(TAPS)

@@ -22,14 +22,13 @@ fn main() {
     }
     let plan = Plan {
         surround: Some(Arc::new(Filters::new(&Settings::default()).unwrap())),
-        gain: arg(3).parse().unwrap(),
         ..Plan::default()
     };
     let names = ["Gaming", "Media", "Chat"].map(|n| format!("SteelSeries Sonar - {n}"));
     let channels = names.map(|name| Channel { name, plan: plan.clone() }).to_vec();
-    let engine = Engine::start(channels, a.get(4).cloned().into_iter().collect());
+    let engine = Engine::start(channels, a.get(4).cloned().into_iter().collect(), arg(3).parse().unwrap());
     for _ in 0..arg(2).parse::<u64>().unwrap() / 5 {
         std::thread::sleep(Duration::from_secs(5));
-        println!("{:?}", engine.stats());
+        println!("{:?} {:?}", engine.stats(), engine.peaks());
     }
 }

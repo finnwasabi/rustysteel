@@ -2,6 +2,7 @@
 use crate::{
     db,
     eq::{Band, Equalizer, Kind, BANDS, SECTIONS},
+    level::{Leveler, Target},
     preset::{Listening, Preset},
     surround::{Filters, Settings, Surround, CHANNELS},
 };
@@ -20,6 +21,8 @@ pub struct Plan {
     pub bands: [Band; SECTIONS],
     /// Linear
     pub gain: f64,
+    /// Smart volume
+    pub loudness: Option<Target>,
 }
 
 impl Default for Plan {
@@ -28,6 +31,7 @@ impl Default for Plan {
             surround: None,
             bands: [OFF; SECTIONS],
             gain: 1.0,
+            loudness: None,
         }
     }
 }
@@ -86,6 +90,15 @@ impl Plan {
         if let (true, Preset::Listening(p)) = (on, preset) {
             plan.bands[BANDS..].copy_from_slice(&sliders(p));
             plan.gain *= db(p.general_gain);
+            let s = &p.smart_volume;
+            let level = match s.loudness.as_str() {
+                "quiet" => -28.0,
+                "loud" => -18.0,
+                _ => -23.0,
+            };
+            plan.loudness = s.enabled.then_some(Target {
+                level: level + s.volume_level,
+            });
         }
         plan
     }
@@ -97,6 +110,10 @@ pub struct Chain {
     wet: f32,
     wanted: f32,
     eq: Equalizer<2>,
+    leveler: Leveler,
+    loudness: Option<Target>,
+    /// Volume in dB that Windows applied before the sound came here
+    pub slider: f64,
     gain: f64,
     target: f64,
     work: Vec<[f32; 2]>,
@@ -111,6 +128,9 @@ impl Chain {
             wet,
             wanted: wet,
             eq: Equalizer::new(&plan.bands, RATE),
+            leveler: Leveler::default(),
+            loudness: plan.loudness,
+            slider: 0.0,
             gain: plan.gain,
             target: plan.gain,
             work: vec![[0.0; 2]; frames],
@@ -121,6 +141,7 @@ impl Chain {
     pub fn set(&mut self, plan: &Plan) {
         self.eq.set(&plan.bands);
         self.target = plan.gain;
+        self.loudness = plan.loudness;
         self.wanted = 0.0;
         if let Some(f) = &plan.surround {
             self.wanted = 1.0;
@@ -160,6 +181,9 @@ impl Chain {
             }
         }
         self.eq.process(output);
+        if !self.leveler.idle(self.loudness) {
+            self.leveler.process(output, self.loudness, self.slider);
+        }
         if self.gain != self.target {
             for o in output.iter_mut() {
                 self.gain += (self.target - self.gain) / (GAIN * RATE);

@@ -53,6 +53,7 @@ fn main() {
     }
     app.stop();
     app.stop_sound();
+    app.save_volume();
     let _ = watcher.join();
     log!("stopped");
 }

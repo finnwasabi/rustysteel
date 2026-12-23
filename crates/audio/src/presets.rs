@@ -23,6 +23,9 @@ pub struct Stored {
     pub built_in: bool,
     /// Kept as it is, so that nothing gets lost that this version does not know.
     pub data: serde_json::Value,
+    /// The settings as they came, once `data` has been changed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -48,9 +51,63 @@ fn file(dir: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(dir.join(format!("{id}.json")))
 }
 
+pub fn read(dir: &Path, id: &str) -> io::Result<Stored> {
+    Ok(serde_json::from_slice(&fs::read(file(dir, id)?)?)?)
+}
+
 pub fn load(dir: &Path, id: &str) -> io::Result<Preset> {
-    let stored: Stored = serde_json::from_slice(&fs::read(file(dir, id)?)?)?;
-    Ok(serde_json::from_value(stored.data)?)
+    Ok(serde_json::from_value(read(dir, id)?.data)?)
+}
+
+/// Writes to another file first, so a crash cannot leave half a preset.
+fn write(dir: &Path, id: &str, stored: &Stored) -> io::Result<()> {
+    let path = file(dir, id)?;
+    let part = path.with_extension("part");
+    fs::write(&part, serde_json::to_vec_pretty(stored)?)?;
+    fs::rename(part, path)
+}
+
+/// Id and content of every preset of a channel, favourites first, then by name.
+pub fn list(dir: &Path, channel: u32) -> io::Result<Vec<(String, Stored)>> {
+    let files = match fs::read_dir(dir) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e),
+    };
+    let mut all = vec![];
+    for f in files {
+        let path = f?.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        // One broken file must not hide the others.
+        if let Ok(s) = read(dir, id) {
+            if s.channel == channel {
+                all.push((id.to_string(), s));
+            }
+        }
+    }
+    all.sort_by_key(|(id, s)| (!s.favourite, s.name.to_lowercase(), id.clone()));
+    Ok(all)
+}
+
+/// Stores changed settings, after checking that they can be used.
+pub fn save(dir: &Path, id: &str, data: serde_json::Value) -> io::Result<()> {
+    Preset::deserialize(&data)?;
+    let mut stored = read(dir, id)?;
+    let old = std::mem::replace(&mut stored.data, data);
+    stored.original.get_or_insert(old);
+    write(dir, id, &stored)
+}
+
+pub fn reset(dir: &Path, id: &str) -> io::Result<()> {
+    let mut stored = read(dir, id)?;
+    if let Some(d) = stored.original.take() {
+        stored.data = d;
+        write(dir, id, &stored)?;
+    }
+    Ok(())
 }
 
 /// Copies every preset out of Sonar's database, which is only read.
@@ -81,10 +138,9 @@ pub fn import(database: &Path, dir: &Path) -> io::Result<Imported> {
                     favourite,
                     built_in,
                     data,
+                    original: None,
                 };
-                let part = path.with_extension("part");
-                fs::write(&part, serde_json::to_vec_pretty(&stored)?)?;
-                fs::rename(part, path)?;
+                write(dir, &id, &stored)?;
                 out.new += 1;
             }
             Err(e) => out.skipped.push(format!("{name}: {e}")),
@@ -155,6 +211,33 @@ mod tests {
         assert_eq!(import(&database, &dir).unwrap().new, 0);
         assert_eq!(load(&dir, "aa-1").unwrap().equalizer().bands()[0].gain, 2.0);
         drop(db);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn changes_are_checked_and_can_be_undone() {
+        let d = folder("save");
+        let value = |g| serde_json::from_str::<serde_json::Value>(&voice(g)).unwrap();
+        let first = Stored {
+            name: "One".into(),
+            channel: MIC,
+            favourite: false,
+            built_in: true,
+            data: value(1.0),
+            original: None,
+        };
+        write(&d, "one", &first).unwrap();
+        assert!(save(&d, "one", serde_json::json!({})).is_err());
+        assert_eq!(read(&d, "one").unwrap(), first);
+        save(&d, "one", value(2.0)).unwrap();
+        save(&d, "one", value(3.0)).unwrap();
+        let gain = || load(&d, "one").unwrap().equalizer().bands()[0].gain;
+        assert_eq!(gain(), 3.0);
+        fs::write(d.join("broken.json"), "{").unwrap();
+        assert_eq!((list(&d, MIC).unwrap().len(), list(&d, GAME).unwrap().len()), (1, 0));
+        reset(&d, "one").unwrap();
+        assert_eq!(gain(), 1.0);
+        assert_eq!(read(&d, "one").unwrap(), first);
         fs::remove_dir_all(d).unwrap();
     }
 

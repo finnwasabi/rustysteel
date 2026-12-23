@@ -6,6 +6,7 @@ use crate::{
 use rustysteel_common::log;
 use rustysteel_dsp::{
     chain::Plan,
+    level::Limiter,
     surround::{Filters, CHANNELS},
 };
 use std::{
@@ -53,10 +54,6 @@ pub struct Stats {
     pub cuts: u32,
     /// Longest time spent on one buffer
     pub busiest: Duration,
-    /// Loudest sample since the last look, going into each channel
-    pub peaks: Vec<f32>,
-    /// The same for the mix
-    pub peak: f32,
 }
 
 #[derive(Default)]
@@ -75,6 +72,10 @@ struct Shared {
     /// f32 bits. Positive floats sort like integers, so `fetch_max` works on them.
     peaks: Vec<AtomicU32>,
     peak: AtomicU32,
+    /// Volume of each virtual channel in dB, f32 bits
+    sliders: Vec<AtomicU32>,
+    /// Linear gain of the whole mix, f32 bits
+    master: AtomicU32,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,10 +92,12 @@ pub struct Engine {
 
 impl Engine {
     /// `outputs` are device ids, best first.
-    pub fn start(channels: Vec<Channel>, outputs: Vec<String>) -> Self {
+    pub fn start(channels: Vec<Channel>, outputs: Vec<String>, master: f32) -> Self {
         let kept = channels.iter().filter_map(|c| c.plan.surround.clone()).collect();
         let shared = Arc::new(Shared {
             peaks: channels.iter().map(|_| AtomicU32::new(0)).collect(),
+            sliders: channels.iter().map(|_| AtomicU32::new(0)).collect(),
+            master: AtomicU32::new(master.to_bits()),
             channels: Mutex::new(channels),
             outputs: Mutex::new(outputs),
             ..Shared::default()
@@ -122,17 +125,28 @@ impl Engine {
         *lock(&self.shared.outputs) = outputs;
     }
 
+    /// Linear gain of the whole mix
+    pub fn set_master(&self, gain: f32) {
+        self.shared.master.store(gain.to_bits(), Relaxed);
+    }
+
     pub fn stats(&self) -> Stats {
         let s = &self.shared;
-        let peak = |p: &AtomicU32| f32::from_bits(p.swap(0, Relaxed));
         Stats {
             output: lock(&s.playing).clone(),
             underruns: s.underruns.load(Relaxed),
             cuts: s.cuts.load(Relaxed),
             busiest: Duration::from_micros(s.busiest.load(Relaxed) as u64),
-            peaks: s.peaks.iter().map(peak).collect(),
-            peak: peak(&s.peak),
         }
+    }
+
+    /// Loudest sample since the last look: the mix, then what goes into each channel.
+    pub fn peaks(&self) -> Vec<f32> {
+        let s = &self.shared;
+        std::iter::once(&s.peak)
+            .chain(&s.peaks)
+            .map(|p| f32::from_bits(p.swap(0, Relaxed)))
+            .collect()
     }
 }
 
@@ -170,6 +184,11 @@ fn supervise(shared: &Arc<Shared>) {
             }
         };
         let ended = session.as_ref().is_some_and(|(_, t)| t.is_finished());
+        for (i, id) in wanted.iter().flat_map(|w| &w.sources) {
+            if let Ok((_, db, _)) = device::volume(id) {
+                shared.sliders[*i].store(db.to_bits(), Relaxed);
+            }
+        }
         if !ended && session.is_none() && Instant::now() < again {
             continue;
         }
@@ -428,6 +447,8 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     };
     let lead = LEAD.min(size as usize);
     let mut mix = vec![[0f32; 2]; lead];
+    let mut limiter = Limiter::default();
+    let mut gain = f32::from_bits(shared.master.load(Relaxed));
     for i in &inputs {
         i.start()?;
     }
@@ -479,8 +500,15 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
             let mix = &mut mix[..free];
             mix.fill([0.0; 2]);
             for i in &mut inputs {
+                i.source.set_slider(f32::from_bits(shared.sliders[i.index].load(Relaxed)) as f64);
                 i.source.mix(mix);
             }
+            let master = f32::from_bits(shared.master.load(Relaxed));
+            for m in mix.iter_mut() {
+                gain += (master - gain) * 0.004; // about 5 ms
+                *m = m.map(|x| x * gain);
+            }
+            limiter.process(mix);
             shared.peak.fetch_max(loudest(mix).to_bits(), Relaxed);
             // SAFETY: the buffer has `free` frames of `width` floats and is not used after its release.
             unsafe {

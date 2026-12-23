@@ -96,6 +96,22 @@ pub fn volume(id: &str) -> Result<(f32, f32, bool)> {
     }
 }
 
+pub fn set_volume(id: &str, scalar: f32) -> Result<()> {
+    // SAFETY: as above.
+    unsafe {
+        let v: IAudioEndpointVolume = open(id)?.Activate(CLSCTX_ALL, None)?;
+        v.SetMasterVolumeLevelScalar(scalar.clamp(0.0, 1.0), std::ptr::null())
+    }
+}
+
+pub fn set_mute(id: &str, mute: bool) -> Result<()> {
+    // SAFETY: as above.
+    unsafe {
+        let v: IAudioEndpointVolume = open(id)?.Activate(CLSCTX_ALL, None)?;
+        v.SetMute(mute, std::ptr::null())
+    }
+}
+
 /// The first wanted device that is there, else any real device. Never a virtual channel: that would feed back.
 pub fn pick<'a>(all: &'a [Device], wanted: &[String]) -> Option<&'a Device> {
     let real = || all.iter().filter(|d| !d.is_virtual());

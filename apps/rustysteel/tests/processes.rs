@@ -157,12 +157,34 @@ fn sound_path_with_the_presets_of_this_machine() {
         p["data"]["generalGain"] = (-200.0).into();
         std::fs::write(path, p.to_string()).unwrap();
     }
+    config.sound.take_over = false; // leave the sound of this machine alone
     config.sound.enabled = true;
     assert_eq!(c.ask(&Request::SetConfig { config: config.clone() }).unwrap(), Response::Ok);
     until("the sound path to run", || status(&mut c).sound.is_some_and(|s| s.output.is_some()));
     std::thread::sleep(Duration::from_secs(3));
     let s = status(&mut c).sound.unwrap();
     assert_eq!((s.output.as_ref(), s.underruns), (config.sound.outputs.first(), 0));
+    // Everything the window asks for
+    let Response::Mixer { strips } = c.ask(&Request::Mixer).unwrap() else {
+        panic!()
+    };
+    assert!(strips[0].channel == 0 && strips.len() >= 2);
+    let Response::Presets { presets } = c.ask(&Request::Presets { channel: 1 }).unwrap() else {
+        panic!()
+    };
+    assert!(presets.iter().any(|p| p.id == config.sound.game.preset));
+    let id = config.sound.media.preset.clone();
+    let Response::Preset { mut data, changed, curve } = c.ask(&Request::GetPreset { id: id.clone() }).unwrap() else {
+        panic!()
+    };
+    assert!(!changed && curve.len() == rustysteel_common::ipc::CURVE);
+    data["parametricEQ"]["filter1"]["gain"] = 12.0.into();
+    let r = c.ask(&Request::SavePreset { id: id.clone(), data }).unwrap();
+    assert!(matches!(&r, Response::Preset { changed: true, curve: new, .. } if *new != curve));
+    let r = c.ask(&Request::ResetPreset { id }).unwrap();
+    assert!(matches!(&r, Response::Preset { changed: false, curve: new, .. } if *new == curve));
+    assert_eq!(c.ask(&Request::SetVolume { channel: 0, volume: 0.5 }).unwrap(), Response::Ok);
+    config.sound.master = 0.5;
     config.sound.enabled = false;
     assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
     assert!(status(&mut c).sound.is_none());

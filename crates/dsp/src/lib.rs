@@ -2,6 +2,7 @@
 pub mod chain;
 pub mod eq;
 pub mod head;
+pub mod level;
 pub mod preset;
 pub mod surround;
 

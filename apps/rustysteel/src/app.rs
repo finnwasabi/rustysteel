@@ -1,7 +1,7 @@
 //! State shared by the tray, the pipe and the capture supervisor.
 use crate::{autostart, children::Job, sound::Sound, tray};
 use rustysteel_common::{
-    config::Config,
+    config::{self, Config},
     ipc::{Conn, Request, Response, Role, Server, Status},
     log,
 };
@@ -33,6 +33,8 @@ pub struct App {
     game: Mutex<Option<String>>,
     last_clip: Mutex<Option<Result<String, String>>>,
     sound: Mutex<Sound>,
+    /// The master volume has changed since the last save
+    unsaved: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -44,6 +46,7 @@ impl App {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
         Self {
             sound: Mutex::new(Sound::new(&dir)),
+            unsaved: AtomicBool::new(false),
             dir,
             config: Mutex::new(config),
             job,
@@ -91,6 +94,61 @@ impl App {
 
     pub fn stop_sound(&self) {
         lock(&self.sound).stop();
+    }
+
+    fn set_volume(&self, channel: u32, volume: f32) -> std::io::Result<()> {
+        if channel != 0 {
+            return lock(&self.sound).set_volume(channel, volume);
+        }
+        self.set_master(|s| s.master = volume)
+    }
+
+    fn set_mute(&self, channel: u32, muted: bool) -> std::io::Result<()> {
+        if channel != 0 {
+            return lock(&self.sound).set_mute(channel, muted);
+        }
+        self.set_master(|s| s.master_muted = muted)
+    }
+
+    /// Takes effect at once. The settings file follows later, because a knob sends many small steps.
+    fn set_master(&self, edit: impl FnOnce(&mut config::Sound)) -> std::io::Result<()> {
+        let mut config = lock(&self.config);
+        edit(&mut config.sound);
+        config.sound.master = config.sound.master.clamp(0.0, 1.0);
+        let now = config.sound.clone();
+        drop(config);
+        self.unsaved.store(true, SeqCst);
+        lock(&self.sound).set_master(&now);
+        Ok(())
+    }
+
+    /// One step of the volume knob, up or down.
+    pub fn turn_master(&self, up: bool) {
+        let _ = self.set_master(|s| {
+            s.master += if up { 0.02 } else { -0.02 };
+            s.master_muted &= !up;
+        });
+    }
+
+    pub fn toggle_master(&self) {
+        let _ = self.set_master(|s| s.master_muted = !s.master_muted);
+    }
+
+    pub fn save_volume(&self) {
+        if self.unsaved.swap(false, SeqCst) {
+            if let Err(e) = lock(&self.config).save(&self.dir) {
+                log!("volume not saved: {e}");
+            }
+        }
+    }
+
+    fn edit_preset(&self, id: &str, edit: impl FnOnce(&Sound) -> std::io::Result<()>) -> std::io::Result<Response> {
+        edit(&lock(&self.sound))?;
+        let s = self.config().sound;
+        if [&s.game, &s.chat, &s.media, &s.aux].iter().any(|c| c.preset == id) {
+            self.apply_sound();
+        }
+        lock(&self.sound).preset(id)
     }
 
     fn import_sonar(&self) -> std::io::Result<Response> {
@@ -183,6 +241,7 @@ impl App {
                 }
             };
             let done = |r: std::io::Result<()>| r.map_or_else(|e| Response::Error { message: e.to_string() }, |()| Response::Ok);
+            let tell = |r: std::io::Result<Response>| r.unwrap_or_else(|e| Response::Error { message: e.to_string() });
             let answer = match req {
                 Request::Hello { role: r, pid } => {
                     log!("{r:?} connected, pid {pid}");
@@ -216,7 +275,18 @@ impl App {
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
                 }
-                Request::ImportSonar => self.import_sonar().unwrap_or_else(|e| Response::Error { message: e.to_string() }),
+                Request::Mixer => {
+                    let config = self.config().sound;
+                    tell(lock(&self.sound).mixer(&config))
+                }
+                Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
+                Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
+                Request::Outputs => tell(crate::sound::outputs()),
+                Request::Presets { channel } => tell(lock(&self.sound).presets(channel)),
+                Request::GetPreset { id } => tell(lock(&self.sound).preset(&id)),
+                Request::SavePreset { id, data } => tell(self.edit_preset(&id, |s| s.save_preset(&id, data))),
+                Request::ResetPreset { id } => tell(self.edit_preset(&id, |s| s.reset_preset(&id))),
+                Request::ImportSonar => tell(self.import_sonar()),
                 Request::OpenUi => done(self.open_ui()),
                 Request::Quit => {
                     tray::quit();

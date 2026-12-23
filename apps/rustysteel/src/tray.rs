@@ -1,6 +1,6 @@
 //! Tray icon and its menu, on a hidden window. Runs the main thread's message loop.
 use crate::app::App;
-use rustysteel_common::log;
+use rustysteel_common::{hotkey, log};
 use std::{
     cell::RefCell,
     sync::{
@@ -14,6 +14,7 @@ use windows::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
             Shell::{
                 Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
                 NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
@@ -29,12 +30,20 @@ const RESTART: usize = 2;
 const AUTOSTART: usize = 3;
 const QUIT: usize = 4;
 
+const UP: usize = 1;
+const DOWN: usize = 2;
+const MUTE: usize = 3;
+/// Milliseconds between two looks at the hotkeys and the unsaved volume
+const CHORES: u32 = 1000;
+
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 struct State {
     app: Arc<App>,
     icon: NOTIFYICONDATAW,
     taskbar_created: u32,
+    /// Text of the hotkeys that are registered now, by number
+    keys: [String; 4],
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -93,8 +102,11 @@ pub fn run(app: &Arc<App>) -> Result<()> {
             app: app.clone(),
             icon,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            keys: Default::default(),
         }));
         WINDOW.store(hwnd.0 as isize, SeqCst);
+        SetTimer(Some(hwnd), 1, CHORES, None);
+        hotkeys(hwnd);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);
@@ -129,6 +141,22 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             LRESULT(0)
         }
+        WM_HOTKEY => {
+            if let Some(app) = find(&|s| Some(s.app.clone())) {
+                match wp.0 {
+                    MUTE => app.toggle_master(),
+                    n => app.turn_master(n == UP),
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            hotkeys(hwnd);
+            if let Some(app) = find(&|s| Some(s.app.clone())) {
+                app.save_volume();
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             // SAFETY: called on the thread that runs the loop.
             unsafe { PostQuitMessage(0) };
@@ -144,6 +172,31 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
     }
+}
+
+/// Registers the volume keys. Another program may hold them, so this is tried again until it works.
+fn hotkeys(hwnd: HWND) {
+    STATE.with_borrow_mut(|s| {
+        let Some(s) = s else { return };
+        let c = s.app.config().sound;
+        for (id, text) in [(UP, c.master_up), (DOWN, c.master_down), (MUTE, c.master_mute)] {
+            let text = if c.enabled { text } else { String::new() };
+            if s.keys[id] == text {
+                continue;
+            }
+            // SAFETY: called on the thread that owns the window.
+            unsafe {
+                let _ = UnregisterHotKey(Some(hwnd), id as i32);
+                s.keys[id].clear();
+                let Some((mods, key)) = hotkey::parse(&text) else { continue };
+                // Holding the key, or turning a knob, must repeat.
+                let mods = if id == MUTE { mods } else { HOT_KEY_MODIFIERS(mods.0 & !0x4000) };
+                if RegisterHotKey(Some(hwnd), id as i32, mods, key).is_ok() {
+                    s.keys[id] = text;
+                }
+            }
+        }
+    });
 }
 
 fn open(app: &App) {

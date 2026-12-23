@@ -4,7 +4,6 @@
 mod audio;
 mod clock;
 mod game;
-mod hotkey;
 mod media;
 mod ring;
 mod video;
@@ -12,7 +11,7 @@ mod video;
 use ring::Ring;
 use rustysteel_common::{
     config::Capture,
-    data_dir,
+    data_dir, hotkey,
     ipc::{connect, pipe_name, Conn, Request, Response, Role},
     log, logging,
 };

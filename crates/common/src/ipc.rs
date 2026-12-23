@@ -55,6 +55,34 @@ pub enum Request {
     ClipSaved {
         result: Result<String, String>,
     },
+    /// Volumes and meters for the mixer
+    Mixer,
+    /// Slider position from 0 to 1. `channel` is a number as in Sonar, 0 is Master.
+    SetVolume {
+        channel: u32,
+        volume: f32,
+    },
+    SetMute {
+        channel: u32,
+        muted: bool,
+    },
+    /// Devices to play on
+    Outputs,
+    Presets {
+        channel: u32,
+    },
+    GetPreset {
+        id: String,
+    },
+    /// Stores new settings in a preset and uses them at once when it is in use.
+    SavePreset {
+        id: String,
+        data: serde_json::Value,
+    },
+    /// Back to how the preset was when it came here
+    ResetPreset {
+        id: String,
+    },
     /// Copies Sonar's presets, and its choices for channels that have none here.
     ImportSonar,
     OpenUi,
@@ -63,6 +91,7 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // as above
 pub enum Response {
     Ok,
     Config {
@@ -74,6 +103,25 @@ pub enum Response {
     Stop,
     /// Answer to `Poll`: write the clip now.
     SaveClip,
+    Mixer {
+        /// Master first
+        strips: Vec<Strip>,
+    },
+    Outputs {
+        /// Device id and name
+        outputs: Vec<(String, String)>,
+        /// Measured heads for surround
+        heads: Vec<String>,
+    },
+    Presets {
+        presets: Vec<PresetEntry>,
+    },
+    Preset {
+        data: serde_json::Value,
+        changed: bool,
+        /// Gain in dB of the whole equaliser at `CURVE` frequencies from 20 Hz to 20 kHz, evenly spaced to the ear
+        curve: Vec<f64>,
+    },
     Imported {
         presets: usize,
         /// Presets that could not be read, and why
@@ -96,13 +144,32 @@ pub struct Status {
     pub sound: Option<Sound>,
 }
 
+pub const CURVE: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Strip {
+    pub channel: u32,
+    pub volume: f32,
+    pub muted: bool,
+    /// Loudest sample since the last look
+    pub peak: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresetEntry {
+    pub id: String,
+    pub name: String,
+    pub favourite: bool,
+    pub built_in: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sound {
     /// Device id, `None` when there is nothing to play on
     pub output: Option<String>,
     pub underruns: u32,
-    /// Loudest sample since the last look: game, chat, media, aux
-    pub peaks: Vec<f32>,
+    /// What went wrong when Sonar's effect was taken off
+    pub problem: Option<String>,
 }
 
 pub fn pipe_name() -> String {
