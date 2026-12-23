@@ -87,6 +87,9 @@ export async function play(c) {
   };
   const outside = new ResizeObserver(shape);
   outside.observe(screen);
+  // The colours of the sounds depend on the theme.
+  const themed = new MutationObserver(() => waves.forEach(w => w.paint?.()));
+  themed.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   const itemName = i => i.text !== undefined ? i.text.split('\n')[0] || 'Text' : i.name || 'Picture';
   /// Places one text or picture on the video.
@@ -244,7 +247,7 @@ export async function play(c) {
     const w = canvas.width = Math.round((lanes.clientWidth || 1000) * devicePixelRatio), h = canvas.height = 96, c = canvas.getContext('2d');
     const all = bars.length, paintIt = () => {
       c.clearRect(0, 0, w, h);
-      c.fillStyle = getComputedStyle(canvas.parentElement).getPropertyValue('--c');
+      c.fillStyle = getComputedStyle(canvas).color;
       for (let x = 0; x < w; x++) {
         let top = 0;
         for (let i = Math.floor(x * all / w), z = Math.max(i + 1, Math.floor((x + 1) * all / w)); i < z; i++) top = Math.max(top, bars[i] || 0);
@@ -321,6 +324,7 @@ export async function play(c) {
     video.load();
     sound?.close();
     outside.disconnect();
+    themed.disconnect();
     removeEventListener('shared', onShared);
     box.remove();
   }

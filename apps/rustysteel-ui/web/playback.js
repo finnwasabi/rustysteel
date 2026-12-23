@@ -78,7 +78,7 @@ export function playback(video, address, count) {
     const base = contextTime + (expectedDisplayTime - performanceTime) / 1000 - mediaTime;
     if (!run) { off = 0; return start(base); }
     // One late picture means nothing. Many in a row do.
-    off = Math.abs(base - run.base) > 0.03 ? off + 1 : 0;
+    off = Math.abs(base - run.base) > 0.02 ? off + 1 : 0;
     if (off > 8) { off = 0; start(base); } else pump(run);
   };
   video.requestVideoFrameCallback(seen);

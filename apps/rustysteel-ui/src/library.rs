@@ -210,7 +210,8 @@ pub fn folder(videos: &Path, config: &Capture) -> PathBuf {
     if config.clip_dir.is_empty() {
         videos.join("RustySteelGG")
     } else {
-        PathBuf::from(&config.clip_dir)
+        // The shell does not know paths with the other kind of slash.
+        PathBuf::from(config.clip_dir.replace('/', "\\"))
     }
 }
 

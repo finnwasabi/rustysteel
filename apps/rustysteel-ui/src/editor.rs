@@ -238,10 +238,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustysteel-names-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(free_name(&dir, "a: b?", "mp4"), dir.join("a  b.mp4"));
+        assert_eq!(free_name(&dir, "...", "mp4"), dir.join("Clip.mp4"));
         fs::write(dir.join("clip.mp4"), "").unwrap();
         fs::write(dir.join("clip 2.mp4"), "").unwrap();
         assert_eq!(free_name(&dir, "clip", "mp4"), dir.join("clip 3.mp4"));
-        assert_eq!(free_name(&dir, "...", "mp4"), dir.join("Clip.mp4"));
         let a = snapshot(&dir, "x", (1, 1), &[1, 2, 3, 255]).unwrap().0;
         let b = snapshot(&dir, "x", (1, 1), &[1, 2, 3, 255]).unwrap().0;
         assert_eq!((a, b), (dir.join("x.png"), dir.join("x 2.png")));
