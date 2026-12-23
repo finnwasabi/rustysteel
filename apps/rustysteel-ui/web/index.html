@@ -5,6 +5,7 @@
 <title>RustySteel GG</title>
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
+<script src="sonar.js" defer></script>
 </head>
 <body>
 <nav aria-label="Main">
@@ -13,12 +14,37 @@
   <button data-page="settings">Settings</button>
 </nav>
 <main>
-  <section id="sonar"><h1>Sonar</h1><p class="note">Not built yet. SteelSeries Sonar still handles your sound.</p></section>
+  <section id="sonar">
+    <header>
+      <h1>Sonar</h1>
+      <label class="switch"><span>Sound through RustySteel</span><input type="checkbox" id="sound"></label>
+    </header>
+    <p class="note" id="soundnote"></p>
+    <div id="tabs" role="tablist" aria-label="Channels"></div>
+    <div id="mixer" role="tabpanel"></div>
+    <div id="channel" role="tabpanel" hidden>
+      <div class="bar">
+        <select id="preset" aria-label="Preset"></select>
+        <button id="reset">Reset preset</button>
+      </div>
+      <div id="eq">
+        <label class="switch"><span>Equaliser</span><input type="checkbox" id="eqon"></label>
+        <svg id="graph" viewBox="0 0 1000 320" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div id="points" aria-label="Equaliser bands"></div>
+        <div class="bar" id="band"></div>
+      </div>
+      <div id="extras"></div>
+    </div>
+  </section>
   <section id="moments" hidden><h1>Moments</h1><dl><dt>Recording</dt><dd id="game"></dd><dt>Last clip</dt><dd id="clip"></dd></dl><button id="save">Save clip</button><p class="note">The clip library is not built yet.</p></section>
   <section id="settings" hidden>
     <h1>Settings</h1>
     <label class="row"><span>Start with Windows</span><input type="checkbox" id="autostart"></label>
     <label class="row"><span>Capture process</span><input type="checkbox" id="capture"></label>
+    <label class="row"><span>Play sound on</span><select id="output"></select></label>
+    <label class="row"><span>Head for virtual surround</span><select id="head"></select></label>
+    <label class="row"><span>Copy presets from SteelSeries Sonar</span><button id="import" type="button">Import</button></label>
+    <p class="note" id="imported" role="status"></p>
     <dl><dt>Version</dt><dd id="version"></dd><dt>Capture process</dt><dd id="pid"></dd><dt>Unexpected restarts</dt><dd id="restarts"></dd></dl>
   </section>
 </main>

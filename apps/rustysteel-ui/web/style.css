@@ -19,3 +19,53 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 #problem { position: fixed; bottom: 16px; right: 16px; margin: 0; padding: 10px 16px; background: #fff; color: #000; border-radius: 6px; max-width: 480px; }
 #save { margin-top: 24px; padding: 10px 18px; border: 0; border-radius: 6px; background: #fff; color: #000; font: inherit; cursor: pointer; }
 #save:disabled { background: #2b2b2b; color: var(--dim); cursor: default; }
+h2 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; }
+[hidden] { display: none !important; }
+header, .switch, .bar { display: flex; align-items: center; gap: 12px; }
+header { justify-content: space-between; }
+header h1 { margin: 0; }
+select, input[type=number], .bar button, .row button, .strip button { font: inherit; color: #fff; background: #000; border: 1px solid #5c5c5c; border-radius: 6px; padding: 7px 10px; }
+button:not(:disabled), select { cursor: pointer; }
+.bar button:disabled { color: var(--dim); border-color: var(--line); }
+.row select { max-width: 280px; }
+input[type=range] { appearance: none; height: 22px; background: transparent; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #5c5c5c; }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 8px; background: #fff; }
+#tabs { display: flex; gap: 4px; margin: 20px 0; border-bottom: 1px solid var(--line); }
+#tabs button { all: unset; padding: 10px 18px; color: var(--dim); cursor: pointer; border-bottom: 2px solid transparent; }
+#tabs button:hover { color: #fff; }
+#tabs button[aria-selected=true] { color: #fff; border-color: #fff; }
+#tabs button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+#mixer { display: flex; gap: 12px; }
+.strip { flex: 1; max-width: 180px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
+.strip h2 { margin: 0; }
+.strip output { font-size: 24px; font-variant-numeric: tabular-nums; }
+.fader { display: flex; gap: 14px; height: 320px; }
+.fader input { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 100%; }
+.fader input::-webkit-slider-runnable-track { width: 4px; height: auto; }
+.fader input::-webkit-slider-thumb { margin: 0 0 0 -6px; }
+.meter { width: 6px; border-radius: 3px; background: #1c1c1c; display: flex; align-items: flex-end; overflow: hidden; }
+.meter i { width: 100%; background: #fff; transition: height .08s linear; }
+.strip button { width: 100%; }
+.strip button[aria-pressed=true] { background: #fff; color: #000; }
+#eq { position: relative; margin-top: 20px; }
+#graph { display: block; width: 100%; height: 320px; margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; }
+#graph path { fill: none; stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; }
+#graph .grid { stroke: #1c1c1c; stroke-width: 1; }
+#graph .zero { stroke: #4a4a4a; stroke-width: 1; }
+#points { position: relative; height: 320px; margin-top: -320px; }
+#points button { position: absolute; width: 26px; height: 26px; margin: -13px; padding: 0; border-radius: 13px; border: 1px solid #fff; background: #000; color: #fff; font-size: 12px; line-height: 1; touch-action: none; cursor: grab; }
+#points button[aria-pressed=true] { background: #fff; color: #000; z-index: 1; }
+#points button.off { border-style: dashed; border-color: #5c5c5c; color: var(--dim); }
+#points button.off[aria-pressed=true] { background: #5c5c5c; color: #fff; }
+.tick, .level { position: absolute; font-size: 11px; color: var(--dim); pointer-events: none; }
+.tick { bottom: 4px; transform: translateX(4px); }
+.level { left: 6px; transform: translateY(-100%); }
+#eq.off #graph, #eq.off #points { opacity: .4; }
+#band { margin: 14px 0; flex-wrap: wrap; }
+#band label { display: flex; align-items: center; gap: 8px; color: var(--dim); }
+#band input[type=number] { width: 90px; }
+#extras { display: grid; grid-template-columns: 1fr 1fr; gap: 0 40px; }
+#extras .row { gap: 16px; }
+#extras .row span { flex: 1; }
+#extras output { width: 60px; text-align: right; font-variant-numeric: tabular-nums; }

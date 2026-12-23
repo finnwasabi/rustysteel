@@ -24,17 +24,18 @@ async function refresh() {
     $('game').textContent = s.game || 'no game running';
     $('clip').textContent = s.last_clip ? s.last_clip.Ok || `failed: ${s.last_clip.Err}` : 'none yet';
     $('save').disabled = !s.game;
-    problem();
+    window.sonarStatus?.(s.sound);
+    problem(s.sound?.problem && `Sonar's own effect is still on: ${s.sound.problem}`);
   } catch (e) {
     problem(`Cannot reach the background process: ${e}`);
   }
 }
 
 async function change(edit) {
-  if (!config) return refresh();
-  const next = structuredClone(config);
-  edit(next);
   try {
+    // Ask again first: the volume knob may have changed the settings since the last look.
+    const next = (await ask({ type: 'get_config' })).config;
+    edit(next);
     await ask({ type: 'set_config', config: next });
     await refresh();
   } catch (e) {
