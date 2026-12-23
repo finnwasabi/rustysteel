@@ -2293,6 +2293,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustysteel-dsp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rustysteel-ui"
 version = "0.1.0"
 dependencies = [

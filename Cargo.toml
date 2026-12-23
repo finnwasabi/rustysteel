@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/common", "apps/rustysteel", "apps/rustysteel-capture", "apps/rustysteel-ui"]
+members = ["crates/common", "crates/dsp", "apps/rustysteel", "apps/rustysteel-capture", "apps/rustysteel-ui"]
 exclude = ["spikes"]
 
 [workspace.package]
