@@ -1,6 +1,9 @@
-//! Reads what apps play into the virtual channels, processes it, and plays the mix on a real device.
+//! Reads what apps play into the virtual channels, processes it, and plays the mix on real devices.
+//!
+//! There is one session for each device in use, with a thread of its own that follows the clock of that device. A channel
+//! plays on one device, so nothing has to pass between two clocks, and with a single device there is a single session.
 use crate::{
-    device::{self, Com, Device},
+    device::{self, Choice, Com, Device},
     mix::{Source, LEAD, PACKET, SPARE},
 };
 use rustysteel_common::log;
@@ -37,19 +40,23 @@ const RATE: u32 = 48_000;
 /// How often to look for devices that came or went.
 const LOOK: Duration = Duration::from_millis(500);
 const SLOWEST: Duration = Duration::from_secs(10);
-const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+pub(crate) const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
 /// One virtual channel: the name of its endpoint, and what to do with its sound.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Channel {
     pub name: String,
     pub plan: Plan,
+    /// Device id. Empty means the same as everything else.
+    pub output: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
-    /// The device playing now
+    /// The device that channels without a choice of their own play on
     pub output: Option<String>,
+    /// Index of each channel, and the device it plays on
+    pub outputs: Vec<(usize, String)>,
     pub underruns: u32,
     pub cuts: u32,
     /// Longest time spent on one buffer
@@ -59,13 +66,11 @@ pub struct Stats {
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
-    /// Ends the current session only, to start another
-    reopen: AtomicBool,
     channels: Mutex<Vec<Channel>>,
-    /// Set after `channels` changed
-    fresh: AtomicBool,
-    outputs: Mutex<Vec<String>>,
-    playing: Mutex<Option<String>>,
+    /// Counts changes to `channels`
+    version: AtomicU32,
+    outputs: Mutex<Choice>,
+    playing: Mutex<Stats>,
     underruns: AtomicU32,
     cuts: AtomicU32,
     busiest: AtomicU32,
@@ -74,7 +79,7 @@ struct Shared {
     peak: AtomicU32,
     /// Volume of each virtual channel in dB, f32 bits
     sliders: Vec<AtomicU32>,
-    /// Linear gain of the whole mix, f32 bits
+    /// Linear gain of everything, f32 bits
     master: AtomicU32,
 }
 
@@ -91,8 +96,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `outputs` are device ids, best first.
-    pub fn start(channels: Vec<Channel>, outputs: Vec<String>, master: f32) -> Self {
+    /// `master` is linear.
+    pub fn start(channels: Vec<Channel>, outputs: Choice, master: f32) -> Self {
         let kept = channels.iter().filter_map(|c| c.plan.surround.clone()).collect();
         let shared = Arc::new(Shared {
             peaks: channels.iter().map(|_| AtomicU32::new(0)).collect(),
@@ -110,22 +115,24 @@ impl Engine {
         }
     }
 
-    /// New plans in the order given to `start`.
-    pub fn set(&self, plans: Vec<Plan>) {
+    /// New settings. The channels are the ones given to `start`, in the same order.
+    pub fn set(&self, channels: Vec<Channel>, outputs: Choice) {
         let mut kept = lock(&self.kept);
         kept.retain(|f| Arc::strong_count(f) > 1);
-        kept.extend(plans.iter().filter_map(|p| p.surround.clone()));
-        for (c, p) in lock(&self.shared.channels).iter_mut().zip(plans) {
-            c.plan = p;
-        }
-        self.shared.fresh.store(true, Relaxed);
-    }
-
-    pub fn set_outputs(&self, outputs: Vec<String>) {
+        kept.extend(channels.iter().filter_map(|c| c.plan.surround.clone()));
+        let route = |c: &[Channel]| c.iter().map(|c| c.output.clone()).collect::<Vec<_>>();
+        let mut now = lock(&self.shared.channels);
+        let moved = route(&now) != route(&channels) || *lock(&self.shared.outputs) != outputs;
+        *now = channels;
+        drop(now);
         *lock(&self.shared.outputs) = outputs;
+        self.shared.version.fetch_add(1, Relaxed);
+        if let (true, Some(t)) = (moved, &self.supervisor) {
+            t.thread().unpark();
+        }
     }
 
-    /// Linear gain of the whole mix
+    /// Linear gain of everything
     pub fn set_master(&self, gain: f32) {
         self.shared.master.store(gain.to_bits(), Relaxed);
     }
@@ -133,10 +140,10 @@ impl Engine {
     pub fn stats(&self) -> Stats {
         let s = &self.shared;
         Stats {
-            output: lock(&s.playing).clone(),
             underruns: s.underruns.load(Relaxed),
             cuts: s.cuts.load(Relaxed),
             busiest: Duration::from_micros(s.busiest.load(Relaxed) as u64),
+            ..lock(&s.playing).clone()
         }
     }
 
@@ -154,9 +161,47 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
         if let Some(t) = self.supervisor.take() {
+            t.thread().unpark();
             let _ = t.join();
         }
     }
+}
+
+struct Session {
+    setup: Setup,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Result<()>>,
+    born: Instant,
+}
+
+impl Session {
+    fn start(shared: &Arc<Shared>, setup: Setup) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, now, end) = (shared.clone(), setup.clone(), stop.clone());
+        Self {
+            setup,
+            stop,
+            thread: std::thread::spawn(move || run(&s, &now, &end)),
+            born: Instant::now(),
+        }
+    }
+
+    /// Why it failed, if it did.
+    fn end(self) -> Option<String> {
+        self.stop.store(true, Relaxed);
+        match self.thread.join() {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(format!("playing stopped: {e}")),
+            Err(_) => Some("the audio thread crashed".into()),
+        }
+    }
+}
+
+/// A device that failed: when to try again, and how long the wait was.
+struct Wait {
+    device: String,
+    until: Instant,
+    delay: Duration,
 }
 
 /// Decides what to play on, and starts a new session whenever that changes or the old one failed.
@@ -165,8 +210,8 @@ fn supervise(shared: &Arc<Shared>) {
         Ok(c) => c,
         Err(e) => return log!("sound: {e}"),
     };
-    let mut session: Option<(Setup, JoinHandle<Result<()>>)> = None;
-    let (mut born, mut again, mut delay) = (Instant::now(), Instant::now(), LOOK / 2);
+    let mut sessions: Vec<Session> = vec![];
+    let mut waits: Vec<Wait> = vec![];
     let mut said = String::new();
     let mut say = |s: String| {
         if s != said {
@@ -175,83 +220,113 @@ fn supervise(shared: &Arc<Shared>) {
         }
     };
     while !shared.stop.load(Relaxed) {
-        std::thread::sleep(LOOK);
-        let wanted = match device::list() {
-            Ok(all) => Setup::new(&all, &lock(&shared.outputs), &lock(&shared.channels)),
+        let (outputs, channels) = (lock(&shared.outputs).clone(), lock(&shared.channels).clone());
+        let (wanted, main) = match device::list() {
+            Ok(all) => (setups(&all, &channels, &outputs), device::pick(&all, &outputs).map(|d| d.id.clone())),
             Err(e) => {
                 say(format!("cannot list devices: {e}"));
+                std::thread::park_timeout(LOOK);
                 continue;
             }
         };
-        let ended = session.as_ref().is_some_and(|(_, t)| t.is_finished());
         for (i, id) in wanted.iter().flat_map(|w| &w.sources) {
             if let Ok((_, db, _)) = device::volume(id) {
                 shared.sliders[*i].store(db.to_bits(), Relaxed);
             }
         }
-        if !ended && session.is_none() && Instant::now() < again {
-            continue;
-        }
-        if ended || session.as_ref().map(|(s, _)| s) != wanted.as_ref() {
-            if let Some((_, t)) = session.take() {
-                shared.reopen.store(true, Relaxed);
-                let failed = match t.join() {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(format!("playing stopped: {e}")),
-                    Err(_) => Some("the audio thread crashed".into()),
-                };
-                *lock(&shared.playing) = None;
-                if let Some(why) = failed {
-                    say(why);
-                    // A device that keeps failing is tried less and less often.
-                    delay = if born.elapsed() > SLOWEST { LOOK } else { (delay * 2).min(SLOWEST) };
-                    again = Instant::now() + delay;
-                    continue;
-                }
-            }
-            shared.reopen.store(false, Relaxed);
-            match wanted {
-                Some(setup) => {
-                    say(format!(
-                        "playing {} channels on {} ({})",
-                        setup.sources.len(),
-                        setup.output.name,
-                        setup.output.adapter
-                    ));
-                    *lock(&shared.playing) = Some(setup.output.id.clone());
-                    born = Instant::now();
-                    let (s, now) = (shared.clone(), setup.clone());
-                    session = Some((setup, std::thread::spawn(move || run(&s, &now))));
-                }
-                None => say("no device to play on, or no virtual channels".into()),
+        let before = sessions.len();
+        let (keep, gone) = sessions.into_iter().partition(|s| !s.thread.is_finished() && wanted.contains(&s.setup));
+        sessions = keep;
+        let mut changed = sessions.len() != before;
+        let gone: Vec<Session> = gone;
+        gone.iter().for_each(|s| s.stop.store(true, Relaxed)); // all at once, so that nobody waits for another
+        for s in gone {
+            let (device, long) = (s.setup.output.id.clone(), s.born.elapsed() > SLOWEST);
+            let old = waits.iter().position(|w| w.device == device).map(|i| waits.swap_remove(i).delay);
+            if let Some(why) = s.end() {
+                say(why);
+                // A device that keeps failing is tried less and less often.
+                let delay = if long { LOOK } else { (old.unwrap_or(LOOK / 2) * 2).min(SLOWEST) };
+                waits.push(Wait {
+                    device,
+                    until: Instant::now() + delay,
+                    delay,
+                });
             }
         }
+        if wanted.is_empty() {
+            say("no device to play on, or no virtual channels".into());
+        }
+        for w in &wanted {
+            let waiting = waits.iter().any(|x| x.device == w.output.id && x.until > Instant::now());
+            if waiting || sessions.iter().any(|s| s.setup == *w) {
+                continue;
+            }
+            say(format!(
+                "playing {} channels on {} ({})",
+                w.sources.len(),
+                w.output.name,
+                w.output.adapter
+            ));
+            sessions.push(Session::start(shared, w.clone()));
+            changed = true;
+        }
+        if changed {
+            let id = |s: &Session| s.setup.output.id.clone();
+            *lock(&shared.playing) = Stats {
+                output: sessions
+                    .iter()
+                    .map(id)
+                    .find(|d| Some(d) == main.as_ref())
+                    .or_else(|| sessions.first().map(id)),
+                outputs: sessions
+                    .iter()
+                    .flat_map(|s| s.setup.sources.iter().map(move |(i, _)| (*i, id(s))))
+                    .collect(),
+                ..Stats::default()
+            };
+        }
+        std::thread::park_timeout(LOOK);
     }
-    if let Some((_, t)) = session {
-        shared.reopen.store(true, Relaxed);
-        let _ = t.join();
+    sessions.iter().for_each(|s| s.stop.store(true, Relaxed));
+    for s in sessions {
+        s.end();
     }
 }
 
-#[derive(Clone, PartialEq)]
+/// What one session does.
+#[derive(Debug, Clone, PartialEq)]
 struct Setup {
     output: Device,
     /// Index of the channel, and the endpoint id
     sources: Vec<(usize, String)>,
 }
 
-impl Setup {
-    fn new(all: &[Device], outputs: &[String], channels: &[Channel]) -> Option<Self> {
-        let find = |c: &Channel| all.iter().find(|d| d.is_virtual() && d.name == c.name).map(|d| d.id.clone());
-        let sources: Vec<_> = channels.iter().enumerate().filter_map(|(i, c)| Some((i, find(c)?))).collect();
-        Some(Self {
-            output: device::pick(all, outputs)?.clone(),
-            sources: Some(sources).filter(|s| !s.is_empty())?,
-        })
+/// One for each device that is needed.
+fn setups(all: &[Device], channels: &[Channel], outputs: &Choice) -> Vec<Setup> {
+    let mut found: Vec<Setup> = vec![];
+    for (i, c) in channels.iter().enumerate() {
+        let Some(source) = all.iter().find(|d| d.is_virtual() && d.name == c.name) else {
+            continue;
+        };
+        let mut choice = outputs.clone();
+        if !c.output.is_empty() {
+            choice.wanted.insert(0, c.output.clone());
+        }
+        let Some(output) = device::pick(all, &choice) else { continue };
+        let source = (i, source.id.clone());
+        match found.iter_mut().find(|s| s.output.id == output.id) {
+            Some(s) => s.sources.push(source),
+            None => found.push(Setup {
+                output: output.clone(),
+                sources: vec![source],
+            }),
+        }
     }
+    found
 }
 
-fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
+pub(crate) fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
     let mut f = WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {
             wFormatTag: 0xFFFE,
@@ -270,7 +345,7 @@ fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
     f
 }
 
-fn client(id: &str) -> Result<IAudioClient> {
+pub(crate) fn client(id: &str) -> Result<IAudioClient> {
     // SAFETY: plain COM activation.
     unsafe { device::open(id)?.Activate(CLSCTX_ALL, None) }
 }
@@ -414,14 +489,14 @@ impl Drop for Priority {
 }
 
 /// One session, on its own thread. Ends without an error only when asked to.
-fn run(shared: &Shared, setup: &Setup) -> Result<()> {
+fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
     let _com = Com::new()?;
     let mut task = 0;
     // SAFETY: `task` lives through the call. Without the priority sound still works, just less safely.
     let _priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
+    let mut seen = shared.version.load(Relaxed);
     let mut inputs = {
         let channels = lock(&shared.channels);
-        shared.fresh.store(false, Relaxed);
         let all: Result<Vec<_>> = setup.sources.iter().map(|(i, id)| Input::new(*i, id, &channels[*i].plan)).collect();
         all?
     };
@@ -460,17 +535,18 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     }
     let result = (|| {
         let (mut underruns, mut cuts) = (0, 0);
-        while !shared.reopen.load(Relaxed) {
+        while !stop.load(Relaxed) {
             // SAFETY: the event is open.
             if unsafe { WaitForSingleObject(event.0, 500) } != WAIT_OBJECT_0 {
                 return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
             }
             let woke = Instant::now();
             let mut waited = Duration::ZERO;
-            if shared.fresh.load(Relaxed) {
+            let version = shared.version.load(Relaxed);
+            if version != seen {
                 // Not worth waiting for: the next round comes in some milliseconds.
                 if let Ok(channels) = shared.channels.try_lock() {
-                    shared.fresh.store(false, Relaxed);
+                    seen = version;
                     for i in &mut inputs {
                         i.source.set(&channels[i.index].plan);
                     }
@@ -536,4 +612,85 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         let _ = out.Stop();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn devices() -> Vec<Device> {
+        let d = |id: &str, name: &str, adapter: &str| Device {
+            id: id.into(),
+            name: name.into(),
+            adapter: adapter.into(),
+        };
+        let v = "SteelSeries Sonar Virtual Audio Device";
+        vec![
+            d("a", "Speakers", "Realtek"),
+            d("b", "Headset", "USB"),
+            d("g", "Gaming", v),
+            d("c", "Chat", v),
+        ]
+    }
+
+    /// Device and channels of every session
+    fn plan(channels: [(&str, &str); 2], wanted: &str, strict: bool) -> Vec<(String, Vec<usize>)> {
+        let channels = channels.map(|(name, output)| Channel {
+            name: name.into(),
+            output: output.into(),
+            ..Channel::default()
+        });
+        let choice = Choice {
+            wanted: vec![wanted.into()],
+            strict,
+            ..Choice::default()
+        };
+        setups(&devices(), &channels, &choice)
+            .into_iter()
+            .map(|s| (s.output.id, s.sources.iter().map(|s| s.0).collect()))
+            .collect()
+    }
+
+    /// Sonar's Media channel runs at 96 kHz with eight speakers, so it stands in for such a device. Only silence goes there.
+    #[test]
+    #[ignore = "needs Sonar on this machine"]
+    fn a_device_at_96_khz_gets_a_steady_stream() {
+        let _com = Com::new().unwrap();
+        let all = device::list().unwrap();
+        let find = |n: &str| all.iter().find(|d| d.is_virtual() && d.name.ends_with(n)).unwrap().clone();
+        let setup = Setup {
+            output: find("Media"),
+            sources: vec![(0, find("Chat").id)],
+        };
+        assert_eq!(device::format(&setup.output.id).unwrap(), (96_000, 8));
+        let shared = Arc::new(Shared {
+            channels: Mutex::new(vec![Channel::default()]),
+            peaks: vec![AtomicU32::new(0)],
+            sliders: vec![AtomicU32::new(0)],
+            ..Shared::default() // the master is at zero
+        });
+        let session = Session::start(&shared, setup);
+        std::thread::sleep(Duration::from_secs(20));
+        assert!(!session.thread.is_finished());
+        assert_eq!(session.end(), None);
+        assert_eq!((shared.underruns.load(Relaxed), shared.cuts.load(Relaxed)), (0, 0));
+        assert!(shared.busiest.load(Relaxed) > 0, "nothing was played");
+    }
+
+    #[test]
+    fn channels_share_a_session_when_they_share_a_device() {
+        let id = |s: &str| s.to_string();
+        assert_eq!(plan([("Gaming", ""), ("Chat", "")], "b", false), [(id("b"), vec![0, 1])]);
+        // Naming the same device is no reason for a second session.
+        assert_eq!(plan([("Gaming", "b"), ("Chat", "")], "b", false), [(id("b"), vec![0, 1])]);
+        assert_eq!(
+            plan([("Gaming", "a"), ("Chat", "")], "b", false),
+            [(id("a"), vec![0]), (id("b"), vec![1])]
+        );
+        // Its own device is gone, so it goes where the others are, unless that is not wanted.
+        assert_eq!(plan([("Gaming", "gone"), ("Chat", "")], "b", false), [(id("b"), vec![0, 1])]);
+        assert_eq!(plan([("Gaming", "gone"), ("Chat", "")], "b", true), [(id("b"), vec![1])]);
+        // A virtual channel is never played into.
+        assert_eq!(plan([("Gaming", "c"), ("Chat", "g")], "b", false), [(id("b"), vec![0, 1])]);
+    }
 }

@@ -3,10 +3,12 @@ use crate::{
     autostart,
     children::Job,
     overlay::{self, Note},
+    routes,
     sound::Sound,
     switcher::{self, Seen},
     tray,
 };
+use rustysteel_audio::device::Com;
 use rustysteel_common::{
     config::{self, Config},
     hotkey,
@@ -47,6 +49,8 @@ pub struct App {
     before: Mutex<Option<String>>,
     /// The master volume has changed since the last save
     unsaved: AtomicBool,
+    /// Ends the speaker test that runs
+    testing: Mutex<Arc<AtomicBool>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -61,6 +65,7 @@ impl App {
             playing: Mutex::new(None),
             before: Mutex::new(None),
             unsaved: AtomicBool::new(false),
+            testing: Mutex::default(),
             dir,
             config: Mutex::new(config),
             job,
@@ -87,6 +92,8 @@ impl App {
             &new.sound.master_up,
             &new.sound.master_down,
             &new.sound.master_mute,
+            &new.sound.next_output,
+            &new.sound.previous_output,
             &new.sound.profiles.desktop_key,
         ]
         .into_iter()
@@ -131,7 +138,13 @@ impl App {
 
     fn set_volume(&self, channel: u32, volume: f32) -> std::io::Result<()> {
         if channel != 0 {
-            return lock(&self.sound).set_volume(channel, volume);
+            let linked = lock(&self.config).sound.linked;
+            let sound = lock(&self.sound);
+            return if linked {
+                sound.set_volumes(channel, volume)
+            } else {
+                sound.set_volume(channel, volume)
+            };
         }
         self.set_master(|s| s.master = volume)
     }
@@ -192,6 +205,64 @@ impl App {
         }
     }
 
+    /// Plays on the next or previous device, for the hotkeys.
+    pub fn next_output(&self, next: bool) {
+        if let Err(e) = self.try_next_output(next) {
+            log!("next device: {e}");
+        }
+    }
+
+    fn try_next_output(&self, next: bool) -> std::io::Result<()> {
+        let Response::Outputs { outputs, .. } = crate::sound::outputs()? else {
+            return Ok(());
+        };
+        let mut config = self.config();
+        let s = &mut config.sound;
+        let all: Vec<_> = outputs.iter().map(|o| o.0.clone()).filter(|d| !s.excluded.contains(d)).collect();
+        let now = lock(&self.sound).status().and_then(|s| s.output);
+        let Some(new) = crate::sound::step(&all, &s.outputs, now.as_ref().or(s.outputs.first()), next) else {
+            return Ok(());
+        };
+        let name = outputs.iter().find(|o| o.0 == new[0]).map(|o| o.1.clone()).unwrap_or_default();
+        s.outputs = new;
+        let (show, general) = (s.overlay, config.general.clone());
+        self.set_config(config)?;
+        if show {
+            let note = Note::Clip {
+                title: "Playing on".into(),
+                detail: name,
+                good: true,
+            };
+            overlay::show(note, &general);
+        }
+        Ok(())
+    }
+
+    fn route(&self, exe: &str, channel: u32) -> std::io::Result<()> {
+        let exe = exe.to_lowercase();
+        let mut config = self.config();
+        if channel == 0 {
+            // Forgotten first, or it could be put back at once.
+            config.sound.routes.remove(&exe);
+            self.set_config(config)?;
+            return routes::route(&exe, 0);
+        }
+        routes::route(&exe, channel)?;
+        config.sound.routes.insert(exe, channel);
+        self.set_config(config)
+    }
+
+    fn add_channel(&self, channel: u32) -> std::io::Result<()> {
+        let _sound = lock(&self.sound); // nobody else may touch the effects now
+        crate::sound::add_channel(&self.dir, channel)
+    }
+
+    fn test_speakers(&self, channel: Option<u32>) -> std::io::Result<()> {
+        let stop = Arc::new(AtomicBool::new(false));
+        std::mem::replace(&mut *lock(&self.testing), stop.clone()).store(true, SeqCst);
+        channel.map_or(Ok(()), |c| crate::sound::test_speakers(c, stop))
+    }
+
     fn delete_preset(&self, id: &str) -> std::io::Result<()> {
         lock(&self.sound).delete(id)?;
         let mut config = self.config();
@@ -214,8 +285,17 @@ impl App {
         std::thread::spawn(move || {
             // Starting up counts as coming back to the desktop: the last run may have ended during a game.
             let mut first = true;
+            let com = Com::new();
+            let mut keeper = routes::Keeper::default();
+            let mut round = 0;
             while !self.stopping.load(SeqCst) {
-                let p = self.config().sound.profiles;
+                let config = self.config().sound;
+                // Windows keeps the choice too, this is only for programs that an update has moved. So there is no hurry.
+                if com.is_ok() && round % 5 == 0 {
+                    keeper.look(&config.routes);
+                }
+                round += 1;
+                let p = config.profiles;
                 if p.enabled {
                     let before = lock(&self.playing).clone();
                     let now = switcher::look(&p.games, before.as_ref());
@@ -449,7 +529,10 @@ impl App {
                 Request::CopyPreset { id, name } => tell(lock(&self.sound).copy(&id, &name)),
                 Request::AddPreset { name, channel, data } => tell(lock(&self.sound).add(&name, channel, data)),
                 Request::DeletePreset { id } => done(self.delete_preset(&id)),
-                Request::Apps => tell(crate::sound::apps()),
+                Request::Apps => tell(routes::apps()),
+                Request::RouteApp { exe, channel } => done(self.route(&exe, channel)),
+                Request::AddChannel { channel } => done(self.add_channel(channel)),
+                Request::TestSpeakers { channel } => done(self.test_speakers(channel)),
                 Request::ImportSonar => tell(self.import_sonar()),
                 Request::Games => crate::sound::games(),
                 Request::UseProfile { exe } => done(self.use_profile(&exe, false)),

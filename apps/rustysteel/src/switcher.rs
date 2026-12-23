@@ -43,7 +43,12 @@ fn process(window: HWND) -> u32 {
 
 /// Whether SteelSeries Sonar runs. It and this program must not both handle the sound.
 pub fn sonar_runs() -> bool {
-    processes(|name, _| (name == "steelseriessonar.exe").then_some(())).is_some()
+    let mut runs = false;
+    processes(|name, _| {
+        runs = name.eq_ignore_ascii_case("SteelSeriesSonar.exe");
+        !runs
+    });
+    runs
 }
 
 fn squeezed(name: &str) -> String {
@@ -56,32 +61,37 @@ fn running(games: &[Game]) -> Option<Seen> {
         .iter()
         .map(|g| squeezed(g.exe.rsplit(['\\', '/']).next().unwrap_or_default()))
         .collect();
+    let mut found = None;
     processes(|name, pid| {
-        let path = names.iter().any(|n| n == name).then(|| programs::path(pid))??;
-        let game = games.iter().find(|g| g.is_exe(&path))?.exe.clone();
-        Some(Seen { game, pid, path })
-    })
+        if names.contains(&squeezed(name)) {
+            found = programs::path(pid).and_then(|path| {
+                let game = games.iter().find(|g| g.is_exe(&path))?.exe.clone();
+                Some(Seen { game, pid, path })
+            });
+        }
+        found.is_none()
+    });
+    found
 }
 
-/// Goes through all processes until `pick` answers. Names come in lower case and without spaces.
-fn processes<T>(mut pick: impl FnMut(&str, u32) -> Option<T>) -> Option<T> {
-    let mut found = None;
+/// Tells the file name and number of every process, until `each` answers false.
+pub fn processes(mut each: impl FnMut(&str, u32) -> bool) {
     // SAFETY: the entry has its size set, and the snapshot is closed here.
     unsafe {
-        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
         let mut e = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut more = Process32FirstW(all, &mut e);
-        while more.is_ok() && found.is_none() {
+        let mut more = Process32FirstW(all, &mut e).is_ok();
+        while more {
             let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-            found = pick(&squeezed(&String::from_utf16_lossy(&e.szExeFile[..end])), e.th32ProcessID);
-            more = Process32NextW(all, &mut e);
+            more = each(&String::from_utf16_lossy(&e.szExeFile[..end]), e.th32ProcessID) && Process32NextW(all, &mut e).is_ok();
         }
         let _ = CloseHandle(all);
     }
-    found
 }
 
 /// Programs that have a window now, as games that could be added

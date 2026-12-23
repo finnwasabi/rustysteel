@@ -39,6 +39,9 @@ const QUIT: usize = 4;
 const UP: usize = 0;
 const DOWN: usize = 1;
 const MUTE: usize = 2;
+/// Numbers of their own
+const NEXT_OUTPUT: usize = 90;
+const PREVIOUS_OUTPUT: usize = 91;
 /// From here on, the desktop and then each game profile
 const PROFILES: usize = 100;
 /// Milliseconds between two looks at the hotkeys and the unsaved volume
@@ -175,6 +178,8 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let channel = wp.0 as u32 / 3;
                 match wp.0 % 3 {
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
+                    // Away from the message loop: looking for devices can take a moment.
+                    _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(wp.0 == NEXT_OUTPUT))),
                     MUTE => app.toggle(channel),
                     n => app.turn(channel, n == UP),
                 }
@@ -222,6 +227,7 @@ fn hotkeys(hwnd: HWND) {
             .flat_map(|(n, up, down, mute)| [(n * 3 + UP, up), (n * 3 + DOWN, down), (n * 3 + MUTE, mute)]);
         let games = c.profiles.games.into_iter().map(|g| g.key);
         let profiles = std::iter::once(c.profiles.desktop_key).chain(games).enumerate();
+        let all = all.chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output)]);
         let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
         // Profiles that are gone leave their key behind.
         let gone = s.keys.keys().filter(|k| all.iter().all(|(id, _)| id != *k));
@@ -237,7 +243,7 @@ fn hotkeys(hwnd: HWND) {
                 s.keys.remove(&id);
                 let Some((mods, key)) = hotkey::parse(&text) else { continue };
                 // Holding the key, or turning a knob, must repeat.
-                let mods = if id >= PROFILES || id % 3 == MUTE {
+                let mods = if id >= NEXT_OUTPUT || id % 3 == MUTE {
                     mods
                 } else {
                     HOT_KEY_MODIFIERS(mods.0 & !0x4000)

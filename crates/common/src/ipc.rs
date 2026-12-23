@@ -105,6 +105,19 @@ pub enum Request {
     },
     /// Programs that play sound, by channel
     Apps,
+    /// Puts a program on a channel, by its file name, and keeps it there. 0 is the default device of Windows.
+    RouteApp {
+        exe: String,
+        channel: u32,
+    },
+    /// Switches on a channel that Sonar has hidden, see `Outputs::hidden`.
+    AddChannel {
+        channel: u32,
+    },
+    /// Plays a quiet test sound from one speaker after the other into a channel. `None` stops it.
+    TestSpeakers {
+        channel: Option<u32>,
+    },
     /// Copies Sonar's presets, and its choices for channels that have none here.
     ImportSonar,
     /// Games that SteelSeries GG knows and programs with a window, to pick a new profile from
@@ -140,6 +153,8 @@ pub enum Response {
         outputs: Vec<(String, String)>,
         /// Measured heads for surround
         heads: Vec<String>,
+        /// Channels that Sonar has but does not show
+        hidden: Vec<u32>,
     },
     Presets {
         presets: Vec<PresetEntry>,
@@ -201,8 +216,13 @@ pub struct Strip {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppEntry {
+    /// 0 for a program on a real device
     pub channel: u32,
     pub name: String,
+    /// File name in small letters
+    pub exe: String,
+    /// Known to choose a device of its own, whatever Windows says
+    pub stubborn: bool,
     /// Heard right now, not only connected
     pub active: bool,
 }
@@ -223,6 +243,8 @@ pub struct PresetEntry {
 pub struct Sound {
     /// Device id, `None` when there is nothing to play on
     pub output: Option<String>,
+    /// Device id of each channel that plays
+    pub outputs: Vec<(u32, String)>,
     pub underruns: u32,
     /// What went wrong when Sonar's effect was taken off
     pub problem: Option<String>,

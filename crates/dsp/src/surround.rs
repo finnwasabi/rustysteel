@@ -12,18 +12,18 @@ use std::sync::Arc;
 
 /// Windows order: front left, front right, centre, LFE, back left, back right, side left, side right.
 pub const CHANNELS: usize = 8;
-const LFE: usize = 3;
-const RATE: f64 = 48_000.0;
+pub(crate) const LFE: usize = 3;
+pub(crate) const RATE: f64 = 48_000.0;
 const BLOCK: usize = TAPS;
 const SPECTRUM: usize = BLOCK + 1;
 /// 16 blocks are 85 ms, long enough for the room below.
 const PARTS: usize = 16;
-const LENGTH: usize = BLOCK * PARTS;
+pub(crate) const LENGTH: usize = BLOCK * PARTS;
 const FADE: usize = 1024;
 /// Blocks until nothing of a sound is left: every block is part of two transforms.
 const QUIET: usize = PARTS + 1;
 /// Room sound against direct sound at 0 dB reverb.
-const ROOM_LEVEL: f64 = -17.5;
+pub(crate) const ROOM_LEVEL: f64 = -17.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -38,6 +38,8 @@ pub struct Settings {
     pub emphasis: f64,
     /// 0 is the head as measured, 1 takes the colour out of stereo completely.
     pub neutral: f64,
+    /// For two real speakers in front instead of headphones, see `speakers`.
+    pub speakers: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             room: Some(0.0),
             emphasis: 0.4,
             neutral: 0.7,
+            speakers: false,
         }
     }
 }
@@ -116,7 +119,7 @@ impl Filters {
 }
 
 /// Adds `h`, moved by a fractional delay, to `out`.
-fn add_delayed(out: &mut [f64], h: &[f64], delay: f64, gain: f64) {
+pub(crate) fn add_delayed(out: &mut [f64], h: &[f64], delay: f64, gain: f64) {
     const HALF: i64 = 12;
     let (whole, part) = (delay.floor() as i64, delay.fract());
     // Windowed sinc, with its centre moved by the fraction
@@ -154,12 +157,15 @@ fn dull(h: &[f64], bounces: usize) -> Vec<f64> {
     h
 }
 
-fn energy<'a>(h: impl IntoIterator<Item = &'a Vec<f64>>) -> f64 {
+pub(crate) fn energy<'a>(h: impl IntoIterator<Item = &'a Vec<f64>>) -> f64 {
     h.into_iter().flatten().map(|x| x * x).sum()
 }
 
-/// Impulse response from every speaker to both ears.
+/// Impulse response from every speaker to both ears, or to both real speakers.
 pub fn responses(s: &Settings) -> Option<Vec<[Vec<f64>; 2]>> {
+    if s.speakers {
+        return crate::speakers::responses(s);
+    }
     let mut head = Head::load(&s.head)?;
     head.emphasise(s.emphasis);
     head.neutralise(30.0, s.neutral);
@@ -183,6 +189,8 @@ pub fn responses(s: &Settings) -> Option<Vec<[Vec<f64>; 2]>> {
         for c in (0..CHANNELS).filter(|c| *c != LFE) {
             let mut room = room(&head, s.angles[c], start, c as u64);
             let scale = db(ROOM_LEVEL + level) * (energy(&all[c]) / energy(&room)).sqrt();
+            // A speaker that comes closer gets louder, the sound of the room does not.
+            let scale = scale / db(s.gains[c]);
             for (o, r) in all[c].iter_mut().zip(&mut room) {
                 for (o, r) in o.iter_mut().zip(r) {
                     *o += *r * scale;
@@ -200,7 +208,7 @@ pub fn responses(s: &Settings) -> Option<Vec<[Vec<f64>; 2]>> {
 }
 
 /// Two second order low passes at 120 Hz in a row.
-fn low_pass() -> Vec<f64> {
+pub(crate) fn low_pass() -> Vec<f64> {
     let band = crate::eq::Band {
         enabled: true,
         q: std::f64::consts::FRAC_1_SQRT_2,
@@ -215,7 +223,7 @@ fn low_pass() -> Vec<f64> {
 }
 
 /// First and second reflections of a 5.2 x 4.4 m room, then a short diffuse tail.
-fn room(head: &Head, angle: f64, start: f64, seed: u64) -> [Vec<f64>; 2] {
+pub(crate) fn room(head: &Head, angle: f64, start: f64, seed: u64) -> [Vec<f64>; 2] {
     const HALF_WIDTH: f64 = 2.2;
     const HALF_LENGTH: f64 = 2.6;
     const DISTANCE: f64 = 1.7;
