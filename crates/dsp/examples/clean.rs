@@ -1,20 +1,29 @@
 //! Cleans sound from standard input (mono, 48 kHz, 32 bit floats) to standard output, and says how long that took.
-use rustysteel_dsp::clean::{Cleaner, LATE};
+//! With the argument `ai` through the network, with two amounts from 0 to 1 through the plain noise reduction.
+use rustysteel_dsp::{
+    clean::{self, Cleaner},
+    reduce::{self, Reducer},
+};
 use std::io::{Read, Write};
 
 fn main() -> std::io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let amounts: Vec<f32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let mut x = vec![];
     std::io::stdin().read_to_end(&mut x)?;
-    let mut x: Vec<[f32; 1]> = x.chunks_exact(4).map(|b| [f32::from_le_bytes([b[0], b[1], b[2], b[3]])]).collect();
+    let mut x: Vec<[f32; 1]> = x.as_chunks().0.iter().map(|b| [f32::from_le_bytes(*b)]).collect();
     let n = x.len();
-    x.resize((n + LATE).next_multiple_of(480), [0.0]);
-    let mut c = Cleaner::<1>::default();
+    x.resize(n + 960, [0.0]);
+    let (mut ai, mut plain) = (Cleaner::<1>::default(), Reducer::<1>::default());
     let mut y = Vec::with_capacity(x.len());
     let mut worst = 0.0f64;
     let start = std::time::Instant::now();
     for b in x.chunks(480) {
         let t = std::time::Instant::now();
-        c.process(b, 0.0, |b| y.extend_from_slice(b));
+        match amounts[..] {
+            [steady, knock] => plain.process(b, steady, knock, |b| y.extend_from_slice(b)),
+            _ => ai.process(b, 0.0, |b| y.extend_from_slice(b)),
+        }
         worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
     }
     let took = start.elapsed().as_secs_f64();
@@ -23,6 +32,7 @@ fn main() -> std::io::Result<()> {
         "{seconds:.1} s in {took:.3} s, {:.2} % of a core, longest block {worst:.2} ms",
         took / seconds * 100.0
     );
-    let out: Vec<u8> = y[LATE..LATE + n].iter().flat_map(|v| v[0].to_le_bytes()).collect();
+    let late = if amounts.len() == 2 { reduce::LATE } else { clean::LATE };
+    let out: Vec<u8> = y[late..late + n].iter().flat_map(|v| v[0].to_le_bytes()).collect();
     std::io::stdout().write_all(&out)
 }

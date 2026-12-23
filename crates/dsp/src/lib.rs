@@ -6,7 +6,9 @@ pub mod head;
 pub mod level;
 mod net;
 pub mod preset;
+pub mod reduce;
 pub mod surround;
+pub mod voice;
 
 pub fn db(gain: f64) -> f64 {
     10f64.powf(gain / 20.0)
