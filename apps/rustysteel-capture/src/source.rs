@@ -128,7 +128,7 @@ impl Source {
             Err(e) => {
                 log!("Windows Graphics Capture failed: {e}");
                 // SAFETY: the device is alive, and used on this thread.
-                Way::Duplicate(unsafe { Duplicate::open(dev, &target)? })
+                Way::Duplicate(unsafe { Duplicate::open(dev, &target, cfg.fps)? })
             }
         };
         Ok(Self {
@@ -161,7 +161,7 @@ impl Source {
                     Ok(i) => i,
                     Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
                         // The screen changed its mode, or a protected window is shown. It can take a while until it is back.
-                        if let Ok(new) = Duplicate::open(&self.dev, &self.target) {
+                        if let Ok(new) = Duplicate::open(&self.dev, &self.target, self.fps) {
                             *d = new;
                         }
                         None
@@ -199,7 +199,7 @@ impl Source {
         // SAFETY: as in `open`.
         let new = unsafe {
             match &self.way {
-                Way::Graphics(_) => Duplicate::open(&self.dev, &self.target).map(Way::Duplicate),
+                Way::Graphics(_) => Duplicate::open(&self.dev, &self.target, self.fps).map(Way::Duplicate),
                 Way::Duplicate(_) => Graphics::start(&self.dev, &self.target, self.cursor, self.fps).map(Way::Graphics),
             }
         };
@@ -350,10 +350,12 @@ struct Duplicate {
     /// The screen's place on the desktop
     area: RECT,
     held: bool,
+    /// Milliseconds to wait for a picture that is about to come
+    wait: u32,
 }
 
 impl Duplicate {
-    unsafe fn open(dev: &ID3D11Device, target: &Target) -> Result<Self> {
+    unsafe fn open(dev: &ID3D11Device, target: &Target, fps: u32) -> Result<Self> {
         let adapter = dev.cast::<IDXGIDevice>()?.GetAdapter()?;
         let mut best = None;
         for i in 0.. {
@@ -378,6 +380,7 @@ impl Duplicate {
             copy: o.cast::<IDXGIOutput1>()?.DuplicateOutput(dev)?,
             area: d.DesktopCoordinates,
             held: false,
+            wait: 500 / fps,
         })
     }
 
@@ -403,7 +406,7 @@ impl Duplicate {
             return Ok(None);
         }
         let (mut info, mut frame) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-        match self.copy.AcquireNextFrame(0, &mut info, &mut frame) {
+        match self.copy.AcquireNextFrame(self.wait, &mut info, &mut frame) {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             r => r?,
         }

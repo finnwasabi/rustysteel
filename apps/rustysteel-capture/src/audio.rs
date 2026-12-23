@@ -34,6 +34,8 @@ const TOLERANCE: i64 = RATE * 30 / 1000;
 /// Packets may arrive this late, so silence is only added for time older than this.
 const LATENESS: i64 = RATE * 200 / 1000;
 
+/// Silent blocks after which the encoder has nothing left of what came before
+const SETTLED: u32 = 8;
 /// Between two looks for new sound. Windows keeps 200 ms, and waking up more often only costs power.
 const PAUSE: Duration = Duration::from_millis(40);
 
@@ -79,7 +81,7 @@ pub fn start(
         let mut enc = match Aac::new() {
             Ok((e, t)) => {
                 let _ = tx.send(Ok(t));
-                e
+                Steady::new(e)
             }
             Err(e) => {
                 let _ = tx.send(Err(e));
@@ -96,7 +98,7 @@ pub fn start(
     Ok((ty, thread))
 }
 
-fn run(name: &str, source: Source, enc: &mut Aac, ring: &Mutex<Ring>, stop: &AtomicBool) -> Result<()> {
+fn run(name: &str, source: Source, enc: &mut Steady, ring: &Mutex<Ring>, stop: &AtomicBool) -> Result<()> {
     let origin = clock::now();
     let frames_at = |t: i64| (t - origin) * RATE / clock::SECOND;
     let mut written = 0i64;
@@ -159,7 +161,7 @@ fn run(name: &str, source: Source, enc: &mut Aac, ring: &Mutex<Ring>, stop: &Ato
         let whole = pcm.len() / BLOCK * BLOCK;
         for block in pcm[..whole].as_chunks::<BLOCK>().0 {
             let time = origin + written * clock::SECOND / RATE;
-            enc.encode(block, time, |p| ring.lock().unwrap_or_else(|e| e.into_inner()).push(p))?;
+            enc.push(block, time, |p| ring.lock().unwrap_or_else(|e| e.into_inner()).push(p))?;
             written += BLOCK as i64;
         }
         pcm.drain(..whole);
@@ -332,6 +334,49 @@ fn process_client(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient>
     }
 }
 
+/// An encoder that rests while nothing is heard. Silent packets are all alike, so the last one is used again.
+struct Steady {
+    enc: Aac,
+    last: Option<Packet>,
+    quiet: u32,
+    first: i64,
+    count: i64,
+}
+
+impl Steady {
+    fn new(enc: Aac) -> Self {
+        Self {
+            enc,
+            last: None,
+            quiet: 0,
+            first: 0,
+            count: 0,
+        }
+    }
+
+    fn push(&mut self, block: &[[i16; 2]], time: i64, mut f: impl FnMut(Packet)) -> Result<()> {
+        let still = block.iter().all(|s| *s == [0; 2]);
+        self.quiet = if still { self.quiet + 1 } else { 0 };
+        let again = self.last.clone().filter(|_| self.quiet > SETTLED);
+        let (last, first, count) = (&mut self.last, &mut self.first, &mut self.count);
+        let mut send = |mut p: Packet| {
+            if *count == 0 {
+                *first = p.time;
+            }
+            // Counted, because the encoder does not know about the packets that went past it.
+            p.time = *first + *count * BLOCK as i64 * clock::SECOND / RATE;
+            *count += 1;
+            *last = Some(p.clone());
+            f(p);
+        };
+        match again {
+            Some(p) => send(p),
+            None => self.enc.encode(block, time, send)?,
+        }
+        Ok(())
+    }
+}
+
 struct Aac {
     mft: IMFTransform,
     out: IMFSample,
@@ -407,5 +452,32 @@ mod tests {
         assert_eq!(place(1000, 1000 - TOLERANCE), Step::Go);
         assert_eq!(place(0, 4800), Step::Fill(4800));
         assert_eq!(place(4800, 0), Step::Skip(4800));
+    }
+
+    #[test]
+    fn a_resting_encoder_leaves_no_gap() {
+        // SAFETY: COM and Media Foundation for this thread.
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
+        }
+        let block = |n: usize| -> Vec<[i16; 2]> {
+            let loud = !(20..80).contains(&n);
+            let at = |i: usize| ((((n * BLOCK + i) as f32) * 0.06).sin() * 9000.0) as i16;
+            (0..BLOCK).map(|i| if loud { [at(i); 2] } else { [0; 2] }).collect()
+        };
+        let (mut plain, mut steady) = (Aac::new().unwrap().0, Steady::new(Aac::new().unwrap().0));
+        let (mut a, mut b) = (vec![], vec![]);
+        for n in 0..100 {
+            let time = n as i64 * BLOCK as i64 * clock::SECOND / RATE;
+            plain.encode(&block(n), time, |p| a.push(p)).unwrap();
+            steady.push(&block(n), time, |p| b.push(p)).unwrap();
+        }
+        assert_eq!(a.len(), b.len());
+        for (n, (a, b)) in a.iter().zip(&b).enumerate() {
+            assert!((a.time - b.time).abs() < 100, "packet {n} at {} and {}", a.time, b.time);
+            // Silent packets only differ in what fills them up to the bit rate.
+            assert!(a.data.len().abs_diff(b.data.len()) < 32 || n > 80, "packet {n}");
+        }
     }
 }

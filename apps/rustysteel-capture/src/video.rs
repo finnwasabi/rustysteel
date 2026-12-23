@@ -8,6 +8,7 @@ use crate::{
 };
 use rustysteel_common::{config::Capture, log};
 use std::{
+    cell::RefCell,
     mem::ManuallyDrop,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -301,7 +302,14 @@ pub struct Path {
     all: ID3D11VideoProcessorEnumerator,
     one: ID3D11VideoProcessor,
     pub from: RECT,
+    /// Made once for each texture
+    views: RefCell<Views>,
 }
+
+type Views = (
+    Vec<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
+    Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+);
 
 impl Scaler {
     /// To `to` inside a picture of the size `out`, as NV12 for the encoder or as RGB.
@@ -336,24 +344,39 @@ impl Scaler {
         c.VideoProcessorSetStreamAutoProcessingMode(&p, 0, false); // no driver "enhancements"
         c.VideoProcessorSetStreamSourceRect(&p, 0, true, Some(&from));
         c.VideoProcessorSetStreamDestRect(&p, 0, true, Some(&to));
-        Ok(Path { all: e, one: p, from })
+        Ok(Path {
+            all: e,
+            one: p,
+            from,
+            views: RefCell::default(),
+        })
     }
 
     /// # Safety
     /// As for `path`.
     pub unsafe fn run(&self, path: &Path, from: &ID3D11Texture2D, to: &ID3D11Texture2D) -> Result<()> {
-        let (mut iv, mut ov) = (None, None);
-        let id = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        let od = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        self.dev.CreateVideoProcessorInputView(from, &path.all, &id, Some(&mut iv))?;
-        self.dev.CreateVideoProcessorOutputView(to, &path.all, &od, Some(&mut ov))?;
-        let ov = ov.ok_or(E_FAIL)?;
+        let mut views = path.views.borrow_mut();
+        if !views.0.iter().any(|v| v.0 == *from) {
+            let d = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            let mut v = None;
+            self.dev.CreateVideoProcessorInputView(from, &path.all, &d, Some(&mut v))?;
+            views.0.truncate(3); // the source changes its textures now and then
+            views.0.insert(0, (from.clone(), v.ok_or(E_FAIL)?));
+        }
+        if !views.1.iter().any(|v| v.0 == *to) {
+            let d = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            let mut v = None;
+            self.dev.CreateVideoProcessorOutputView(to, &path.all, &d, Some(&mut v))?;
+            views.1.push((to.clone(), v.ok_or(E_FAIL)?));
+        }
+        let iv = views.0.iter().find(|v| v.0 == *from).map(|v| v.1.clone());
+        let ov = views.1.iter().find(|v| v.0 == *to).map(|v| v.1.clone()).ok_or(E_FAIL)?;
         let mut s = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: BOOL(1),
             pInputSurface: ManuallyDrop::new(iv),
