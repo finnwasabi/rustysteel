@@ -1,11 +1,21 @@
 //! How long sound takes from the real microphone to an app that records "SteelSeries Sonar - Microphone".
 //! Records both at the same time and compares when the same sound arrives. Only reads. The sound stays in memory and is
 //! never saved or played, only delays are printed.
+//!
+//! delay.exe <seconds> <part of the name of the real microphone> [off | gate | plain | ai | all]
+//! Without the last argument it measures what is there, for example Sonar. With it, our own path runs too. While Sonar
+//! runs, both are heard and both delays are printed. Not possible while an app uses the virtual microphone.
 use realfft::{num_complex::Complex32, RealFftPlanner};
-use std::time::{Duration, Instant};
-use windows::{
-    Win32::{Devices::FunctionDiscovery::PKEY_Device_FriendlyName, Media::Audio::*, System::Com::*},
+use rustysteel_audio::{
+    device,
+    mic::{Mic, NAME},
 };
+use rustysteel_dsp::{
+    chain,
+    voice::{Gate, Plan, Settings},
+};
+use std::time::{Duration, Instant};
+use windows::Win32::{Devices::FunctionDiscovery::PKEY_Device_FriendlyName, Media::Audio::*, System::Com::*};
 
 const RATE: usize = 48_000;
 
@@ -43,13 +53,40 @@ fn main() -> windows::core::Result<()> {
                 CoTaskMemFree(Some(f.cast()));
             }
         }
+        let ours = match std::env::args().nth(3) {
+            Some(effects) => {
+                let app_end = device::inputs()?.into_iter().find(|d| d.name == NAME && d.is_virtual()).map(|d| d.id);
+                if app_end.is_some_and(|id| device::sessions(&id).is_ok_and(|s| s.iter().any(|(_, active)| *active))) {
+                    println!("an app is using the virtual microphone");
+                    return Ok(());
+                }
+                let all = effects == "all";
+                let settings = Settings {
+                    clean: (all || effects == "ai").then_some(0.0),
+                    steady: if effects == "plain" { 0.5 } else { 0.0 },
+                    knock: 0.0,
+                    gate: if all || effects == "gate" { Gate::At(-200.0) } else { Gate::Off },
+                    stabilise: if all { 0.5 } else { 0.0 },
+                };
+                let bands = chain::Plan::default().bands;
+                let m = Mic::start(Plan { settings, bands, gain: 1.0 }, vec![], vec![]);
+                m.run_beside_sonar();
+                Some(m)
+            }
+            None => None,
+        };
         let mut tracks = vec![];
         let real = std::env::args().nth(2).unwrap_or_else(|| "Microphone".into());
         for name in [real.as_str(), "SteelSeries Sonar - Microphone"] {
             let list = all.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
             for i in 0..list.GetCount()? {
                 let d = list.Item(i)?;
-                if !d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string().contains(name) {
+                if !d
+                    .OpenPropertyStore(STGM_READ)?
+                    .GetValue(&PKEY_Device_FriendlyName)?
+                    .to_string()
+                    .contains(name)
+                {
                     continue;
                 }
                 let client: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
@@ -88,6 +125,9 @@ fn main() -> windows::core::Result<()> {
             std::thread::sleep(Duration::from_micros(500));
         }
         compare(real, app);
+        if let Some(m) = ours {
+            println!("{:?}", m.stats());
+        }
     }
     Ok(())
 }
@@ -96,11 +136,14 @@ fn main() -> windows::core::Result<()> {
 fn line(t: &Track) -> impl Fn(f64) -> f64 {
     let half = t.arrivals.len() / 2;
     // The earliest arrivals count, late ones only say that this program was busy.
-    let base = |a: &[(f64, usize)]| {
-        a.iter().map(|(s, n)| s - *n as f64 / RATE as f64).fold(f64::MAX, f64::min)
-    };
+    let base = |a: &[(f64, usize)]| a.iter().map(|(s, n)| s - *n as f64 / RATE as f64).fold(f64::MAX, f64::min);
     let (a, b) = (base(&t.arrivals[half / 4..half]), base(&t.arrivals[half..]));
-    println!("{} packets, {} samples, start drifts by {:.2} ms", t.arrivals.len(), t.sound.len(), (b - a) * 1e3);
+    println!(
+        "{} packets, {} samples, start drifts by {:.2} ms",
+        t.arrivals.len(),
+        t.sound.len(),
+        (b - a) * 1e3
+    );
     let mid = (a + b) / 2.0;
     move |i| mid + i / RATE as f64
 }
@@ -115,7 +158,11 @@ fn compare(real: &Track, app: &Track) {
     let mut from = RATE;
     while from + size + RATE < real.sound.len().min(app.sound.len()) {
         let spectrum = |x: &[f32]| {
-            let mut t: Vec<f32> = x.iter().enumerate().map(|(i, v)| v * (std::f32::consts::PI * i as f32 / size as f32).sin()).collect();
+            let mut t: Vec<f32> = x
+                .iter()
+                .enumerate()
+                .map(|(i, v)| v * (std::f32::consts::PI * i as f32 / size as f32).sin())
+                .collect();
             t.resize(N, 0.0);
             let mut f = forward.make_output_vec();
             forward.process(&mut t, &mut f).expect("lengths fit");
@@ -132,21 +179,20 @@ fn compare(real: &Track, app: &Track) {
         }
         let mut t = back.make_output_vec();
         back.process(&mut f, &mut t).expect("lengths fit");
-        let (mut best, mut at) = (0.0, 0);
-        for lag in 0..RATE / 2 {
-            if t[lag].abs() > best {
-                (best, at) = (t[lag].abs(), lag);
-            }
+        // The three clearest delays, at least 2 ms apart. Two of them can be real, the third shows what chance does.
+        let mut found: Vec<usize> = vec![];
+        for _ in 0..3 {
+            let far = |l: &usize| found.iter().all(|f| f.abs_diff(*l) > 96);
+            let best = (0..RATE / 2).filter(far).max_by(|a, b| t[*a].abs().total_cmp(&t[*b].abs()));
+            found.push(best.unwrap_or_default());
         }
-        let second = (0..RATE / 2).filter(|l| l.abs_diff(at) > 48).map(|l| t[l].abs()).fold(0.0, f32::max);
         let level = real.sound[from..from + size].iter().map(|v| v * v).sum::<f32>() / size as f32;
-        println!(
-            "at {:.1} s: {:.2} ms later, {:.1} times clearer than any other delay, room at {:.0} dB",
-            from as f64 / RATE as f64,
-            (at_app((from + at) as f64) - at_real(from as f64)) * 1e3,
-            best / second,
-            10.0 * level.log10()
-        );
+        print!("at {:.1} s, room at {:.0} dB:", from as f64 / RATE as f64, 10.0 * level.log10());
+        for lag in &found {
+            let late = (at_app((from + lag) as f64) - at_real(from as f64)) * 1e3;
+            print!("  {late:.2} ms ({:.1})", t[*lag].abs() / t[found[2]].abs());
+        }
+        println!();
         from += step;
     }
 }

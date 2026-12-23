@@ -33,11 +33,11 @@ use windows::{
     },
 };
 
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 /// How often to look for devices that came or went.
 const LOOK: Duration = Duration::from_millis(500);
 const SLOWEST: Duration = Duration::from_secs(10);
-const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+pub(crate) const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
 /// One virtual channel: the name of its endpoint, and what to do with its sound.
 #[derive(Clone)]
@@ -78,7 +78,7 @@ struct Shared {
     master: AtomicU32,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -251,7 +251,7 @@ impl Setup {
     }
 }
 
-fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
+pub(crate) fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
     let mut f = WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {
             wFormatTag: 0xFFFE,
@@ -270,13 +270,13 @@ fn format(channels: u16) -> WAVEFORMATEXTENSIBLE {
     f
 }
 
-fn client(id: &str) -> Result<IAudioClient> {
+pub(crate) fn client(id: &str) -> Result<IAudioClient> {
     // SAFETY: plain COM activation.
     unsafe { device::open(id)?.Activate(CLSCTX_ALL, None) }
 }
 
 /// A shared stream with the shortest period the device offers. Returns its channel count.
-fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORMATEX) -> bool) -> Result<Option<usize>> {
+pub(crate) fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORMATEX) -> bool) -> Result<Option<usize>> {
     let c: IAudioClient3 = client.cast()?;
     // SAFETY: `f` is a format allocated by the call, freed once and not used after that.
     unsafe {
@@ -390,7 +390,7 @@ fn loudest<const N: usize>(x: &[[f32; N]]) -> f32 {
     x.iter().flatten().fold(0f32, |m, v| m.max(v.abs()))
 }
 
-struct Event(HANDLE);
+pub(crate) struct Event(pub HANDLE);
 
 impl Drop for Event {
     fn drop(&mut self) {
@@ -402,7 +402,7 @@ impl Drop for Event {
 }
 
 /// Real time priority for the current thread.
-struct Priority(HANDLE);
+pub(crate) struct Priority(pub HANDLE);
 
 impl Drop for Priority {
     fn drop(&mut self) {

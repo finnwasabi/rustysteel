@@ -1,1 +1,581 @@
+//! The microphone: a real one in, our effects, and out through the render end of the virtual one. Its driver passes that on
+//! to every app that records "SteelSeries Sonar - Microphone".
+//!
+//! Runs only while an app records, or during a test, so that Windows shows the microphone sign only when it is true.
+//! Everything here is about delay. The virtual microphone takes 10 ms of sound at a time, at moments that we know, so
+//! each piece is made as late as possible before that and not right after the one before.
+use crate::{
+    device::{self, Com, Device},
+    engine::{client, format, lock, quick, Event, Priority, CONVERT, RATE},
+    line::Line,
+};
+use rustysteel_common::log;
+use rustysteel_dsp::voice::{Mic as Chain, Plan};
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        Arc, Mutex,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use windows::{
+    core::{w, Result},
+    Win32::{
+        Foundation::WAIT_OBJECT_0,
+        Media::Audio::{
+            IAudioCaptureClient, IAudioClient, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED,
+            AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
+        },
+        System::Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
+    },
+};
 
+/// Endpoint name of both ends of the virtual microphone
+pub const NAME: &str = "SteelSeries Sonar - Microphone";
+/// Sonar writes into the virtual microphone too when an app records. Two voices at once would be no use to anybody.
+const OTHER: &str = "SteelSeriesSonar.exe";
+/// How often to look whether an app records
+const LOOK: Duration = Duration::from_millis(200);
+/// Sound that comes this close to the last moment counts as lucky, see `Line::take`.
+const CLOSE: Duration = Duration::from_millis(2);
+/// How long before the last moment a piece is handed over. Goes up when the PC turns out to be too busy for it.
+const MARGIN: Duration = Duration::from_micros(2500);
+const MOST_MARGIN: Duration = Duration::from_micros(7000);
+/// Longest test recording in seconds
+const TAPE: usize = 10;
+/// Frames queued for hearing yourself
+const LEAD: usize = 960;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Test {
+    #[default]
+    Idle,
+    Recording,
+    Playing,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stats {
+    /// The microphone in use now
+    pub input: Option<String>,
+    /// Why it does not work
+    pub problem: Option<String>,
+    pub test: Test,
+    /// Seconds of sound that can be played back
+    pub recorded: f32,
+    /// Times that sound was missing, and that a piece was handed over too late
+    pub gaps: u32,
+    pub late: u32,
+}
+
+#[derive(Default)]
+struct Shared {
+    stop: AtomicBool,
+    /// Ends the current session only
+    reopen: AtomicBool,
+    /// Wakes the supervisor before its next look
+    hurry: AtomicBool,
+    plan: Mutex<Option<Plan>>,
+    fresh: AtomicBool,
+    /// Run all the time, even while Sonar does. Only for measuring.
+    beside: AtomicBool,
+    inputs: Mutex<Vec<String>>,
+    outputs: Mutex<Vec<String>>,
+    /// Hear yourself
+    listen: AtomicBool,
+    recording: AtomicBool,
+    playing: AtomicBool,
+    /// The test recording. Only ever in memory.
+    tape: Mutex<Vec<f32>>,
+    taped: AtomicUsize,
+    input: Mutex<Option<String>>,
+    problem: Mutex<Option<String>>,
+    gaps: AtomicU32,
+    late: AtomicU32,
+    /// f32 bits, see `engine::Shared`
+    peak: AtomicU32,
+}
+
+/// Runs until dropped.
+pub struct Mic {
+    shared: Arc<Shared>,
+    supervisor: Option<JoinHandle<()>>,
+}
+
+impl Mic {
+    /// Device ids, best first. `outputs` are for the tests.
+    pub fn start(plan: Plan, inputs: Vec<String>, outputs: Vec<String>) -> Self {
+        let shared = Arc::new(Shared {
+            plan: Mutex::new(Some(plan)),
+            inputs: Mutex::new(inputs),
+            outputs: Mutex::new(outputs),
+            ..Shared::default()
+        });
+        let s = shared.clone();
+        Self {
+            shared,
+            supervisor: Some(std::thread::spawn(move || supervise(&s))),
+        }
+    }
+
+    pub fn set(&self, plan: Plan) {
+        *lock(&self.shared.plan) = Some(plan);
+        self.shared.fresh.store(true, Relaxed);
+    }
+
+    /// Only for measuring: an app hears the voice twice.
+    pub fn run_beside_sonar(&self) {
+        self.shared.beside.store(true, Relaxed);
+    }
+
+    pub fn set_devices(&self, inputs: Vec<String>, outputs: Vec<String>) {
+        *lock(&self.shared.inputs) = inputs;
+        *lock(&self.shared.outputs) = outputs;
+    }
+
+    /// Hear yourself, on the output device.
+    pub fn listen(&self, on: bool) {
+        self.shared.listen.store(on, Relaxed);
+        self.shared.hurry.store(true, Relaxed);
+    }
+
+    pub fn listening(&self) -> bool {
+        self.shared.listen.load(Relaxed)
+    }
+
+    /// Starts or stops the test recording, or plays it.
+    pub fn test(&self, what: Test) {
+        let s = &self.shared;
+        s.recording.store(false, Relaxed);
+        s.playing.store(false, Relaxed);
+        match what {
+            Test::Idle => {}
+            Test::Recording => {
+                let mut tape = lock(&s.tape);
+                *tape = Vec::with_capacity(TAPE * RATE as usize);
+                s.taped.store(0, Relaxed);
+                s.recording.store(true, Relaxed);
+                s.hurry.store(true, Relaxed);
+            }
+            Test::Playing => {
+                s.playing.store(true, Relaxed);
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = play(&s) {
+                        log!("microphone test: {e}");
+                    }
+                    s.playing.store(false, Relaxed);
+                });
+            }
+        }
+    }
+
+    pub fn stats(&self) -> Stats {
+        let s = &self.shared;
+        Stats {
+            input: lock(&s.input).clone(),
+            problem: lock(&s.problem).clone(),
+            test: match (s.recording.load(Relaxed), s.playing.load(Relaxed)) {
+                (true, _) => Test::Recording,
+                (_, true) => Test::Playing,
+                _ => Test::Idle,
+            },
+            recorded: s.taped.load(Relaxed) as f32 / RATE as f32,
+            gaps: s.gaps.load(Relaxed),
+            late: s.late.load(Relaxed),
+        }
+    }
+
+    /// Loudest sample since the last look, after the effects
+    pub fn peak(&self) -> f32 {
+        f32::from_bits(self.shared.peak.swap(0, Relaxed))
+    }
+}
+
+impl Drop for Mic {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Relaxed);
+        self.shared.playing.store(false, Relaxed);
+        if let Some(t) = self.supervisor.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// What one session works with.
+#[derive(Clone, PartialEq)]
+struct Setup {
+    input: Device,
+    /// Render end of the virtual microphone
+    wire: String,
+    /// Where to hear yourself
+    monitor: Option<String>,
+}
+
+impl Setup {
+    /// `None` while nobody needs the microphone.
+    fn find(shared: &Shared) -> std::result::Result<Option<Self>, String> {
+        let text = |e: windows::core::Error| e.message();
+        let inputs = device::inputs().map_err(text)?;
+        let ends = |all: &[Device]| all.iter().find(|d| d.is_virtual() && d.name == NAME).map(|d| d.id.clone());
+        let Some(app_end) = ends(&inputs) else {
+            return Err("the virtual microphone is not there".into());
+        };
+        let me = std::process::id();
+        let listen = shared.listen.load(Relaxed);
+        let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);
+        if !used
+            && !device::sessions(&app_end)
+                .map_err(text)?
+                .iter()
+                .any(|(pid, active)| *active && *pid != me)
+        {
+            return Ok(None);
+        }
+        let outputs = device::list().map_err(text)?;
+        let wire = ends(&outputs).ok_or("the virtual microphone is not there")?;
+        let other = |(pid, _): &(u32, bool)| device::program(*pid).is_some_and(|p| p.eq_ignore_ascii_case(OTHER));
+        if !shared.beside.load(Relaxed) && device::sessions(&wire).map_err(text)?.iter().any(other) {
+            return Err("SteelSeries GG is still running the microphone".into());
+        }
+        let input = device::pick(&inputs, &lock(&shared.inputs)).ok_or("no microphone found")?.clone();
+        let monitor = if listen {
+            device::pick(&outputs, &lock(&shared.outputs)).map(|d| d.id.clone())
+        } else {
+            None
+        };
+        Ok(Some(Self { input, wire, monitor }))
+    }
+}
+
+/// Starts a session when somebody needs the microphone, and ends it after that.
+fn supervise(shared: &Arc<Shared>) {
+    let _com = match Com::new() {
+        Ok(c) => c,
+        Err(e) => return log!("microphone: {e}"),
+    };
+    let mut session: Option<(Setup, JoinHandle<Result<()>>)> = None;
+    let mut said = None;
+    let mut wait = Instant::now();
+    let mut delay = LOOK;
+    while !shared.stop.load(Relaxed) {
+        let (wanted, mut problem) = match Setup::find(shared) {
+            Ok(s) => (s, None),
+            Err(e) => (None, Some(e)),
+        };
+        let ended = session.as_ref().is_some_and(|(_, t)| t.is_finished());
+        if ended || session.as_ref().map(|(s, _)| s) != wanted.as_ref() {
+            if let Some((_, t)) = session.take() {
+                shared.reopen.store(true, Relaxed);
+                match t.join() {
+                    Ok(Ok(())) => delay = LOOK,
+                    Ok(Err(e)) => {
+                        problem = Some(e.message());
+                        // A device that keeps failing is tried less and less often.
+                        wait = Instant::now() + delay;
+                        delay = (delay * 2).min(Duration::from_secs(5));
+                    }
+                    Err(_) => problem = Some("the microphone thread crashed".into()),
+                }
+                *lock(&shared.input) = None;
+            }
+            shared.reopen.store(false, Relaxed);
+            if let Some(setup) = wanted.filter(|_| problem.is_none() && Instant::now() >= wait) {
+                log!("microphone: {} ({})", setup.input.name, setup.input.adapter);
+                *lock(&shared.input) = Some(setup.input.id.clone());
+                let (s, now) = (shared.clone(), setup.clone());
+                session = Some((setup, std::thread::spawn(move || run(&s, &now))));
+            }
+        }
+        if problem.is_some() {
+            // A test cannot go on, and must not start by itself later.
+            shared.recording.store(false, Relaxed);
+        }
+        if problem != said {
+            if let Some(p) = &problem {
+                log!("microphone: {p}");
+            }
+            *lock(&shared.problem) = problem.clone();
+            said = problem;
+        }
+        let until = Instant::now() + LOOK;
+        while Instant::now() < until && !shared.stop.load(Relaxed) && !shared.hurry.swap(false, Relaxed) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if let Some((_, t)) = session {
+        shared.reopen.store(true, Relaxed);
+        let _ = t.join();
+    }
+}
+
+/// The real microphone.
+struct Capture {
+    client: IAudioClient,
+    packets: IAudioCaptureClient,
+    channels: usize,
+    mono: Vec<[f32; 1]>,
+}
+
+impl Capture {
+    fn new(id: &str) -> Result<Self> {
+        let mut c = client(id)?;
+        let fits = |f: &WAVEFORMATEX| f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
+        let channels = match quick(&c, 0, fits) {
+            Ok(Some(n)) => n,
+            _ => {
+                // Another sample rate, or a driver without short periods: let Windows convert.
+                c = client(id)?;
+                // SAFETY: the format lives through the call.
+                unsafe { c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT, 0, 0, &format(2).Format, None)? };
+                2
+            }
+        };
+        // SAFETY: the client is initialised.
+        let packets = unsafe { c.GetService()? };
+        Ok(Self {
+            client: c,
+            packets,
+            channels,
+            mono: Vec::with_capacity(4800),
+        })
+    }
+
+    /// Gives every packet that has arrived to `chain`, and what comes out of that to `out`.
+    fn read(&mut self, chain: &mut Chain, mut out: impl FnMut(&[f32])) -> Result<()> {
+        // SAFETY: the packet has `frames` frames in the format from `new`, and is not used after its release.
+        unsafe {
+            while self.packets.GetNextPacketSize()? > 0 {
+                let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                self.packets.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                self.mono.clear();
+                let n = (frames as usize).min(self.mono.capacity());
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    self.mono.resize(n, [0.0]);
+                } else {
+                    let x = std::slice::from_raw_parts(data as *const f32, n * self.channels);
+                    // Microphones often use only one of two channels, or both for the same. The mean would be too quiet
+                    // in the first case, so the first channel counts, as in Sonar.
+                    self.mono.extend(x.chunks_exact(self.channels).map(|x| [x[0]]));
+                }
+                self.packets.ReleaseBuffer(frames)?;
+                chain.process(&self.mono, |y| out(y.as_flattened()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A stream that plays one channel of sound on all channels of a device.
+struct Player {
+    client: IAudioClient,
+    buffer: IAudioRenderClient,
+    channels: usize,
+    size: usize,
+}
+
+impl Player {
+    fn new(id: &str, flags: u32) -> Result<Self> {
+        let mut c = client(id)?;
+        let fits = |f: &WAVEFORMATEX| f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
+        let channels = match quick(&c, flags, fits) {
+            Ok(Some(n)) => n,
+            _ => {
+                c = client(id)?;
+                // SAFETY: the format lives through the call.
+                unsafe { c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT | flags, 0, 0, &format(2).Format, None)? };
+                2
+            }
+        };
+        // SAFETY: the client is initialised.
+        unsafe {
+            Ok(Self {
+                buffer: c.GetService()?,
+                size: c.GetBufferSize()? as usize,
+                client: c,
+                channels,
+            })
+        }
+    }
+
+    fn queued(&self) -> Result<usize> {
+        // SAFETY: the client is initialised.
+        Ok(unsafe { self.client.GetCurrentPadding()? } as usize)
+    }
+
+    fn write(&self, sound: &[f32]) -> Result<()> {
+        if sound.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: the buffer has as many frames as asked for, and is not used after its release.
+        unsafe {
+            let b = self.buffer.GetBuffer(sound.len() as u32)?;
+            let b = std::slice::from_raw_parts_mut(b as *mut f32, sound.len() * self.channels);
+            for (o, x) in b.chunks_exact_mut(self.channels).zip(sound) {
+                o.fill(0.0);
+                o[..self.channels.min(2)].fill(*x);
+            }
+            self.buffer.ReleaseBuffer(sound.len() as u32, 0)
+        }
+    }
+
+    fn start(&self) -> Result<()> {
+        // SAFETY: the client is initialised.
+        unsafe { self.client.Start() }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // SAFETY: stopping is allowed in any state.
+        unsafe {
+            let _ = self.client.Stop();
+        }
+    }
+}
+
+/// Sound that came in, on its way to all the places that want it.
+struct Out<'a> {
+    shared: &'a Shared,
+    line: Line,
+    monitor: Option<(Player, Line)>,
+    /// Frames since the last piece was handed over
+    new: usize,
+}
+
+impl Out<'_> {
+    fn put(&mut self, x: &[f32]) {
+        self.line.put(x);
+        self.new += x.len();
+        let top = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        self.shared.peak.fetch_max(top.to_bits(), Relaxed);
+        if let Some((_, line)) = &mut self.monitor {
+            line.put(x);
+        }
+        if self.shared.recording.load(Relaxed) {
+            // Only starting a new recording holds this lock, and that throws the old sound away anyway.
+            if let Ok(mut tape) = self.shared.tape.try_lock() {
+                let room = tape.capacity() - tape.len();
+                tape.extend_from_slice(&x[..x.len().min(room)]);
+                self.shared.taped.store(tape.len(), Relaxed);
+                if tape.len() == tape.capacity() {
+                    self.shared.recording.store(false, Relaxed);
+                }
+            }
+        }
+    }
+}
+
+/// One session, on its own thread. Ends without an error only when asked to.
+fn run(shared: &Shared, setup: &Setup) -> Result<()> {
+    let _com = Com::new()?;
+    let mut task = 0;
+    // SAFETY: `task` lives through the call. Without the priority sound still works, just less safely.
+    let _priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
+    let plan = lock(&shared.plan).clone();
+    shared.fresh.store(false, Relaxed);
+    let Some(plan) = plan else { return Ok(()) };
+    let mut chain = Chain::new(&plan);
+    let mut capture = Capture::new(&setup.input.id)?;
+    // SAFETY: plain call. The event is declared before the player and so goes after it.
+    let event = Event(unsafe { CreateEventW(None, false, false, None)? });
+    let wire = Player::new(&setup.wire, AUDCLNT_STREAMFLAGS_EVENTCALLBACK)?;
+    let monitor = match &setup.monitor {
+        Some(id) => {
+            let p = Player::new(id, 0)?;
+            p.write(&[0.0; LEAD / 2][..(LEAD / 2).min(p.size)])?;
+            Some((p, Line::default()))
+        }
+        None => None,
+    };
+    let mut out = Out {
+        shared,
+        line: Line::default(),
+        monitor,
+        new: 0,
+    };
+    // SAFETY: all clients are initialised.
+    let period = unsafe {
+        wire.client.SetEventHandle(event.0)?;
+        let mut period = 0;
+        wire.client.GetDevicePeriod(Some(&mut period), None)?;
+        Duration::from_nanos(period as u64 * 100)
+    };
+    let size = ((period.as_secs_f64() * RATE as f64).round() as usize).min(wire.size);
+    let mut piece = vec![0.0; size.max(LEAD)];
+    wire.write(&piece[..size])?;
+    // SAFETY: as above.
+    unsafe { capture.client.Start()? };
+    if let Some((p, _)) = &out.monitor {
+        p.start()?;
+    }
+    wire.start()?;
+    let mut margin = MARGIN;
+    let mut dry = 0;
+    while !shared.reopen.load(Relaxed) {
+        // SAFETY: the event is open. It comes when Windows has just taken a piece, so the next one is due in `period`.
+        if unsafe { WaitForSingleObject(event.0, 500) } != WAIT_OBJECT_0 {
+            return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
+        }
+        let woke = Instant::now();
+        if shared.fresh.load(Relaxed) {
+            if let Ok(plan) = shared.plan.try_lock() {
+                shared.fresh.store(false, Relaxed);
+                if let Some(plan) = &*plan {
+                    chain.set(plan);
+                }
+            }
+        }
+        capture.read(&mut chain, |x| out.put(x))?;
+        let last = (woke + period).checked_sub(margin).unwrap_or(woke);
+        std::thread::sleep(last.checked_sub(CLOSE).unwrap_or(woke).saturating_duration_since(Instant::now()));
+        capture.read(&mut chain, |x| out.put(x))?;
+        std::thread::sleep(last.saturating_duration_since(Instant::now()));
+        out.new = 0;
+        capture.read(&mut chain, |x| out.put(x))?;
+        let free = size.saturating_sub(wire.queued()?);
+        out.line.take(&mut piece[..free], out.new);
+        wire.write(&piece[..free])?;
+        if woke.elapsed() + Duration::from_micros(300) > period {
+            shared.late.fetch_add(1, Relaxed);
+            margin = (margin + MARGIN / 5).min(MOST_MARGIN);
+        }
+        shared.gaps.fetch_add(out.line.dry - dry, Relaxed);
+        dry = out.line.dry;
+        if let Some((p, line)) = &mut out.monitor {
+            let free = LEAD.min(p.size).saturating_sub(p.queued()?);
+            line.take(&mut piece[..free], 0);
+            p.write(&piece[..free])?;
+        }
+    }
+    // SAFETY: stopping is allowed in any state.
+    unsafe {
+        let _ = capture.client.Stop();
+    }
+    Ok(())
+}
+
+/// Plays the test recording once.
+fn play(shared: &Shared) -> Result<()> {
+    let _com = Com::new()?;
+    let sound = lock(&shared.tape).clone();
+    let all = device::list()?;
+    let Some(d) = device::pick(&all, &lock(&shared.outputs)).map(|d| d.id.clone()) else {
+        return Ok(());
+    };
+    let p = Player::new(&d, 0)?;
+    let mut rest = &sound[..];
+    let mut started = false;
+    while shared.playing.load(Relaxed) && (!rest.is_empty() || p.queued()? > 0) {
+        let (now, later) = rest.split_at(rest.len().min(p.size - p.queued()?));
+        p.write(now)?;
+        rest = later;
+        if !started {
+            p.start()?;
+            started = true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}

@@ -3,13 +3,14 @@ use windows::{
     core::{Interface, Result, HSTRING, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
-        Foundation::PROPERTYKEY,
+        Foundation::{CloseHandle, PROPERTYKEY},
         Media::Audio::{
-            eRender, AudioSessionStateActive, AudioSessionStateExpired,
+            eCapture, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow,
             Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
             IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
     },
 };
 
@@ -73,9 +74,18 @@ unsafe fn take(p: PWSTR) -> String {
 
 /// Every active device that plays sound.
 pub fn list() -> Result<Vec<Device>> {
+    endpoints(eRender)
+}
+
+/// Every active device that records sound.
+pub fn inputs() -> Result<Vec<Device>> {
+    endpoints(eCapture)
+}
+
+fn endpoints(flow: EDataFlow) -> Result<Vec<Device>> {
     // SAFETY: plain COM calls on interfaces that live through this block.
     unsafe {
-        let all = enumerator()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let all = enumerator()?.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
         for i in 0..all.GetCount()? {
             let d = all.Item(i)?;
@@ -141,6 +151,21 @@ pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
         }
         Ok(out)
     }
+}
+
+/// File name of a running program
+pub fn program(pid: u32) -> Option<String> {
+    // SAFETY: the handle is closed once, and the length belongs to the buffer.
+    let path = unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut b = [0u16; 1024];
+        let mut n = b.len() as u32;
+        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(p);
+        r.ok()?;
+        String::from_utf16_lossy(&b[..n as usize])
+    };
+    path.rsplit('\\').next().map(str::to_string)
 }
 
 /// The first wanted device that is there, else any real device. Never a virtual channel: that would feed back.
