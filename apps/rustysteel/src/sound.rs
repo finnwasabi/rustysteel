@@ -3,12 +3,13 @@ use crate::{programs, switcher};
 use rustysteel_audio::{
     device::{self, Com},
     engine::{Channel, Engine},
+    mic::{self, Mic, Test},
     presets, takeover,
 };
 use rustysteel_common::{
     config,
     games::Game,
-    ipc::{self, AppEntry, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
+    ipc::{self, AppEntry, MicAction, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
     log,
 };
 use rustysteel_dsp::{
@@ -16,6 +17,7 @@ use rustysteel_dsp::{
     db, eq, head,
     preset::Preset,
     surround::{Filters, Settings},
+    voice,
 };
 use serde::Deserialize;
 use std::{
@@ -24,7 +26,7 @@ use std::{
     sync::Arc,
 };
 
-/// Endpoint names and channel numbers, in the order the engine gets them.
+/// Endpoint names and channel numbers, in the order the engine gets them. The microphone goes its own way.
 const NAMES: [(&str, u32); 4] = [
     ("SteelSeries Sonar - Gaming", presets::GAME),
     ("SteelSeries Sonar - Chat", presets::CHAT),
@@ -35,6 +37,7 @@ const NAMES: [(&str, u32); 4] = [
 pub fn channel(s: &mut config::Sound, number: u32) -> Option<&mut config::Channel> {
     match number {
         presets::GAME => Some(&mut s.game),
+        presets::MIC => Some(&mut s.mic),
         presets::CHAT => Some(&mut s.chat),
         presets::MEDIA => Some(&mut s.media),
         presets::AUX => Some(&mut s.aux),
@@ -96,20 +99,37 @@ pub fn apps() -> io::Result<Response> {
     let _com = Com::new()?;
     let all = device::list()?;
     let mut apps: Vec<AppEntry> = vec![];
+    let mut add = |channel, pid, active| {
+        let Some(name) = programs::name(pid) else { return };
+        // A program often has several sessions. It is one entry, heard when any of them is.
+        match apps.iter_mut().find(|a| a.channel == channel && a.name == name) {
+            Some(a) => a.active |= active,
+            None => apps.push(AppEntry { channel, name, active }),
+        }
+    };
     for (name, channel) in NAMES {
         let Some(d) = all.iter().find(|d| d.is_virtual() && d.name == name) else {
             continue;
         };
         for (pid, active) in device::sessions(&d.id)? {
-            let Some(name) = programs::name(pid) else { continue };
-            // A program often has several sessions. It is one entry, heard when any of them is.
-            match apps.iter_mut().find(|a| a.channel == channel && a.name == name) {
-                Some(a) => a.active |= active,
-                None => apps.push(AppEntry { channel, name, active }),
-            }
+            add(channel, pid, active);
+        }
+    }
+    // Apps record from the other end of the virtual microphone.
+    if let Some(d) = device::inputs()?.iter().find(|d| d.is_virtual() && d.name == mic::NAME) {
+        for (pid, active) in device::sessions(&d.id)? {
+            add(presets::MIC, pid, active);
         }
     }
     Ok(Response::Apps { apps })
+}
+
+pub fn inputs() -> io::Result<Response> {
+    let _com = Com::new()?;
+    let real = device::inputs()?.into_iter().filter(|d| !d.is_virtual());
+    Ok(Response::Inputs {
+        inputs: real.map(|d| (d.id, format!("{} ({})", d.name, d.adapter))).collect(),
+    })
 }
 
 pub fn outputs() -> io::Result<Response> {
@@ -123,7 +143,9 @@ pub fn outputs() -> io::Result<Response> {
 
 /// Endpoint id of a channel. COM must be ready on this thread.
 fn endpoint(channel: u32) -> io::Result<String> {
-    let name = NAMES.iter().find(|(_, n)| *n == channel).map(|(name, _)| *name).unwrap_or_default();
+    // For the microphone this is the end that we play into, so its volume works like that of the others.
+    let mut all = NAMES.iter().chain([&(mic::NAME, presets::MIC)]);
+    let name = all.find(|(_, n)| *n == channel).map(|(name, _)| *name).unwrap_or_default();
     let found = device::list()?.into_iter().find(|d| d.is_virtual() && d.name == name);
     found
         .map(|d| d.id)
@@ -135,6 +157,7 @@ pub struct Sound {
     problem: Option<String>,
     presets: PathBuf,
     engine: Option<Engine>,
+    mic: Option<Mic>,
     /// Filters in use. The same settings give the same filters, so an equaliser change does not touch surround.
     filters: Vec<(Settings, Arc<Filters>)>,
 }
@@ -146,6 +169,7 @@ impl Sound {
             problem: None,
             presets: dir.join("presets"),
             engine: None,
+            mic: None,
             filters: vec![],
         }
     }
@@ -164,6 +188,14 @@ impl Sound {
             })
             .collect();
         self.filters = used;
+        let voice = self.voice(&config.mic.preset);
+        match &self.mic {
+            Some(m) => {
+                m.set_devices(config.inputs.clone(), config.outputs.clone());
+                m.set(voice);
+            }
+            None => self.mic = Some(Mic::start(voice, config.inputs.clone(), config.outputs.clone())),
+        }
         match &self.engine {
             Some(e) => {
                 e.set_outputs(config.outputs.clone());
@@ -217,8 +249,43 @@ impl Sound {
         Plan::new(&preset, filters, gain)
     }
 
+    /// What to do with the microphone. As with the other channels, plain is better than silent.
+    fn voice(&self, id: &str) -> voice::Plan {
+        let plain = voice::Plan {
+            settings: voice::Settings::OFF,
+            bands: Plan::default().bands,
+            gain: 1.0,
+        };
+        if id.is_empty() {
+            return plain;
+        }
+        presets::load(&self.presets, id).map_or_else(
+            |e| {
+                log!("{}: preset {id}: {e}", mic::NAME);
+                plain
+            },
+            |p| voice::Plan::new(&p, 1.0),
+        )
+    }
+
+    pub fn mic(&self, action: MicAction) -> io::Result<()> {
+        let m = self
+            .mic
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the sound does not go through RustySteel"))?;
+        match action {
+            MicAction::Record => m.test(Test::Recording),
+            MicAction::Play => m.test(Test::Playing),
+            MicAction::Stop => m.test(Test::Idle),
+            MicAction::Listen => m.listen(true),
+            MicAction::Deafen => m.listen(false),
+        }
+        Ok(())
+    }
+
     pub fn stop(&mut self) {
         self.engine = None;
+        self.mic = None;
         self.filters.clear();
         self.problem = None;
         if takeover::taken(&self.dir) {
@@ -270,7 +337,7 @@ impl Sound {
             muted: config.master_muted,
             peak: peak(0),
         }];
-        for (i, (name, channel)) in NAMES.iter().enumerate() {
+        for (i, (name, channel)) in NAMES.iter().chain([&(mic::NAME, presets::MIC)]).enumerate() {
             let Some(d) = all.iter().find(|d| d.is_virtual() && d.name == *name) else {
                 continue;
             };
@@ -280,7 +347,9 @@ impl Sound {
                 volume,
                 muted,
                 // While Sonar does the work, Windows' own meter still shows what comes in.
-                peak: if self.engine.is_some() {
+                peak: if let Some(m) = self.mic.as_ref().filter(|_| *channel == presets::MIC) {
+                    m.peak()
+                } else if self.engine.is_some() {
                     peak(i + 1)
                 } else {
                     device::peak(&d.id).unwrap_or_default()
@@ -347,7 +416,19 @@ impl Sound {
     pub fn status(&self) -> Option<ipc::Sound> {
         self.engine.as_ref().map(|e| {
             let s = e.stats();
+            let mic = self.mic.as_ref().map(|m| {
+                let s = m.stats();
+                ipc::Mic {
+                    input: s.input,
+                    problem: s.problem,
+                    recording: s.test == Test::Recording,
+                    playing: s.test == Test::Playing,
+                    listening: m.listening(),
+                    recorded: s.recorded,
+                }
+            });
             ipc::Sound {
+                mic: mic.unwrap_or_default(),
                 output: s.output,
                 underruns: s.underruns,
                 problem: self.problem.clone(),

@@ -213,6 +213,7 @@ fn hotkeys(hwnd: HWND) {
         let all = [
             (0, c.master_up, c.master_down, c.master_mute),
             (1, c.game.up, c.game.down, c.game.mute),
+            (2, c.mic.up, c.mic.down, c.mic.mute),
             (3, c.chat.up, c.chat.down, c.chat.mute),
             (4, c.media.up, c.media.down, c.media.mute),
             (5, c.aux.up, c.aux.down, c.aux.mute),

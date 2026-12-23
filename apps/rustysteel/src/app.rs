@@ -92,7 +92,7 @@ impl App {
         .into_iter()
         .chain(new.sound.profiles.games.iter().map(|g| &g.key))
         .chain(
-            [&new.sound.game, &new.sound.chat, &new.sound.media, &new.sound.aux]
+            [&new.sound.game, &new.sound.mic, &new.sound.chat, &new.sound.media, &new.sound.aux]
                 .into_iter()
                 .flat_map(|c| [&c.up, &c.down, &c.mute]),
         ) {
@@ -196,7 +196,7 @@ impl App {
         lock(&self.sound).delete(id)?;
         let mut config = self.config();
         let s = &mut config.sound;
-        for c in [&mut s.game, &mut s.chat, &mut s.media, &mut s.aux] {
+        for c in [&mut s.game, &mut s.mic, &mut s.chat, &mut s.media, &mut s.aux] {
             if c.preset == id {
                 c.preset.clear();
             }
@@ -284,7 +284,7 @@ impl App {
     fn edit_preset(&self, id: &str, edit: impl FnOnce(&Sound) -> std::io::Result<()>) -> std::io::Result<Response> {
         edit(&lock(&self.sound))?;
         let s = self.config().sound;
-        if [&s.game, &s.chat, &s.media, &s.aux].iter().any(|c| c.preset == id) {
+        if [&s.game, &s.mic, &s.chat, &s.media, &s.aux].iter().any(|c| c.preset == id) {
             self.apply_sound();
         }
         lock(&self.sound).preset(id)
@@ -301,6 +301,9 @@ impl App {
         }
         if s.outputs.is_empty() {
             s.outputs.extend(found.output);
+        }
+        if s.inputs.is_empty() {
+            s.inputs.extend(found.input);
         }
         let mut profiles = 0;
         if s.profiles.games.is_empty() {
@@ -439,6 +442,8 @@ impl App {
                 }
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
+                Request::Inputs => tell(crate::sound::inputs()),
+                Request::Mic { action } => done(lock(&self.sound).mic(action)),
                 Request::Outputs => tell(crate::sound::outputs()),
                 Request::Presets { channel } => tell(lock(&self.sound).presets(channel)),
                 Request::GetPreset { id } => tell(lock(&self.sound).preset(&id)),
