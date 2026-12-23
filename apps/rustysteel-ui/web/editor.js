@@ -1,0 +1,387 @@
+// The player and editor of one clip. Its order is the one of SteelSeries Moments: facts on top, the video, what belongs to the
+// clip on the right, the buttons, and below them a track for the picture and one for each sound.
+import { icon } from './icons.js';
+import { choose, fail, invoke, make, menu, popover, segments, slider, square, text, toast } from './ui.js';
+import { address, clock, details, discard, edit, fill, found, megabytes, retitle, reveal, star } from './moments.js';
+import { playback } from './playback.js';
+import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTrim, share, siteName } from './share.js';
+
+const NAMES = { game: 'Audio device', chat: 'Chat device', mic: 'Microphone' };
+const kind = (name, i) => ({ game: 'game', chat: 'chat', mic: 'mic', microphone: 'mic' })[name.toLowerCase()] || ['game', 'chat', 'mic'][i] || 'media';
+const limit = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/// Calls `move` with the way since the press, until the button is up.
+function drag(e, move, done) {
+  if (e.button) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const { clientX: x, clientY: y, currentTarget: t, pointerId } = e;
+  t.setPointerCapture(pointerId);
+  t.onpointermove = m => move(m.clientX - x, m.clientY - y, m);
+  t.onlostpointercapture = () => { t.onpointermove = t.onlostpointercapture = null; done?.(); };
+}
+
+export async function play(c) {
+  document.getElementById('viewer')?.leave();
+  const all = found(), at = all.indexOf(c), step = n => all[at + n] && play(all[at + n]);
+  const e = { from: 0, to: 0, tall: false, crop: 0.5, ...structuredClone(c.edit || {}) };
+  e.gains ||= [];
+  e.muted ||= [];
+  e.items ||= [];
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false;
+
+  const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
+  const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
+  const end = () => e.to || seconds;
+
+  // Saved a moment after the last change, and when the clip is left
+  const save = () => { clearTimeout(dirty); dirty = undefined; return edit(c, { edit: isEdited(e) ? structuredClone(e) : {} }); };
+  const changed = () => { clearTimeout(dirty); dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
+  const flush = () => dirty === undefined ? Promise.resolve() : save();
+
+  // Playing
+
+  const jump = s => { video.currentTime = limit(s, 0, Math.max(0, seconds - 0.5 / fps)); paint(); };
+  const number = () => Math.floor(video.currentTime * fps + 0.01);
+  // The middle of a picture, so that rounding never shows the one beside it
+  const frame = n => { video.pause(); jump((number() + n + 0.5) / fps); };
+  const toggle = () => {
+    if (!video.paused) return video.pause();
+    if (video.currentTime >= end() - 1.5 / fps) jump(e.from);
+    video.play();
+  };
+  const swap = (b, name, label) => { b.replaceChildren(icon(name)); b.ariaLabel = b.title = label; };
+  const go = square('pause', 'Pause', toggle, 'play main');
+  video.onplay = video.onpause = () => swap(go, video.paused ? 'play' : 'pause', video.paused ? 'Play' : 'Pause');
+  const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: 'Volume of the player', oninput: v => { player.volume = v; player.muted = false; level(); } });
+  const mute = square('sound', 'Mute playback', () => { player.muted = !player.muted; level(); });
+  const level = () => {
+    swap(mute, player.muted ? 'muted' : 'sound', player.muted ? 'Unmute playback' : 'Mute playback');
+    loud.set(player.muted ? 0 : player.volume);
+    localStorage.volume = player.volume;
+    localStorage.muted = player.muted ? '1' : '0';
+    sound?.volume(player.muted ? 0 : player.volume);
+  };
+  const mix = i => sound?.gain(i, e.muted[i] ? 0 : e.gains[i] ?? 1);
+  video.onerror = () => !closed && toast('This clip cannot be played', video.error?.message, true);
+
+  // The video, and what lies on it
+
+  const items = make('div', { className: 'items' });
+  const canvas = make('div', { className: 'canvas' }, items), film = make('div', { className: 'film' }, video, canvas), screen = make('div', { className: 'screen' }, film);
+  screen.onclick = ev => { if (ev.target === video || ev.target === items) { if (chosen) select(); else toggle(); } };
+  const shape = () => {
+    const w = screen.clientWidth, h = screen.clientHeight, r = info.width / info.height, wide = Math.min(w, h * r);
+    film.style.width = `${wide}px`;
+    film.style.height = `${wide / r}px`;
+    const part = e.tall ? Math.min(1, 9 / 16 / r) : 1;
+    canvas.style.width = `${part * 100}%`;
+    canvas.style.left = `${(1 - part) * e.crop * 100}%`;
+    canvas.classList.toggle('tall', e.tall);
+    canvas.title = e.tall ? 'Drag to choose the part that is kept' : '';
+  };
+  canvas.onpointerdown = ev => {
+    if (!e.tall || ev.target !== items) return;
+    const was = e.crop, room = film.clientWidth - canvas.clientWidth;
+    drag(ev, dx => { if (room > 0) { e.crop = limit(was + dx / room, 0, 1); shape(); } }, changed);
+  };
+  const outside = new ResizeObserver(shape);
+  outside.observe(screen);
+
+  const itemName = i => i.text !== undefined ? i.text.split('\n')[0] || 'Text' : i.name || 'Picture';
+  /// Places one text or picture on the video.
+  function place(i) {
+    const box = items.querySelector(`[data-id="${i.id}"]`), [w, h] = canvasSize(e, info);
+    if (!box) return;
+    if (i.text !== undefined) i.width = drawText(box.firstChild, i, Math.round(i.size * Math.min(w, h))).width / w;
+    box.style.width = `${i.width * 100}%`;
+    box.style.left = `${i.x * 100}%`;
+    box.style.top = `${i.y * 100}%`;
+  }
+  function drawItems() {
+    items.replaceChildren(...e.items.map(i => {
+      const look = i.text !== undefined ? make('canvas') : make('img', { src: address('sticker', i.sticker), alt: '', draggable: false });
+      const corner = make('i', { className: 'corner' });
+      const box = make('div', { className: 'item', data: { id: i.id }, tabIndex: 0, role: 'group', ariaLabel: `${itemName(i)}. Arrow keys move it, plus and minus change the size.` }, look, corner);
+      const scale = by => { if (i.text !== undefined) i.size = limit(i.size * by, 0.02, 1.5); else i.width = limit(i.width * by, 0.02, 2); place(i); };
+      box.onpointerdown = ev => {
+        select(i);
+        const { x, y } = i, size = i.size, width = i.width, r = canvas.getBoundingClientRect(), half = Math.max(8, box.offsetWidth / 2);
+        if (ev.target === corner) drag(ev, dx => { const by = Math.max(0.1, 1 + dx / half); i.size = size; i.width = width; scale(by); }, changed);
+        else drag(ev, (dx, dy) => { i.x = limit(x + dx / r.width, 0, 1); i.y = limit(y + dy / r.height, 0, 1); place(i); }, changed);
+      };
+      box.onkeydown = ev => {
+        const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key], by = { '+': 1.05, '=': 1.05, '-': 1 / 1.05 }[ev.key];
+        if (way) { i.x = limit(i.x + way[0] / 100, 0, 1); i.y = limit(i.y + way[1] / 100, 0, 1); place(i); } else if (by) scale(by); else if (ev.key === 'Delete') return remove(i); else return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        changed();
+      };
+      box.onfocus = () => chosen === i || select(i);
+      return box;
+    }));
+    e.items.forEach(place);
+    select(chosen && e.items.find(i => i.id === chosen.id));
+  }
+  function select(i) {
+    chosen = i;
+    for (const b of box.querySelectorAll('[data-id]')) b.classList.toggle('chosen', b.dataset.id === i?.id);
+    words.hidden = !i;
+    if (!i) return paint();
+    const isText = i.text !== undefined, input = isText && make('textarea', { value: i.text, rows: 2, ariaLabel: 'Text', maxLength: 200, spellcheck: false });
+    if (input) input.oninput = () => { i.text = input.value; place(i); const l = lanes.querySelector(`[data-id="${i.id}"] span`); if (l) l.textContent = itemName(i); changed(); };
+    words.lastChild.replaceChildren(...[input, isText && choose('Style', Object.entries(STYLES).map(([k, s]) => [k, s.name]), i.style, v => { i.style = v; place(i); changed(); }),
+      make('div', { className: 'buttons' }, make('button', { icon: 'copy', onclick: () => add({ ...i, x: limit(i.x + 0.05, 0, 1), y: limit(i.y + 0.05, 0, 1) }) }, 'Duplicate'), make('button', { icon: 'bin', onclick: () => remove(i) }, 'Remove'))].filter(Boolean));
+    paint();
+  }
+  function add(i) {
+    const long = i.to ? i.to - i.from : 4, from = i.to ? i.from : limit(video.currentTime, e.from, Math.max(e.from, end() - 0.5));
+    const item = { x: 0.5, y: 0.5, ...i, id: crypto.randomUUID(), from, to: Math.min(from + long, seconds) };
+    e.items.push(item);
+    chosen = item;
+    rows();
+    drawItems();
+    changed();
+    return item;
+  }
+  function remove(i) {
+    e.items = e.items.filter(x => x !== i);
+    chosen = undefined;
+    rows();
+    drawItems();
+    changed();
+  }
+  const file = make('input', { type: 'file', accept: '.png,.gif,.jpg,.jpeg,.webp,.bmp', hidden: true });
+  file.onchange = async () => {
+    const f = file.files[0];
+    file.value = '';
+    if (!f) return;
+    try {
+      const sticker = await addSticker(f.name.split('.').pop(), await f.arrayBuffer());
+      add({ sticker, name: f.name, width: 0.25 });
+    } catch (err) { fail('Picture not added')(err); }
+  };
+  const adding = make('button', { icon: 'plus', onclick: () => popover(adding, 'wide styles', make('h2', { textContent: 'Choose a text style' }),
+    make('div', { className: 'looks' }, ...Object.entries(STYLES).map(([style, s]) => { const b = make('button', { ariaLabel: s.name, title: s.name }, drawText(make('canvas'), { text: 'Text', style }, style === 'loud' ? 64 : style === 'box' ? 34 : 44)); b.onclick = () => { b.closest('.pop').hidePopover(); add({ text: 'Text', style, size: s.size }); setTimeout(() => words.querySelector('textarea')?.select(), 50); }; return b; })),
+    make('button', { icon: 'picture', onclick: ev => { ev.target.closest('.pop').hidePopover(); file.click(); } }, 'Picture or GIF from a file')) }, 'Add texts');
+
+  // The timeline
+
+  const time = make('output'), whole = text('dim'), ruler = make('div', { className: 'ruler' }), head = make('i', { className: 'head' }), left = make('div', { className: 'names' }), lanes = make('div', { className: 'lanes' });
+  const strip = make('canvas', { className: 'strip' }), timeline = make('div', { className: 'timeline' }, left, lanes);
+  const share01 = t => seconds ? t / seconds : 0;
+  function paint() {
+    const t = video.currentTime;
+    time.textContent = clock(t);
+    whole.textContent = ` / ${clock(seconds)}`;
+    head.style.left = `${share01(t) * 100}%`;
+    for (const b of items.children) { const i = e.items.find(x => x.id === b.dataset.id); b.hidden = !(i && (i.from <= t && t < i.to || i === chosen && video.paused)); }
+  }
+  const range = () => {
+    lanes.style.setProperty('--a', `${share01(e.from) * 100}%`);
+    lanes.style.setProperty('--b', `${(1 - share01(end())) * 100}%`);
+    for (const h of lanes.querySelectorAll('.handle')) { const v = h.dataset.side === 'from' ? e.from : end(); h.ariaValueNow = v.toFixed(2); h.ariaValueText = `${v.toFixed(2)} seconds`; }
+  };
+  /// Cuts lie between pictures, and at least a tenth of a second stays.
+  function trim(side, t) {
+    t = Math.round(t * fps) / fps;
+    if (side === 'from') e.from = limit(t, 0, end() - 0.1); else { t = limit(t, e.from + 0.1, seconds); e.to = t >= seconds - 0.5 / fps ? 0 : t; }
+    range();
+    changed();
+  }
+  const timeAt = x => { const r = lanes.getBoundingClientRect(); return limit((x - r.left) / r.width, 0, 1) * seconds; };
+  lanes.onpointerdown = ev => {
+    const was = !video.paused;
+    video.pause();
+    jump(timeAt(ev.clientX));
+    drag(ev, (dx, dy, m) => jump(timeAt(m.clientX)), () => { if (was) video.play(); });
+  };
+  const handle = (side, label) => {
+    const h = make('div', { className: 'handle', data: { side }, role: 'slider', tabIndex: 0, ariaLabel: label, ariaValueMin: 0, title: `${label} (${side === 'from' ? 'I' : 'O'})` });
+    h.onpointerdown = ev => { video.pause(); drag(ev, (dx, dy, m) => { trim(side, timeAt(m.clientX)); jump(side === 'from' ? e.from + 0.5 / fps : end() - 0.5 / fps); }); };
+    h.onkeydown = ev => { const n = { ArrowLeft: -1, ArrowRight: 1 }[ev.key]; if (!n) return; ev.preventDefault(); ev.stopPropagation(); trim(side, (side === 'from' ? e.from : end()) + n * (ev.shiftKey ? 1 : 1 / fps)); jump(side === 'from' ? e.from + 0.5 / fps : end() - 0.5 / fps); };
+    return h;
+  };
+  const waves = [];
+  function rows() {
+    const names = info.sounds.map((s, i) => ({ channel: kind(s, i), i }));
+    left.replaceChildren(make('div', { className: 'number' }, time, whole), make('div', { className: 'name' }, 'Clip'),
+      ...names.map(({ channel, i }) => {
+        const loud = slider({ least: 0, most: 1.5, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: `Volume of ${NAMES[channel] || 'the sound'}`, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
+        loud.ondblclick = () => { loud.set(1); loud.oninput(); };
+        const quiet = square('sound', 'Mute', () => { e.muted[i] = !e.muted[i]; show(); changed(); });
+        const show = () => { swap(quiet, e.muted[i] ? 'muted' : 'sound', `${e.muted[i] ? 'Unmute' : 'Mute'} ${NAMES[channel] || 'the sound'}`); quiet.ariaPressed = !!e.muted[i]; mix(i); if (waves[i]) waves[i].style.scale = `1 ${e.muted[i] ? 0 : Math.min(1.5, e.gains[i] ?? 1)}`; };
+        waves[i] ||= make('canvas');
+        show();
+        return make('div', { className: 'name sound', data: { channel } }, text('cut', NAMES[channel] || `Sound ${i + 1}`), make('div', {}, quiet, loud));
+      }),
+      ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), adding, file);
+    lanes.replaceChildren(ruler, make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
+      ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i])),
+      ...e.items.map(i => {
+        const bar = make('div', { className: 'bar', data: { id: i.id }, tabIndex: 0, ariaLabel: `${itemName(i)}, when it is shown. Arrow keys move it.` }, make('b'), text('cut', itemName(i)), make('b'));
+        const put = () => { bar.style.left = `${share01(i.from) * 100}%`; bar.style.width = `${share01(i.to - i.from) * 100}%`; paint(); };
+        bar.onpointerdown = ev => {
+          select(i);
+          const { from, to } = i, one = lanes.clientWidth / seconds, edge = [...bar.children].indexOf(ev.target);
+          drag(ev, dx => {
+            const by = dx / one;
+            if (edge === 0) i.from = limit(from + by, 0, to - 0.2); else if (edge === 2) i.to = limit(to + by, from + 0.2, seconds); else { i.from = limit(from + by, 0, seconds - (to - from)); i.to = i.from + to - from; }
+            put();
+          }, changed);
+        };
+        bar.onkeydown = ev => { const n = { ArrowLeft: -0.1, ArrowRight: 0.1 }[ev.key]; if (ev.key === 'Delete') { ev.stopPropagation(); return remove(i); } if (!n) return; ev.preventDefault(); ev.stopPropagation(); const long = i.to - i.from; i.from = limit(i.from + n, 0, seconds - long); i.to = i.from + long; put(); changed(); };
+        put();
+        return make('div', { className: 'lane thin' }, bar);
+      }), head);
+    range();
+  }
+  function rule() {
+    const every = [1, 2, 5, 10, 15, 30, 60, 120].find(n => seconds / n <= 8) || 300;
+    ruler.replaceChildren(...Array.from({ length: Math.ceil(seconds / every) }, (_, i) => i * every).filter(t => !t || seconds - t > every / 3).map(t => make('span', { textContent: clock(t), css: { left: `${share01(t) * 100}%` } })), make('span', { className: 'last', textContent: clock(seconds) }));
+  }
+  function wave(canvas, bars) {
+    const w = canvas.width = Math.round((lanes.clientWidth || 1000) * devicePixelRatio), h = canvas.height = 96, c = canvas.getContext('2d');
+    const all = bars.length, paintIt = () => {
+      c.clearRect(0, 0, w, h);
+      c.fillStyle = getComputedStyle(canvas.parentElement).getPropertyValue('--c');
+      for (let x = 0; x < w; x++) {
+        let top = 0;
+        for (let i = Math.floor(x * all / w), z = Math.max(i + 1, Math.floor((x + 1) * all / w)); i < z; i++) top = Math.max(top, bars[i] || 0);
+        // Quiet voices would not be seen next to loud shots.
+        const high = Math.max(1, Math.sqrt(top / 255) * h * 0.62);
+        c.fillRect(x, (h - high) / 2, 1, high);
+      }
+    };
+    paintIt();
+    canvas.paint = paintIt;
+  }
+  /// Small pictures along the clip, taken with a second player that nobody sees.
+  async function pictures() {
+    const w = lanes.clientWidth, h = 36, one = h * info.width / info.height, n = Math.ceil(w / one), c = strip.getContext('2d');
+    strip.width = w;
+    strip.height = h;
+    const v = make('video', { muted: true, preload: 'auto', src: address('video', c0.id) });
+    try {
+      for (let i = 0; i < n && !closed; i++) {
+        const done = new Promise((ok, no) => { v.onseeked = ok; v.onerror = no; setTimeout(no, 5000); });
+        v.currentTime = Math.min(seconds - 0.05, (i + 0.5) * one / w * seconds);
+        await done;
+        c.drawImage(v, i * one, 0, one, h);
+      }
+    } catch { /* The lane stays empty. */ }
+    v.removeAttribute('src');
+    v.load();
+  }
+  const c0 = c;
+
+  // Everything around
+
+  const snapshot = square('camera', 'Take a screenshot', async () => {
+    snapshot.disabled = true;
+    try {
+      const k = new OffscreenCanvas(video.videoWidth, video.videoHeight), x = k.getContext('2d');
+      x.drawImage(video, 0, 0);
+      const { data, width, height } = x.getImageData(0, 0, k.width, k.height);
+      const id = await invoke('snapshot', new Uint8Array(data.buffer), { headers: { width: String(width), height: String(height), clip: c.id } });
+      toast('Screenshot saved and copied', 'It is in your pictures, and on the clipboard.', false, ['Open screenshot', () => invoke('open_clip', { id }).catch(fail('Not opened'))]);
+    } catch (err) { fail('No screenshot')(err); }
+    snapshot.disabled = false;
+  });
+  const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: 'Trim the clip first', onclick: async () => { await flush(); await saveTrim(c); } }, 'Save trim');
+  const shareIt = async () => { video.pause(); await flush(); await share(c, seconds); };
+  const more = square('more', 'More', () => menu(more, [['Share to...', 'share', shareIt], ['Export', 'bring', async () => { await flush(); exportClip(c, seconds); }], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', async () => { await retitle(c); title.value = c.label; }], ['Open file location', 'folder', () => reveal(c)], null,
+    ['Undo all edits', 'reset', () => { c.edit = undefined; clearTimeout(dirty); dirty = undefined; edit(c, { edit: {} }).then(() => play(c)); }, { off: !isEdited(e) }], ['Delete', 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else fill(); } }, { bad: true }]]), 'square');
+  const title = make('input', { type: 'text', value: c.label, ariaLabel: 'Title', maxLength: 80 });
+  title.onchange = () => edit(c, { title: title.value.trim() }).then(() => { title.value = c.label; });
+  const about = make('textarea', { value: c.description || '', rows: 3, placeholder: 'Type description here', ariaLabel: 'Description', maxLength: 2000 });
+  about.onchange = () => edit(c, { description: about.value.trim() });
+  const tags = make('input', { type: 'text', value: (c.tags || []).join(', '), placeholder: 'ace, clutch', ariaLabel: 'Tags, with commas between them', maxLength: 200 });
+  tags.onchange = () => edit(c, { tags: [...new Set(tags.value.split(',').map(t => t.trim()).filter(Boolean))] }).then(() => { tags.value = (c.tags || []).join(', '); });
+  const section = (name, open, ...body) => make('details', { open }, make('summary', {}, make('h3', { textContent: name }), icon('down')), make('div', {}, ...body));
+  const shares = make('div', { className: 'shares' });
+  const drawShares = () => shares.replaceChildren(...c.shared?.length ? c.shared.toReversed().slice(0, 20).map(s => make('div', {}, text('', siteName(s.site)), text('dim', new Date(s.time).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })))) : [text('dim', 'Where you share this clip is kept here.')]);
+  const onShared = ev => { if (ev.detail === c.id) drawShares(); };
+  addEventListener('shared', onShared);
+  const words = make('div', { className: 'words', hidden: true }, make('h3', { textContent: 'Selected' }), make('div', { className: 'stack' }));
+  const aside = make('aside', {}, words, section('Canvas size', true, segments('Canvas size', [['', 'Original', 'wide'], ['1', '9:16', 'tall']], e.tall ? '1' : '', v => { e.tall = !!v; shape(); e.items.forEach(place); changed(); })),
+    section('Clip details', true, make('label', { className: 'stack' }, text('dim', 'Title'), title), make('label', { className: 'stack' }, text('dim', 'Tags'), make('div', { className: 'keep' }, star(c), tags)), make('label', { className: 'stack' }, text('dim', 'Description'), about)),
+    section('Share activity', !!c.shared?.length, shares));
+  drawShares();
+  const fold = square('next', 'Hide the details', () => { box.classList.toggle('folded'); localStorage.folded = box.classList.contains('folded') ? '1' : ''; swap(fold, localStorage.folded ? 'previous' : 'next', localStorage.folded ? 'Show the details' : 'Hide the details'); }, 'square fold');
+  const nav = (name, label, n) => { const b = square(name, label, () => step(n)); b.disabled = !all[at + n]; return b; };
+  const quality = text(''), full = square('full', 'Full screen (F)', () => document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen());
+
+  function leave() {
+    if (closed) return;
+    flush();
+    closed = true;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    sound?.close();
+    outside.disconnect();
+    removeEventListener('shared', onShared);
+    box.remove();
+  }
+  const close = () => { leave(); fill(); };
+  const box = make('div', { id: 'viewer', role: 'dialog', ariaLabel: c.label, tabIndex: -1, className: localStorage.folded ? 'folded' : '' },
+    make('header', {}, nav('previous', 'Previous clip', -1), nav('next', 'Next clip', 1), text('', c.date.toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: 'Open file location', onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', 'Close', close)),
+    screen, fold, aside,
+    make('div', { className: 'controls' }, make('div', { className: 'left' }, loud),
+      make('div', {}, snapshot, mute, square('back', 'Go to start', () => jump(e.from)), square('stepback', 'Step back one frame (,)', () => frame(-1)), go, square('step', 'Step forward one frame (.)', () => frame(1)), square('forward', 'Go to end', () => { video.pause(); jump(end() - 0.5 / fps); }), full),
+      make('div', { className: 'right' }, saveButton, make('button', { className: 'main', icon: 'share', onclick: shareIt }, 'Share clip'), more)),
+    timeline);
+  box.leave = leave;
+  const turn = n => { player.volume = limit(Math.round((player.volume + n) * 20) / 20, 0, 1); player.muted = false; level(); };
+  box.onkeydown = ev => {
+    if (ev.ctrlKey || ev.altKey || ev.target.matches('input:not([type=range]), textarea, select') || ev.key === ' ' && ev.target.matches('button, summary') || ev.target.matches('input[type=range]') && ev.key.startsWith('Arrow')) return;
+    const act = { ' ': toggle, k: toggle, ArrowLeft: () => jump(video.currentTime - 5), ArrowRight: () => jump(video.currentTime + 5), j: () => jump(video.currentTime - 10), l: () => jump(video.currentTime + 10), ',': () => frame(-1), '.': () => frame(1), Home: () => jump(0), End: () => { video.pause(); jump(seconds); },
+      ArrowUp: () => turn(0.05), ArrowDown: () => turn(-0.05), m: () => mute.click(), f: () => full.click(), i: () => trim('from', number() / fps), o: () => trim('to', (number() + 1) / fps), Escape: () => chosen ? select() : close(), PageUp: () => step(-1), PageDown: () => step(1) }[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key]
+      || (/^\d$/.test(ev.key) && (() => jump(ev.key / 10 * seconds)));
+    if (act) { ev.preventDefault(); act(); }
+  };
+  document.querySelector('main').append(box);
+  level();
+  rows();
+  shape();
+  box.focus();
+  // The usual event comes four times a second, which looks lame on a short clip.
+  let last = -1;
+  const smooth = () => {
+    if (closed) return;
+    // The end of the trim stops the player, unless the user went past it.
+    if (!video.paused && e.to && last < e.to && video.currentTime >= e.to - 0.5 / fps && last >= 0) { video.pause(); jump(e.to - 0.5 / fps); }
+    if (video.currentTime !== last) { last = video.currentTime; paint(); }
+    requestAnimationFrame(smooth);
+  };
+  smooth();
+
+  try {
+    const [d, t] = await Promise.all([details(c.id), invoke('clip_tracks', { id: c.id })]);
+    if (closed) return;
+    if (d.fps) fps = d.fps;
+    seconds = t.seconds;
+    info = t;
+    quality.textContent = `${Math.min(t.width, t.height)}p, ${Math.round(fps)} fps`;
+  } catch (err) {
+    // Not one of ours, but the browser may still play it.
+    if (closed) return;
+    video.muted = player.muted;
+    video.volume = player.volume;
+    if (!video.duration) await new Promise(ok => { video.onloadedmetadata = ok; });
+    seconds = video.duration;
+  }
+  rows();
+  rule();
+  shape();
+  drawItems();
+  if (e.from && video.currentTime < e.from) jump(e.from);
+  if (info.sounds.length) {
+    sound = playback(video, address('sound', c.id), info.sounds.length);
+    level();
+    info.sounds.forEach((_, i) => { mix(i); fetch(address('peaks', `${c.id}/${i}`)).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(b => closed || wave(waves[i], new Uint8Array(b))).catch(() => {}); });
+  }
+  box.sound = sound;
+  pictures();
+}
