@@ -83,8 +83,8 @@ textarea::placeholder { color: var(--dim); }
 .bar span { flex: 1; padding: 0 4px; }
 .bar b { flex: none; width: 6px; align-self: stretch; background: var(--edge); cursor: ew-resize; }
 .bar.chosen { background: var(--ink); color: var(--paper); }
-.head { position: absolute; top: 20px; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); box-shadow: 0 0 0 1px var(--paper); pointer-events: none; z-index: 2; }
-.head::before { content: ""; position: absolute; top: 0; left: -4px; width: 10px; height: 7px; background: var(--ink); clip-path: polygon(0 0, 100% 0, 50% 100%); }
+i.head { position: absolute; top: 20px; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); box-shadow: 0 0 0 1px var(--paper); pointer-events: none; z-index: 2; }
+i.head::before { content: ""; position: absolute; top: 0; left: -4px; width: 10px; height: 7px; background: var(--ink); clip-path: polygon(0 0, 100% 0, 50% 100%); }
 .styles .looks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .styles .looks button { height: 84px; padding: 0 8px; background: #808080; }
 .styles .looks canvas { max-width: 100%; max-height: 72px; }

@@ -5,6 +5,7 @@ import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as moments from './moments.js';
 import * as settings from './settings.js';
+import { review } from './review.js';
 
 const pages = { home, sonar, moments, settings };
 
@@ -50,6 +51,7 @@ onRefresh(() => {
   }
   clip = now;
 });
+onRefresh(() => { review(); });
 addEventListener('error', e => toast('Something went wrong in the window', e.message, true));
 addEventListener('unhandledrejection', e => toast('Something went wrong in the window', String(e.reason), true));
 

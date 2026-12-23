@@ -1,5 +1,6 @@
 // Clips: what is being recorded, and the library. The editor is in `editor.js`.
 import { icon } from './icons.js';
+import { rules } from './auto.js';
 import { play } from './editor.js';
 import { exportClip, grab, isEdited, montage, share, siteName } from './share.js';
 import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, onRefresh, popover, question, search, segments, square, state, text, toast, toggle } from './ui.js';
@@ -10,7 +11,10 @@ export const address = (kind, id) => `http://clip.localhost/${kind}/${id}`;
 
 export async function show() {
   if ($('moments').hidden) return;
-  try { library = await invoke('clips'); } catch (e) { return fail('Clips not loaded')(e); }
+  try { await load(); } catch (e) { fail('Clips not loaded')(e); }
+}
+export async function load() {
+  library = await invoke('clips');
   loaded = true;
   for (const c of library.clips) Object.assign(c, read(c));
   bar();
@@ -26,7 +30,7 @@ function read(c) {
 }
 export const megabytes = b => b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
 export const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-function ago(date) {
+export function ago(date) {
   const s = (Date.now() - date) / 1000, f = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
   for (const [unit, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n) return f.format(-Math.floor(s / n), unit);
   return 'just now';
@@ -57,8 +61,9 @@ function bar() {
     ['Moments settings', 'settings', () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }))],
     null,
     [c.enabled ? 'Turn off recording' : 'Turn on recording', 'power', () => change(c => { c.capture.enabled = !c.capture.enabled; })]]), 'square');
-  top.replaceChildren(make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : game ? `Recording ${game}` : 'Ready, waiting for a game'),
-    make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), facts, keys, more);
+  const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));
+  top.replaceChildren(make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : game ? `Recording ${game}` : c.desktop ? 'Starting' : 'Ready, waiting for a game'),
+    make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), make('div', { className: 'auto' }, auto, toggle('Auto-clipping', c.auto.enabled, v => change(c => { c.capture.auto.enabled = v; }))), facts, keys, more);
 }
 
 function clipSettings(anchor) {
@@ -82,6 +87,7 @@ function clipSettings(anchor) {
     row('Resolution', choose('Resolution', options([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '2160p']], c().height), c().height, set('height'))),
     row('Frames per second', choose('Frames per second', options([[30, '30'], [60, '60'], [120, '120']], c().fps), c().fps, set('fps'))),
     make('div', { className: 'facts2' }, make('div', { className: 'fact' }, 'One clip', size), make('div', { className: 'fact' }, 'Clips that still fit', room), disk, make('div', { className: 'fact' }, text('', `${megabytes(library.free)} free`), text('', `${megabytes(library.total)} disk`))),
+    library.total && library.free < 5e9 && make('p', { textContent: 'The disk is nearly full. Below 1 GB no clip is saved.' }),
     make('p', { className: 'dim', textContent: 'A change starts the recording anew, so do it before the match.' }));
   sum();
 }
@@ -89,14 +95,14 @@ function clipSettings(anchor) {
 // Library
 
 export function found() {
-  const v = view, all = library.clips.filter(c => (!v.game || c.game === v.game) && (!v.starred || c.starred) && (!v.source || c.gg === (v.source === 'gg')) && (!v.tag || c.tags?.includes(v.tag)) && (!v.state || STATES[v.state][1](c)) && `${c.label} ${c.game} ${c.name} ${c.tags?.join(' ') || ''} ${c.description || ''}`.toLowerCase().includes(v.wanted));
+  const v = view, all = library.clips.filter(c => (!v.game || c.game === v.game) && (!v.starred || c.starred) && (!v.source || (v.source === 'auto' ? c.auto : c.gg === (v.source === 'gg'))) && (!v.tag || c.tags?.includes(v.tag)) && (!v.state || STATES[v.state][1](c)) && `${c.label} ${c.game} ${c.name} ${c.tags?.join(' ') || ''} ${c.description || ''}`.toLowerCase().includes(v.wanted));
   return all.sort({ new: (a, b) => b.date - a.date, old: (a, b) => a.date - b.date, big: (a, b) => b.size - a.size }[v.sort]);
 }
 const STATES = { trimmed: ['Trimmed', c => c.trimmed || c.edit?.from || c.edit?.to], edited: ['Edited', c => isEdited(c.edit)], plain: ['Not edited', c => !isEdited(c.edit) && !c.trimmed], shared: ['Shared', c => c.shared?.length] };
 const count = text('');
 const filters = make('button', { icon: 'filter', onclick: () => popover(filters, 'wide', make('h2', { textContent: 'Filter' }),
   make('label', { className: 'stack' }, text('dim', 'Game'), choose('Game', [['', 'All games'], ...[...new Set(library.clips.map(c => c.game))].sort().map(g => [g, g])], view.game, v => { view.game = v; fill(); })),
-  make('label', { className: 'stack' }, text('dim', 'Recorded by'), choose('Recorded by', [['', 'Either'], ['own', 'RustySteel'], ['gg', 'SteelSeries Moments']], view.source, v => { view.source = v; fill(); })),
+  make('label', { className: 'stack' }, text('dim', 'Recorded by'), choose('Recorded by', [['', 'Either'], ['own', 'RustySteel'], ['auto', 'Auto-clipping'], ['gg', 'SteelSeries Moments']], view.source, v => { view.source = v; fill(); })),
   make('label', { className: 'stack' }, text('dim', 'Tag'), choose('Tag', [['', 'All tags'], ...[...new Set(library.clips.flatMap(c => c.tags || []))].sort().map(t => [t, t])], view.tag, v => { view.tag = v; fill(); })),
   make('label', { className: 'stack' }, text('dim', 'State'), choose('State', [['', 'All'], ...Object.entries(STATES).map(([k, [n]]) => [k, n])], view.state, v => { view.state = v; fill(); })),
   make('label', { className: 'row' }, make('div', {}, make('h3', { textContent: 'Only with a star' })), toggle('Only with a star', view.starred, v => { view.starred = v; fill(); }))) }, 'Filter');

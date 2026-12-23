@@ -3,6 +3,7 @@
 mod app;
 mod autostart;
 mod children;
+mod chime;
 mod overlay;
 mod programs;
 mod routes;

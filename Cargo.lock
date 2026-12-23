@@ -2415,6 +2415,7 @@ version = "0.1.0"
 dependencies = [
  "rustysteel-common",
  "rustysteel-media",
+ "serde_json",
  "windows",
  "windows-core",
  "winresource",

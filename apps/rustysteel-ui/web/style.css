@@ -328,10 +328,16 @@ main > section { height: 100%; overflow: hidden auto; padding: 24px 32px 32px; s
 .empty button { margin-top: 12px; }
 
 /* Moments */
-.capture { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; margin-bottom: 24px; }
+.capture { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 8px; margin-bottom: 24px; }
 .capture > * { height: 52px; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .capture > div { gap: 14px; padding: 0 8px 0 16px; font-weight: 600; }
 .capture > div button { margin-left: auto; }
+.capture > .auto { gap: 4px; padding: 0 16px 0 4px; }
+.auto > button { border: 0; background: none; padding: 0 12px; gap: 6px; }
+.rules { max-height: 80vh; overflow: auto; }
+.rules section { display: grid; gap: 10px; }
+.picker > .buttons { margin: 0; padding: 12px 16px 16px; }
+.long { max-height: 50vh; overflow: auto; }
 .capture > button { padding: 0 16px; font-weight: 500; }
 .capture > button:hover { background: var(--hover); }
 .capture .facts { gap: 0; }
@@ -417,6 +423,16 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .options .two .dim { font-size: 12px; line-height: 16px; font-weight: 400; }
 .starred { margin-left: auto; display: flex; }
 .starred .icon { width: 16px; height: 16px; fill: currentColor; }
+
+/* The clips of a match */
+.review[open] { height: fit-content; max-height: 84vh; overflow: hidden; }
+.match { overflow: auto; border-top: 1px solid var(--line); }
+.match .row { gap: 12px; padding: 10px 20px 10px 24px; }
+.match .row > div { flex: 1; min-width: 0; }
+.match .shot { position: relative; flex: none; width: 112px; height: 63px; padding: 0; overflow: hidden; background: #000; }
+.match .shot img { width: 100%; height: 100%; object-fit: cover; }
+.match .shot time { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; border-radius: 4px; background: #000b; color: #fff; font-size: 12px; line-height: 18px; }
+.match .off > :not(input) { opacity: .4; }
 
 /* Settings */
 #settings > div { max-width: 760px; }

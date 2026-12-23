@@ -122,6 +122,55 @@ impl AacEncoder {
     }
 }
 
+/// Silent blocks after which the encoder has nothing left of what came before
+const SETTLED: u32 = 8;
+
+/// An encoder that rests while nothing is heard. Silent packets are all alike, so the last one is used again.
+pub struct SteadyEncoder {
+    enc: AacEncoder,
+    last: Option<Packet>,
+    quiet: u32,
+    first: i64,
+    count: i64,
+}
+
+impl SteadyEncoder {
+    /// As for `AacEncoder`
+    pub fn new(kbps: u32) -> Result<(Self, IMFMediaType)> {
+        let (enc, ty) = AacEncoder::new(kbps)?;
+        let steady = Self {
+            enc,
+            last: None,
+            quiet: 0,
+            first: 0,
+            count: 0,
+        };
+        Ok((steady, ty))
+    }
+
+    pub fn push(&mut self, block: &[[i16; 2]], time: i64, mut f: impl FnMut(Packet)) -> Result<()> {
+        let still = block.iter().all(|s| *s == [0; 2]);
+        self.quiet = if still { self.quiet + 1 } else { 0 };
+        let again = self.last.clone().filter(|_| self.quiet > SETTLED);
+        let (last, first, count) = (&mut self.last, &mut self.first, &mut self.count);
+        let mut send = |mut p: Packet| {
+            if *count == 0 {
+                *first = p.time;
+            }
+            // Counted, because the encoder does not know about the packets that went past it.
+            p.time = *first + *count * BLOCK as i64 * SECOND / RATE;
+            *count += 1;
+            *last = Some(p.clone());
+            f(p);
+        };
+        match again {
+            Some(p) => send(p),
+            None => self.enc.encode(block, time, send)?,
+        }
+        Ok(())
+    }
+}
+
 /// The format box of an AAC track of an MP4 file: 48 kHz, stereo, Low Complexity
 pub fn aac_entry(kbps: u32) -> Vec<u8> {
     let config = [0x11, 0x90];
@@ -500,5 +549,28 @@ mod tests {
         tape.add(&clip, 60_000, &mut mix, |_| 1.0).unwrap();
         assert!(mix.iter().all(|f| *f == [0.0; 2]));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_resting_encoder_leaves_no_gap() {
+        crate::start().unwrap();
+        let block = |n: usize| -> Vec<[i16; 2]> {
+            let loud = !(20..80).contains(&n);
+            let at = |i: usize| ((((n * BLOCK + i) as f32) * 0.06).sin() * 9000.0) as i16;
+            (0..BLOCK).map(|i| if loud { [at(i); 2] } else { [0; 2] }).collect()
+        };
+        let (mut plain, mut steady) = (AacEncoder::new(192).unwrap().0, SteadyEncoder::new(192).unwrap().0);
+        let (mut a, mut b) = (vec![], vec![]);
+        for n in 0..100 {
+            let time = n as i64 * BLOCK as i64 * SECOND / RATE;
+            plain.encode(&block(n), time, |p| a.push(p)).unwrap();
+            steady.push(&block(n), time, |p| b.push(p)).unwrap();
+        }
+        assert_eq!(a.len(), b.len());
+        for (n, (a, b)) in a.iter().zip(&b).enumerate() {
+            assert!((a.time - b.time).abs() < 100, "packet {n} at {} and {}", a.time, b.time);
+            // Silent packets only differ in what fills them up to the bit rate.
+            assert!(a.data.len().abs_diff(b.data.len()) < 32 || n > 80, "packet {n}");
+        }
     }
 }

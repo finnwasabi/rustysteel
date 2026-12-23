@@ -688,6 +688,7 @@ fn encode_head(piece: &Piece, track: &Track, packets: &[mp4::Packet]) -> io::Res
     let card = Card::new()?;
     let fps = pace(track);
     let e = Encoding {
+        codec: gpu::Codec::H264,
         size: track.size,
         fps,
         // Twice as much as the clip has, so that nobody sees where it starts
@@ -833,6 +834,7 @@ fn encode(job: &Job, pieces: &[Piece], plan: &Plan, out: &Path, progress: &mut d
     let time = |n: i64| (n as i128 * (SECOND * den) as i128 / num as i128) as i64;
     let count = ((length as i128 * num as i128 + (SECOND * den / 2) as i128) / (SECOND * den) as i128).max(1) as i64;
     let e = Encoding {
+        codec: gpu::Codec::H264,
         size: plan.size,
         fps: plan.fps,
         kbps: plan.kbps,

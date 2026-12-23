@@ -10,13 +10,14 @@ use crate::{
 };
 use rustysteel_audio::device::Com;
 use rustysteel_common::{
+    clips,
     config::{self, Config},
     hotkey,
     ipc::{Conn, Request, Response, Role, Server, Status},
     log,
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Child,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
@@ -42,6 +43,10 @@ pub struct App {
     save_clip: AtomicBool,
     game: Mutex<Option<String>>,
     last_clip: Mutex<Option<Result<String, String>>>,
+    /// Clips since the last game ended
+    fresh: Mutex<Vec<String>>,
+    /// Clips of the last match that the user has not looked at yet
+    review: Mutex<Vec<String>>,
     sound: Mutex<Sound>,
     /// The game whose preset is in use
     playing: Mutex<Option<Seen>>,
@@ -78,6 +83,8 @@ impl App {
             save_clip: AtomicBool::new(false),
             game: Mutex::new(None),
             last_clip: Mutex::new(None),
+            fresh: Mutex::default(),
+            review: Mutex::default(),
         }
     }
 
@@ -403,6 +410,30 @@ impl App {
         })
     }
 
+    /// Turns the recording on or off, or that of the desktop, and says so on the screen.
+    pub fn flip_recording(&self, desktop: bool) {
+        let mut c = self.config();
+        let (on, what) = if desktop {
+            (&mut c.capture.desktop, "Desktop recording")
+        } else {
+            (&mut c.capture.enabled, "Recording")
+        };
+        *on = !*on;
+        let title = format!("{what} is {}", if *on { "on" } else { "off" });
+        let look = c.general.clone();
+        match self.set_config(c) {
+            Ok(()) => overlay::show(
+                Note::Clip {
+                    title,
+                    detail: "Moments".into(),
+                    good: true,
+                },
+                &look,
+            ),
+            Err(e) => log!("settings not saved: {e}"),
+        }
+    }
+
     pub fn restart_capture(&self) {
         self.restart_capture.store(true, SeqCst);
     }
@@ -441,6 +472,7 @@ impl App {
             capture_restarts: self.capture_restarts.load(SeqCst),
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
+            review: lock(&self.review).clone(),
             sound: lock(&self.sound).status(),
             sonar: switcher::sonar_runs(),
             profile: lock(&self.playing).as_ref().map(|s| s.game.clone()),
@@ -463,7 +495,7 @@ impl App {
         });
     }
 
-    fn talk(&self, mut conn: Conn) {
+    fn talk(self: &Arc<Self>, mut conn: Conn) {
         let mut role = None;
         loop {
             let req = match conn.receive() {
@@ -505,13 +537,32 @@ impl App {
                     *lock(&self.game) = game;
                     Response::Ok
                 }
-                Request::ClipSaved { result } => {
+                Request::ClipSaved { result, title } => {
                     log!("clip: {result:?}");
                     let config = self.config();
                     if config.capture.notify {
-                        tray::tell_clip(&result, &config.general);
+                        tray::tell_clip(&result, &config.general, config.capture.notify_volume);
+                    }
+                    if let (Ok(path), Some(title)) = (&result, title) {
+                        self.keep_automatic(path, title, config.capture.auto.keep);
+                    }
+                    if let (Ok(path), true) = (&result, lock(&self.game).as_deref() != Some("Desktop")) {
+                        lock(&self.fresh).push(path.clone());
                     }
                     *lock(&self.last_clip) = Some(result);
+                    Response::Ok
+                }
+                Request::GameOver { pid } => {
+                    let app = self.clone();
+                    std::thread::spawn(move || app.game_over(pid));
+                    Response::Ok
+                }
+                Request::Reviewed => {
+                    lock(&self.review).clear();
+                    Response::Ok
+                }
+                Request::Tell { title, detail } => {
+                    overlay::show(Note::Clip { title, detail, good: true }, &self.config().general);
                     Response::Ok
                 }
                 Request::Mixer => {
@@ -546,6 +597,50 @@ impl App {
                 break;
             }
         }
+    }
+
+    /// Writes down why a clip was made, and sends the oldest automatic ones away when there are more than `keep`.
+    /// Shows the clips of a match. Some games close their window and open another one, so this waits until the game itself is gone.
+    fn game_over(&self, pid: u32) {
+        let until = Instant::now() + MAX_DELAY;
+        while switcher::exists(pid) {
+            if Instant::now() > until || self.stopping.load(SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let mut clips = std::mem::take(&mut *lock(&self.fresh));
+        clips.retain(|c| Path::new(c).exists());
+        if clips.is_empty() || !self.config().capture.review {
+            return;
+        }
+        *lock(&self.review) = clips;
+        if let Err(e) = self.open_ui() {
+            log!("window not opened: {e}");
+        }
+    }
+
+    fn keep_automatic(&self, path: &str, title: String, keep: u32) {
+        let noted = clips::edit(&self.dir, Path::new(path), |n| {
+            n.title = title;
+            n.auto = true;
+        });
+        if let Err(e) = noted {
+            return log!("clip title not saved: {e}");
+        }
+        if keep == 0 {
+            return;
+        }
+        let old = clips::too_many(&self.dir, keep as usize);
+        // On its own thread, because the shell can take its time.
+        std::thread::spawn(move || {
+            for clip in old {
+                match clips::recycle(&clip) {
+                    Ok(()) => log!("old automatic clip moved to the recycle bin: {}", clip.display()),
+                    Err(e) => log!("{}: {e}", clip.display()),
+                }
+            }
+        });
     }
 
     fn capture_should_stop(&self, role: Option<Role>) -> bool {

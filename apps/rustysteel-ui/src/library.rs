@@ -1,6 +1,10 @@
 //! The clips on disk. Titles and stars are kept in `clips.json` beside the settings, the clips themselves are not changed.
 use crate::editor;
-use rustysteel_common::{config::Capture, data_dir, log};
+use rustysteel_common::{
+    clips::{self, Note, Share},
+    config::Capture,
+    data_dir, log,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -25,11 +29,9 @@ use windows::{
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
         UI::Shell::{
             Common::COMDLG_FILTERSPEC,
-            FileOpenDialog, FileOperation, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation, IFileSaveDialog, IShellItem,
-            IShellItemImageFactory,
+            FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, IShellItemImageFactory,
             PropertiesSystem::{IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT},
-            SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SIGDN_FILESYSPATH,
-            SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+            SHCreateItemFromParsingName, SIGDN_FILESYSPATH, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
         },
         UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO},
     },
@@ -37,36 +39,6 @@ use windows::{
 
 /// Most that one answer of the player carries
 const PIECE: u64 = 4 << 20;
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-struct Note {
-    #[serde(skip_serializing_if = "String::is_empty")]
-    title: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    starred: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    description: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    tags: Vec<String>,
-    /// Made by saving a trim
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    trimmed: bool,
-    /// Where it was given to, newest last
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    shared: Vec<Share>,
-    /// What the editor changed: trim, sound, pictures. Only the page knows what is in it.
-    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
-    edit: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-struct Share {
-    site: String,
-    /// Milliseconds since 1970
-    time: u64,
-}
 
 /// Changes of a note. What is missing stays as it is.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -144,55 +116,30 @@ impl Drop for Com {
     }
 }
 
-fn notes_file() -> PathBuf {
-    data_dir().join("clips.json")
-}
-
-fn notes() -> HashMap<String, Note> {
-    match fs::read(notes_file()) {
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-            log!("clips.json: {e}");
-            HashMap::new()
-        }),
-        Err(_) => HashMap::new(),
-    }
-}
-
 /// Changes the note of a clip.
 pub fn annotate(path: &Path, what: Patch) -> io::Result<()> {
-    // Read, changed and written as one, or two quick changes would lose one.
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let path = path.display().to_string();
-    let mut all = notes();
-    let note = all.entry(path.clone()).or_default();
-    if let Some(t) = what.title {
-        note.title = t.trim().to_string();
-    }
-    if let Some(d) = what.description {
-        note.description = d.trim().to_string();
-    }
-    if let Some(site) = what.shared {
-        let time = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        note.shared.push(Share {
-            site,
-            time: time.as_millis() as u64,
-        });
-    }
-    note.starred = what.starred.unwrap_or(note.starred);
-    note.trimmed = what.trimmed.unwrap_or(note.trimmed);
-    note.tags = what.tags.unwrap_or(std::mem::take(&mut note.tags));
-    note.edit = what.edit.unwrap_or(std::mem::take(&mut note.edit));
-    if note.edit.as_object().is_some_and(|e| e.is_empty()) {
-        note.edit = serde_json::Value::Null;
-    }
-    if *note == Note::default() {
-        all.remove(&path);
-    }
-    // Another file first, so a crash cannot leave half of it.
-    let part = notes_file().with_extension("part");
-    fs::write(&part, serde_json::to_vec_pretty(&all)?)?;
-    fs::rename(part, notes_file())
+    clips::edit(&data_dir(), path, |note| {
+        if let Some(t) = what.title {
+            note.title = t.trim().to_string();
+        }
+        if let Some(d) = what.description {
+            note.description = d.trim().to_string();
+        }
+        if let Some(site) = what.shared {
+            let time = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            note.shared.push(Share {
+                site,
+                time: time.as_millis() as u64,
+            });
+        }
+        note.starred = what.starred.unwrap_or(note.starred);
+        note.trimmed = what.trimmed.unwrap_or(note.trimmed);
+        note.tags = what.tags.unwrap_or(std::mem::take(&mut note.tags));
+        note.edit = what.edit.unwrap_or(std::mem::take(&mut note.edit));
+        if note.edit.as_object().is_some_and(|e| e.is_empty()) {
+            note.edit = serde_json::Value::Null;
+        }
+    })
 }
 
 pub fn id(path: &Path) -> String {
@@ -233,8 +180,8 @@ impl Library {
     pub fn list(&self, videos: &Path, config: &Capture) -> Listing {
         let own = folder(videos, config);
         let gg = videos.join("SteelSeries Moments");
-        let notes = notes();
-        let mut clips = vec![];
+        let notes = clips::notes(&data_dir());
+        let mut found = vec![];
         let mut known = HashMap::new();
         for (folder, is_gg) in [(&own, false), (&gg, true)] {
             if is_gg && (!config.show_gg_clips || gg == own) {
@@ -251,7 +198,7 @@ impl Library {
                 let id = id(&path);
                 let note = notes.get(&path.display().to_string()).cloned().unwrap_or_default();
                 let time = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
-                clips.push(Clip {
+                found.push(Clip {
                     id: id.clone(),
                     path: path.display().to_string(),
                     name,
@@ -264,14 +211,14 @@ impl Library {
             }
         }
         *self.known() = known;
-        clips.sort_by_key(|c| std::cmp::Reverse(c.time));
+        found.sort_by_key(|c| std::cmp::Reverse(c.time));
         let there = own.ancestors().find(|p| p.exists()).unwrap_or(&own);
         let (mut free, mut total) = (0, 0);
         // SAFETY: the path ends with a zero and the numbers live through the call.
         let _ = unsafe { GetDiskFreeSpaceExW(PCWSTR(wide(there).as_ptr()), Some(&mut free), Some(&mut total), None) };
         Listing {
             folder: own.display().to_string(),
-            clips,
+            clips: found,
             free,
             total,
         }
@@ -297,8 +244,7 @@ impl Library {
 
     /// Moves a clip to the recycle bin. Fails, instead of deleting for good, where there is no bin.
     pub fn delete(&self, id: &str) -> io::Result<()> {
-        let _com = Com::new()?;
-        recycle(&self.path(id)?)?;
+        clips::recycle(&self.path(id)?)?;
         self.known().remove(id);
         Ok(())
     }
@@ -344,22 +290,6 @@ impl Library {
         r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, page);
         r
     }
-}
-
-/// Needs COM on this thread.
-fn recycle(path: &Path) -> io::Result<()> {
-    // SAFETY: plain COM calls on objects that live through this block, the path ends with a zero.
-    unsafe {
-        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE)?;
-        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None)?;
-        op.DeleteItem(&item, None)?;
-        op.PerformOperations()?;
-        if op.GetAnyOperationsAborted()?.as_bool() || path.exists() {
-            return Err(io::Error::other("Windows did not move the clip to the recycle bin"));
-        }
-    }
-    Ok(())
 }
 
 /// Opens the folder with the file selected.
@@ -530,7 +460,7 @@ pub fn save_as(owner: HWND, folder: &Path, name: &str) -> io::Result<Option<Path
         let Some(path) = chosen(&d.cast()?, owner)? else { return Ok(None) };
         if path.exists() {
             // The dialog asked already. The bin keeps the old file.
-            recycle(&path)?;
+            clips::recycle(&path)?;
         }
         Ok(Some(path))
     }

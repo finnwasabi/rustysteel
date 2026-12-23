@@ -1,6 +1,7 @@
 //! Tray icon and its menu, on a hidden window. Runs the main thread's message loop.
 use crate::{
     app::App,
+    chime,
     overlay::{self, Note},
 };
 use rustysteel_common::{config::General, hotkey, log};
@@ -16,7 +17,6 @@ use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
@@ -42,6 +42,9 @@ const MUTE: usize = 2;
 /// Numbers of their own
 const NEXT_OUTPUT: usize = 90;
 const PREVIOUS_OUTPUT: usize = 91;
+/// Recording as a whole, and recording the desktop
+const RECORD: usize = 92;
+const DESKTOP: usize = 95;
 /// From here on, the desktop and then each game profile
 const PROFILES: usize = 100;
 /// Milliseconds between two looks at the hotkeys and the unsaved volume
@@ -68,7 +71,7 @@ pub fn quit() {
 }
 
 /// Says that a clip was saved, or why not. Safe to call from any thread.
-pub fn tell_clip(result: &std::result::Result<String, String>, look: &General) {
+pub fn tell_clip(result: &std::result::Result<String, String>, look: &General, volume: f32) {
     let note = match result {
         Ok(path) => Note::Clip {
             title: "Clip saved".into(),
@@ -83,9 +86,7 @@ pub fn tell_clip(result: &std::result::Result<String, String>, look: &General) {
     };
     overlay::show(note, look);
     // Heard in exclusive full screen too, where no other window can be seen.
-    let sound = if result.is_ok() { w!("SystemAsterisk") } else { w!("SystemHand") };
-    // SAFETY: the sound name is static.
-    let _ = unsafe { PlaySoundW(sound, None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
+    chime::play(result.is_ok(), volume);
 }
 
 pub fn run(app: &Arc<App>) -> Result<()> {
@@ -177,6 +178,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             if let Some(app) = find(&|s| Some(s.app.clone())) {
                 let channel = wp.0 as u32 / 3;
                 match wp.0 % 3 {
+                    _ if wp.0 == RECORD || wp.0 == DESKTOP => app.flip_recording(wp.0 == DESKTOP),
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
                     // Away from the message loop: looking for devices can take a moment.
                     _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(wp.0 == NEXT_OUTPUT))),
@@ -214,6 +216,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
 fn hotkeys(hwnd: HWND) {
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
+        let capture = s.app.config().capture;
         let c = s.app.config().sound;
         let all = [
             (0, c.master_up, c.master_down, c.master_mute),
@@ -229,11 +232,16 @@ fn hotkeys(hwnd: HWND) {
         let profiles = std::iter::once(c.profiles.desktop_key).chain(games).enumerate();
         let all = all.chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output)]);
         let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
+        all.extend([(RECORD, capture.hotkey), (DESKTOP, capture.desktop_hotkey)]);
         // Profiles that are gone leave their key behind.
         let gone = s.keys.keys().filter(|k| all.iter().all(|(id, _)| id != *k));
         all.extend(gone.map(|k| (*k, String::new())).collect::<Vec<_>>());
         for (id, text) in all {
-            let text = if c.enabled { text } else { String::new() };
+            let text = if c.enabled || id == RECORD || id == DESKTOP {
+                text
+            } else {
+                String::new()
+            };
             if s.keys.get(&id).map_or("", |k| k) == text {
                 continue;
             }

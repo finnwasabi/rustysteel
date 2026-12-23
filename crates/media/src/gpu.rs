@@ -1,6 +1,6 @@
 //! Hardware encoding and scaling. Pictures stay in the memory of the graphics card.
 use crate::mf::{self, Packet};
-use std::mem::ManuallyDrop;
+use std::{cell::RefCell, mem::ManuallyDrop};
 use windows::{
     core::{Error, Interface, Result, BOOL, GUID, HSTRING},
     Win32::{
@@ -76,8 +76,16 @@ pub enum Rate {
     Variable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Codec {
+    H264,
+    Hevc,
+    Av1,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Encoding {
+    pub codec: Codec,
     pub size: Size,
     /// Frames per second, as a fraction
     pub fps: (u32, u32),
@@ -85,17 +93,22 @@ pub struct Encoding {
     /// Frames from one key frame to the next
     pub key_every: u32,
     pub rate: Rate,
-    /// High profile, or Main
+    /// High profile of H.264, or Main
     pub high: bool,
 }
 
-/// The hardware encoder for H.264. `refused` hears of options that it does not know.
+/// The hardware encoder for a codec. `refused` hears of options that it does not know.
 pub fn encoder(manager: &IMFDXGIDeviceManager, e: &Encoding, refused: impl Fn(String)) -> Result<IMFTransform> {
     // SAFETY: plain Media Foundation calls. The list is freed as documented, and its members are owned here.
     unsafe {
+        let codec = match e.codec {
+            Codec::H264 => MFVideoFormat_H264,
+            Codec::Hevc => MFVideoFormat_HEVC,
+            Codec::Av1 => MFVideoFormat_AV1,
+        };
         let wanted = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
-            guidSubtype: MFVideoFormat_H264,
+            guidSubtype: codec,
         };
         let (mut list, mut n) = (std::ptr::null_mut(), 0);
         MFTEnumEx(
@@ -107,7 +120,7 @@ pub fn encoder(manager: &IMFDXGIDeviceManager, e: &Encoding, refused: impl Fn(St
             &mut n,
         )?;
         if list.is_null() || n == 0 {
-            return Err(Error::new(MF_E_NOT_FOUND, "no hardware encoder for H.264"));
+            return Err(Error::new(MF_E_NOT_FOUND, format!("no hardware encoder for {:?}", e.codec)));
         }
         let mut found: Vec<IMFActivate> = std::slice::from_raw_parts_mut(list, n as usize)
             .iter_mut()
@@ -158,10 +171,12 @@ pub fn encoder(manager: &IMFDXGIDeviceManager, e: &Encoding, refused: impl Fn(St
             t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
             Ok(t)
         };
-        let output = ty(&MFVideoFormat_H264)?;
+        let output = ty(&codec)?;
         output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-        let profile = if e.high { eAVEncH264VProfile_High } else { eAVEncH264VProfile_Main };
-        output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+        if e.codec == Codec::H264 {
+            let profile = if e.high { eAVEncH264VProfile_High } else { eAVEncH264VProfile_Main };
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+        }
         enc.SetOutputType(0, &output, 0)?;
         enc.SetInputType(0, &ty(&MFVideoFormat_NV12)?, 0)?;
         Ok(enc)
@@ -400,7 +415,17 @@ pub struct Scaler {
 }
 
 /// The way from one size and format to another
-pub struct Path(ID3D11VideoProcessorEnumerator, ID3D11VideoProcessor);
+pub struct Path(ID3D11VideoProcessorEnumerator, ID3D11VideoProcessor, RefCell<Views>);
+
+/// Made once for each texture, because a recording uses the same few for hours
+#[derive(Default)]
+struct Views {
+    from: Vec<(ID3D11Texture2D, u32, ID3D11VideoProcessorInputView)>,
+    to: Vec<(ID3D11Texture2D, u32, ID3D11VideoProcessorOutputView)>,
+}
+
+/// How many are kept. The encoder's pool has at most 24 textures.
+const VIEWS: usize = 24;
 
 impl Scaler {
     pub fn new(dev: &ID3D11Device, ctx: &ID3D11DeviceContext) -> Result<Self> {
@@ -438,7 +463,7 @@ impl Scaler {
             c.VideoProcessorSetStreamColorSpace1(&p, 0, from.1);
             c.VideoProcessorSetOutputColorSpace1(&p, to.1);
             c.VideoProcessorSetStreamAutoProcessingMode(&p, 0, false); // no driver "enhancements"
-            Ok(Path(e, p))
+            Ok(Path(e, p, RefCell::default()))
         }
     }
 
@@ -452,9 +477,18 @@ impl Scaler {
         }
     }
 
+    /// For pictures of a screen that stands on its side: turned clockwise by `quarters`. The part that is taken is counted before that.
+    pub fn turn(&self, path: &Path, quarters: i32) {
+        // SAFETY: plain call.
+        unsafe {
+            self.ctx
+                .VideoProcessorSetStreamRotation(&path.1, 0, quarters > 0, D3D11_VIDEO_PROCESSOR_ROTATION(quarters))
+        };
+    }
+
     /// Textures of a decoder come as a stack, so each one has a number in it.
     pub fn run(&self, path: &Path, from: (&ID3D11Texture2D, u32), to: (&ID3D11Texture2D, u32)) -> Result<()> {
-        let (mut iv, mut ov) = (None, None);
+        let mut views = path.2.borrow_mut();
         let id = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
             Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
@@ -477,14 +511,35 @@ impl Scaler {
                 ArraySize: 1,
             };
         }
-        // SAFETY: the views belong to the device of the processor and are released here.
+        // SAFETY: the views belong to the device of the processor.
         unsafe {
-            self.dev.CreateVideoProcessorInputView(from.0, &path.0, &id, Some(&mut iv))?;
-            self.dev.CreateVideoProcessorOutputView(to.0, &path.0, &od, Some(&mut ov))?;
-            let ov = ov.ok_or(E_FAIL)?;
+            let known = views.from.iter().find(|v| (&v.0, v.1) == from).map(|v| v.2.clone());
+            let iv = match known {
+                Some(v) => v,
+                None => {
+                    let mut v = None;
+                    self.dev.CreateVideoProcessorInputView(from.0, &path.0, &id, Some(&mut v))?;
+                    let v = v.ok_or(E_FAIL)?;
+                    views.from.truncate(VIEWS - 1);
+                    views.from.insert(0, (from.0.clone(), from.1, v.clone()));
+                    v
+                }
+            };
+            let known = views.to.iter().find(|v| (&v.0, v.1) == to).map(|v| v.2.clone());
+            let ov = match known {
+                Some(v) => v,
+                None => {
+                    let mut v = None;
+                    self.dev.CreateVideoProcessorOutputView(to.0, &path.0, &od, Some(&mut v))?;
+                    let v = v.ok_or(E_FAIL)?;
+                    views.to.truncate(VIEWS - 1);
+                    views.to.insert(0, (to.0.clone(), to.1, v.clone()));
+                    v
+                }
+            };
             let mut s = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: BOOL(1),
-                pInputSurface: ManuallyDrop::new(iv),
+                pInputSurface: ManuallyDrop::new(Some(iv)),
                 ..Default::default()
             };
             let r = self.ctx.VideoProcessorBlt(&path.1, &ov, 0, std::slice::from_ref(&s));
@@ -510,6 +565,7 @@ mod tests {
         crate::start().unwrap();
         let Ok((dev, _)) = device() else { return };
         let e = Encoding {
+            codec: Codec::H264,
             size: (640, 360),
             fps: (60, 1),
             kbps: 4000,

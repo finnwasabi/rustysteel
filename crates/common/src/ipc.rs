@@ -54,6 +54,20 @@ pub enum Request {
     /// Sent by the capture process after a save.
     ClipSaved {
         result: Result<String, String>,
+        /// What happened, for clips that were saved automatically
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Sent by the capture process when the window of a game is gone
+    GameOver {
+        pid: u32,
+    },
+    /// The user has seen the clips of the last match.
+    Reviewed,
+    /// Sent by the capture process: a short message for the screen
+    Tell {
+        title: String,
+        detail: String,
     },
     /// Volumes and meters for the mixer
     Mixer,
@@ -194,6 +208,9 @@ pub struct Status {
     pub capture_restarts: u32,
     pub game: Option<String>,
     pub last_clip: Option<Result<String, String>>,
+    /// Clips of the match that has just ended, until they were looked at
+    #[serde(default)]
+    pub review: Vec<String>,
     /// `None` while the sound path is off
     pub sound: Option<Sound>,
     /// `exe` of the game whose profile is in use, `None` on the desktop

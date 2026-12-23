@@ -81,6 +81,16 @@ fn open_folder(folder: &str) -> Result<(), String> {
     text(library::open_folder(folder))
 }
 
+/// Windows' name of each screen, with its size and whether it is the main one
+#[tauri::command]
+fn screens(window: WebviewWindow) -> Vec<(String, u32, u32, bool)> {
+    let main = window.primary_monitor().ok().flatten().and_then(|m| m.name().cloned());
+    let all = window.available_monitors().unwrap_or_default();
+    all.iter()
+        .filter_map(|m| Some((m.name()?.clone(), m.size().width, m.size().height, m.name() == main.as_ref())))
+        .collect()
+}
+
 #[tauri::command(async)]
 fn program_icon(path: &str) -> Result<tauri::ipc::Response, String> {
     text(library::icon(path)).map(tauri::ipc::Response::new)
@@ -220,8 +230,8 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
         "show" if std::env::var_os("RUSTYSTEEL_UNSEEN").is_some() => window
             .set_position(tauri::PhysicalPosition::new(-20_000, 0))
             .and_then(|()| window.hwnd())
-            // SAFETY: the window is ours and alive.
             .map(|h| {
+                // SAFETY: the window is ours and alive.
                 let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
             }),
         "show" => window.show().and_then(|()| window.set_focus()),
@@ -269,6 +279,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             ask,
             clips,
+            screens,
             clip_details,
             edit_clip,
             delete_clip,
