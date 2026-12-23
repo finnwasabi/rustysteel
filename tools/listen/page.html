@@ -1,0 +1,48 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Bài nghe mù surround</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#000;color:#eee;font:16px/1.5 "Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:32px 20px}h1{font-size:26px;margin:0 0 8px}h2{font-size:20px;margin:0 0 8px}p{color:#aaa;margin:0 0 16px}
+button,select{font:inherit;color:#eee;background:#141414;border:1px solid #333;border-radius:8px;padding:10px 16px;cursor:pointer}
+button:hover{border-color:#777}button:focus-visible,select:focus-visible{outline:2px solid #fff;outline-offset:2px}button.on{background:#fff;color:#000}button:disabled{opacity:.35;cursor:default}
+section{display:none}section.now{display:block}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 16px}input[type=range]{accent-color:#fff;flex:1}
+#ring{position:relative;width:min(540px,100%);aspect-ratio:1;margin:8px auto 20px;border:1px solid #222;border-radius:50%}
+#ring button{position:absolute;transform:translate(-50%,-50%);width:108px;padding:12px 4px}#ring #play{left:50%;top:50%;width:112px;height:112px;border-radius:50%;background:#fff;color:#000;font-weight:600}
+table{border-collapse:collapse;width:100%;margin-bottom:20px}td,th{border-bottom:1px solid #222;padding:8px 6px;text-align:left}#err{color:#ff8a8a}
+</style><main><p id="err" role="alert"></p>
+<section id="s0"><h1>Bài nghe mù surround</h1><p>Đeo tai nghe, đúng bên trái và phải. Khoảng 6 phút. Bạn không biết đang nghe bản nào, cuối bài mới hiện.</p>
+<div class="row"><label for="dev">Phát ra</label><select id="dev"></select></div>
+<div class="row"><label for="vol">Âm lượng</label><input id="vol" type="range" min="0" max="1" step="0.01"></div>
+<p>Bấm thử vài hướng, chỉnh cho vừa tai.</p><div class="row" id="ex"></div><button id="go" class="on">Bắt đầu</button></section>
+<section id="s1"><h2>Phần 1: tiếng ở đâu?</h2><p>Nghe rồi bấm vào hướng bạn thấy. Phân vân thì chọn theo cảm giác đầu tiên. <span id="n"></span></p><div id="ring"><button id="play">Nghe lại</button></div>
+<div class="row"><button id="undo">Sửa câu trước</button></div></section>
+<section id="s2"><h2 id="title"></h2><p id="ask"></p><div class="row" id="abc"></div><p>Chuyển qua lại lúc đang phát được. Hay nhất:</p><div class="row" id="best"></div><p>Dở nhất:</p><div class="row" id="worst"></div>
+<div class="row"><button id="next" class="on">Tiếp</button><label id="own"><input id="file" type="file" accept=".mp3,.wav,.flac,.ogg"></label></div></section>
+<section id="s3"><h2>Xong</h2><p>Kết quả đã lưu trên máy.</p><table id="t"></table><div id="likes"></div></section></main>
+<script>
+const $=i=>document.getElementById(i),dirs=[[2,0,'Trước'],[0,30,'Trước trái'],[6,90,'Trái'],[4,150,'Sau trái'],[5,-150,'Sau phải'],[7,-90,'Phải'],[1,-30,'Trước phải']];
+let st,scenes=[],at=0,pick={};
+const post=async(p,d,raw)=>{const r=await fetch(p,{method:'POST',headers:{'X-Listen':'1'},body:raw?d:JSON.stringify(d||{})});const j=await r.json();$('err').textContent=j.error?'Lỗi: '+j.error:'';if(j.error)throw Error(j.error);return j};
+const show=n=>{for(let i=0;i<4;i++)$('s'+i).classList.toggle('now',i==n)};
+const make=(p,t,f)=>{const b=document.createElement('button');b.textContent=t;b.onclick=f;p.append(b);return b};
+let shot=0;for(const[c,,t]of dirs)make($('ex'),t,()=>post('/example',{channel:c,n:shot++}));
+for(const[c,a,t]of dirs){const b=make($('ring'),t,()=>answer(c));b.style.left=50-43*Math.sin(a*Math.PI/180)+'%';b.style.top=50-43*Math.cos(a*Math.PI/180)+'%'}
+let busy=false;
+async function answer(c){if(busy)return;busy=true;try{st=await post('/answer',{n:st.done,channel:c});await new Promise(r=>setTimeout(r,350));await trial()}finally{busy=false}}
+async function trial(){if(st.done>=st.total)return startScenes();show(1);$('n').textContent=`Câu ${st.done+1}/${st.total}`;$('undo').disabled=!st.done;await post('/trial')}
+$('play').onclick=()=>post('/trial');$('undo').onclick=async()=>{st=await post('/undo');trial()};
+const text={walk:['Bước chân đi vòng quanh','Bản nào nghe rõ tiếng đi vòng ngoài đầu bạn nhất?'],fight:['Đấu súng','Bản nào dễ biết địch ở đâu và nghe thật nhất?'],music:['Nhạc','Bản nào nghe nhạc tự nhiên nhất? Bạn thêm bài của mình ở dưới cũng được.'],song:['Bài của bạn','Bản nào nghe hay nhất?']};
+function startScenes(){scenes=Object.keys(st.scenes).filter(s=>!st.scenes[s]);at=0;scene()}
+function scene(){if(at>=scenes.length)return end();show(2);const s=scenes[at];pick={};$('title').textContent=`Phần 2: ${text[s][0]}`;$('ask').textContent=text[s][1];$('own').hidden=s!='music';
+for(const k of['abc','best','worst'])$(k).textContent='';$('next').disabled=true;
+for(let i=0;i<st.count;i++){const L='ABCDEFGH'[i];const p=make($('abc'),'Nghe '+L,()=>{post('/scene',{name:s,which:i});mark('abc',p)});for(const k of['best','worst']){const b=make($(k),L,()=>{pick[k]=i;mark(k,b);$('next').disabled=pick.best==null||pick.worst==null||pick.best==pick.worst})}}}
+const mark=(p,b)=>{for(const x of $(p).children)x.classList.toggle('on',x==b)};
+$('next').onclick=async()=>{await post('/pick',{name:scenes[at],...pick});await post('/stop');at++;scene()};
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;st=await post('/song',f,true);if(!scenes.includes('song'))scenes.push('song')};
+async function end(){show(3);const r=await post('/result');const cell=(tr,x,h)=>{const d=document.createElement(h?'th':'td');d.textContent=x;tr.append(d)};
+const nm=v=>v=='baseline'?'Sonar':'Của mình, đầu '+v;let tr=$('t').insertRow();for(const x of['Bản','Đúng hướng','Lẫn trước sau','Lệch trung bình'])cell(tr,x,1);
+for(const[v,d]of Object.entries(r.direction)){tr=$('t').insertRow();cell(tr,nm(v));cell(tr,`${d.right}/${d.trials}`);cell(tr,`${d.front_back_wrong}/${d.front_back_trials}`);cell(tr,d.mean_error==null?'':d.mean_error.toFixed(1)+'°')}
+for(const[s,d]of Object.entries(r.liked))if(d.best){const p=document.createElement('p');p.textContent=`${text[s][0]}: hay nhất ${nm(d.best)}, dở nhất ${nm(d.worst)}`;$('likes').append(p)}}
+$('vol').oninput=e=>post('/volume',{value:e.target.value});$('dev').onchange=e=>post('/device',{id:e.target.value});$('go').onclick=trial;
+(async()=>{st=await(await fetch('/state')).json();for(const[i,n]of Object.entries(st.devices)){const o=new Option(n,i);$('dev').add(o);if(st.device==null?n.includes('Headphones'):i==st.device)o.selected=true}
+$('vol').value=st.volume;if(st.device==null)await post('/device',{id:$('dev').value});st.done&&st.done<st.total?trial():st.done?startScenes():show(0)})().catch(e=>$('err').textContent='Lỗi: '+e.message);
+</script></html>
