@@ -33,7 +33,11 @@ pub struct Net {
 fn half(b: u16) -> f32 {
     let size = (b & 0x7fff) as u32;
     // Numbers below the normal range count in steps of 2^-24.
-    let x = if size < 0x400 { size as f32 * 2f32.powi(-24) } else { f32::from_bits((size << 13) + (112 << 23)) };
+    let x = if size < 0x400 {
+        size as f32 * 2f32.powi(-24)
+    } else {
+        f32::from_bits((size << 13) + (112 << 23))
+    };
     if b >> 15 == 1 {
         -x
     } else {
@@ -44,7 +48,10 @@ fn half(b: u16) -> f32 {
 impl Default for Net {
     fn default() -> Self {
         Self {
-            w: PACKED[MATRICES..].chunks_exact(2).map(|b| half(u16::from_le_bytes([b[0], b[1]]))).collect(),
+            w: PACKED[MATRICES..]
+                .chunks_exact(2)
+                .map(|b| half(u16::from_le_bytes([b[0], b[1]])))
+                .collect(),
             fast: is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"),
         }
     }
@@ -142,7 +149,10 @@ impl State {
         p.c0.rotate_left(1);
         p.up8.swap(0, 1);
         p.up32.swap(0, 1);
-        let r = Reader { large: PACKED, small: &net.w };
+        let r = Reader {
+            large: PACKED,
+            small: &net.w,
+        };
         if net.fast {
             // SAFETY: the CPU has both, that was checked when the weights were loaded.
             unsafe { fast(p, &mut self.work, r) }
@@ -259,13 +269,17 @@ fn run<const F: bool>(p: &mut Past, k: &mut Work, mut r: Reader) -> Output {
     let mut filters = [[0.0; COEFS]; BINS];
     grouped::<F, 60>(&x, filters.as_flattened_mut(), r.take(H * 60));
     for (f, y) in filters.iter_mut().enumerate() {
-        let mut a = [0.0; COEFS];
-        for (x, w) in p.c0.iter().zip(time.chunks_exact(COEFS * C / 2)) {
-            let (one, two) = x[f].split_at(C / 2);
-            for (o, w) in w.chunks_exact(C / 2).enumerate() {
-                a[o] += dot::<F>(if o < COEFS / 2 { one } else { two }, w);
+        let a: [f32; COEFS] = std::array::from_fn(|o| {
+            let mut sum = [0f32; C / 4];
+            for (x, w) in p.c0.iter().zip(time.as_chunks::<{ COEFS * C / 2 }>().0) {
+                let x = &x[f].as_chunks::<{ C / 4 }>().0[o / ORDER * 2..][..2];
+                let w = &w.as_chunks::<{ C / 4 }>().0[o * 2..][..2];
+                for i in 0..C / 4 {
+                    sum[i] = fma::<F>(x[0][i], w[0][i], fma::<F>(x[1][i], w[1][i], sum[i]));
+                }
             }
-        }
+            sum.iter().sum()
+        });
         for (o, y) in y.iter_mut().enumerate() {
             let sum = a.iter().enumerate().fold(bias[o], |s, (i, a)| s + a * point[i * COEFS + o]);
             *y = tanh(*y) + sum.max(0.0);
@@ -307,12 +321,7 @@ fn finish(y: &mut [[f32; C]], bias: &[f32; C]) {
 
 /// Every channel looks at its neighbours in frequency, in the frame before and in this one. Fills the first `M` rows.
 #[inline(always)]
-fn across<const F: bool, const N: usize, const M: usize>(
-    x: [&Rows<N>; 2],
-    y: &mut [[f32; C]],
-    stride: usize,
-    r: &mut Reader,
-) {
+fn across<const F: bool, const N: usize, const M: usize>(x: [&Rows<N>; 2], y: &mut [[f32; C]], stride: usize, r: &mut Reader) {
     let y = &mut y[..M];
     y.fill([0.0; C]);
     for x in x {
@@ -351,7 +360,7 @@ fn mix<const F: bool>(x: &[[f32; C]], y: &mut [[f32; C]], r: &mut Reader) {
     let w = r.take(C * C);
     for (x, y) in x.iter().zip(y.iter_mut()) {
         *y = [0.0; C];
-        columns::<F>(x, w, y);
+        columns::<F, _>(x, w, y);
     }
     finish(y, r.row());
 }
@@ -369,16 +378,15 @@ fn join<const F: bool>(x: &[[f32; C]], y: &mut [[f32; C]], r: &mut Reader) {
 
 /// `y += w x`, with the weights of one input next to each other. Four inputs at a time save most of the traffic of `y`.
 #[inline(always)]
-fn columns<const F: bool>(x: &[f32], w: &[f32], y: &mut [f32]) {
-    let n = y.len();
-    for (x, w) in x.chunks_exact(4).zip(w.chunks_exact(4 * n)) {
-        let (a, w) = w.split_at(n);
-        let (b, w) = w.split_at(n);
-        let (c, d) = w.split_at(n);
-        for ((((y, a), b), c), d) in y.iter_mut().zip(a).zip(b).zip(c).zip(d) {
-            *y = fma::<F>(x[0], *a, fma::<F>(x[1], *b, fma::<F>(x[2], *c, fma::<F>(x[3], *d, *y))));
+fn columns<const F: bool, const N: usize>(x: &[f32], w: &[f32], y: &mut [f32; N]) {
+    let mut sum = *y;
+    for (x, w) in x.chunks_exact(4).zip(w.as_chunks::<N>().0.chunks_exact(4)) {
+        for i in 0..N {
+            let far = fma::<F>(x[2], w[2][i], fma::<F>(x[3], w[3][i], sum[i]));
+            sum[i] = fma::<F>(x[0], w[0][i], fma::<F>(x[1], w[1][i], far));
         }
     }
+    *y = sum;
 }
 
 /// A dense layer cut into independent groups of `O` outputs each.
@@ -386,8 +394,8 @@ fn columns<const F: bool>(x: &[f32], w: &[f32], y: &mut [f32]) {
 fn grouped<const F: bool, const O: usize>(x: &[f32], y: &mut [f32], w: &[f32]) {
     let n = x.len() * O / y.len();
     y.fill(0.0);
-    for ((x, y), w) in x.chunks_exact(n).zip(y.chunks_exact_mut(O)).zip(w.chunks_exact(n * O)) {
-        columns::<F>(x, w, y);
+    for ((x, y), w) in x.chunks_exact(n).zip(y.as_chunks_mut::<O>().0).zip(w.chunks_exact(n * O)) {
+        columns::<F, _>(x, w, y);
     }
 }
 
@@ -443,7 +451,10 @@ fn whole_dot(x: &[i16; H], w: &[u8]) -> i32 {
         for (j, s) in s.iter_mut().enumerate() {
             // SAFETY: `i + j * 16 + 16` is never past `H`, the length of both.
             let (x, w) = unsafe {
-                (_mm256_loadu_si256(x.as_ptr().add(i + j * 16).cast()), _mm_loadu_si128(w.as_ptr().add(i + j * 16).cast()))
+                (
+                    _mm256_loadu_si256(x.as_ptr().add(i + j * 16).cast()),
+                    _mm_loadu_si128(w.as_ptr().add(i + j * 16).cast()),
+                )
             };
             *s = _mm256_add_epi32(*s, _mm256_madd_epi16(x, _mm256_cvtepi8_epi16(w)));
         }

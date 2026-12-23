@@ -19,7 +19,10 @@ fn main() -> std::io::Result<()> {
     }
     let took = start.elapsed().as_secs_f64();
     let seconds = n as f64 / 48_000.0;
-    eprintln!("{seconds:.1} s in {took:.3} s, {:.2} % of a core, longest block {worst:.2} ms", took / seconds * 100.0);
+    eprintln!(
+        "{seconds:.1} s in {took:.3} s, {:.2} % of a core, longest block {worst:.2} ms",
+        took / seconds * 100.0
+    );
     let out: Vec<u8> = y[LATE..LATE + n].iter().flat_map(|v| v[0].to_le_bytes()).collect();
     std::io::stdout().write_all(&out)
 }

@@ -112,10 +112,7 @@ fn main() -> windows::core::Result<()> {
             let part = &x[from..from + 48000];
             let power = part.iter().map(|v| v * v).sum::<f32>();
             let at = |lag: usize| y[from + lag..].iter().zip(part).map(|(a, b)| a * b).sum::<f32>() / power;
-            let best = (0..14400)
-                .map(|l| (at(l), l))
-                .max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
-                .unwrap();
+            let best = (0..14400).map(|l| (at(l), l)).max_by(|a, b| a.0.abs().total_cmp(&b.0.abs())).unwrap();
             println!("gain {} after {} frames", best.0, best.1);
         }
         Ok(())

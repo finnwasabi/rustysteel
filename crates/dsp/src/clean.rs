@@ -71,8 +71,7 @@ impl<const N: usize> Default for Cleaner<N> {
         use std::f32::consts::{FRAC_PI_2, PI};
         let mut planner = RealFftPlanner::new();
         let (forward, back) = (planner.plan_fft_forward(SIZE), planner.plan_fft_inverse(SIZE));
-        let window: [f32; SIZE] =
-            std::array::from_fn(|n| (FRAC_PI_2 * (PI * (n as f32 + 0.5) / SIZE as f32).sin().powi(2)).sin());
+        let window: [f32; SIZE] = std::array::from_fn(|n| (FRAC_PI_2 * (PI * (n as f32 + 0.5) / SIZE as f32).sin().powi(2)).sin());
         let rise = |n: usize| (FRAC_PI_2 * (n as f32 + 0.5) / FADE as f32).sin().powi(2);
         let to = SIZE - TAIL;
         let unwindow = std::array::from_fn(|n| {
