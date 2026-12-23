@@ -114,6 +114,13 @@ impl Policy {
         }
     }
 
+    /// Puts a device back into the lists of Windows.
+    fn show(&self, device: &str) -> Result<()> {
+        let id = HSTRING::from(device);
+        // SAFETY: the string lives through the call.
+        unsafe { (self.table().show)(self.0.as_raw(), PCWSTR(id.as_ptr()), 1).ok() }
+    }
+
     fn set_default(&self, device: &str, role: ERole) -> Result<()> {
         let id = HSTRING::from(device);
         // SAFETY: the string lives through the call.
@@ -161,6 +168,20 @@ fn read(dir: &Path) -> io::Result<Vec<Effect>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e),
     }
+}
+
+/// Switches on a virtual channel that Sonar has hidden, as Sonar does for Aux. The default devices stay as they are.
+/// COM must be ready on this thread.
+pub fn add_channel(name: &str) -> io::Result<()> {
+    let hidden = device::hidden()?.into_iter().find(|d| d.name == name);
+    let d = hidden.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{name} is not there to add")))?;
+    let policy = Policy::new()?;
+    let before = defaults();
+    policy.show(&d.id)?;
+    for (role, id) in before {
+        policy.set_default(&id, role)?;
+    }
+    Ok(())
 }
 
 /// True when Sonar's effect is off because of us.

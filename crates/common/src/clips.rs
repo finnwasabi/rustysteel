@@ -28,6 +28,27 @@ pub struct Note {
     /// Made by auto clipping
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Made by saving a trim
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trimmed: bool,
+    /// Where it was given to, newest last
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<Share>,
+    /// What the editor changed: trim, sound, pictures. Only the page knows what is in it.
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub edit: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Share {
+    pub site: String,
+    /// Milliseconds since 1970
+    pub time: u64,
 }
 
 fn file(dir: &Path) -> PathBuf {

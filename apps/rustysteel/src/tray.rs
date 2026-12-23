@@ -4,7 +4,7 @@ use crate::{
     chime,
     overlay::{self, Note},
 };
-use rustysteel_common::{hotkey, log};
+use rustysteel_common::{config::General, hotkey, log};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -39,6 +39,9 @@ const QUIT: usize = 4;
 const UP: usize = 0;
 const DOWN: usize = 1;
 const MUTE: usize = 2;
+/// Numbers of their own
+const NEXT_OUTPUT: usize = 90;
+const PREVIOUS_OUTPUT: usize = 91;
 /// Recording as a whole, and recording the desktop
 const RECORD: usize = 92;
 const DESKTOP: usize = 95;
@@ -68,7 +71,7 @@ pub fn quit() {
 }
 
 /// Says that a clip was saved, or why not. Safe to call from any thread.
-pub fn tell_clip(result: &std::result::Result<String, String>, theme: &str, volume: f32) {
+pub fn tell_clip(result: &std::result::Result<String, String>, look: &General, volume: f32) {
     let note = match result {
         Ok(path) => Note::Clip {
             title: "Clip saved".into(),
@@ -81,7 +84,7 @@ pub fn tell_clip(result: &std::result::Result<String, String>, theme: &str, volu
             good: false,
         },
     };
-    overlay::show(note, theme);
+    overlay::show(note, look);
     // Heard in exclusive full screen too, where no other window can be seen.
     chime::play(result.is_ok(), volume);
 }
@@ -177,6 +180,8 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 match wp.0 % 3 {
                     _ if wp.0 == RECORD || wp.0 == DESKTOP => app.flip_recording(wp.0 == DESKTOP),
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
+                    // Away from the message loop: looking for devices can take a moment.
+                    _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(wp.0 == NEXT_OUTPUT))),
                     MUTE => app.toggle(channel),
                     n => app.turn(channel, n == UP),
                 }
@@ -225,6 +230,7 @@ fn hotkeys(hwnd: HWND) {
             .flat_map(|(n, up, down, mute)| [(n * 3 + UP, up), (n * 3 + DOWN, down), (n * 3 + MUTE, mute)]);
         let games = c.profiles.games.into_iter().map(|g| g.key);
         let profiles = std::iter::once(c.profiles.desktop_key).chain(games).enumerate();
+        let all = all.chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output)]);
         let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
         all.extend([(RECORD, capture.hotkey), (DESKTOP, capture.desktop_hotkey)]);
         // Profiles that are gone leave their key behind.
@@ -245,7 +251,7 @@ fn hotkeys(hwnd: HWND) {
                 s.keys.remove(&id);
                 let Some((mods, key)) = hotkey::parse(&text) else { continue };
                 // Holding the key, or turning a knob, must repeat.
-                let mods = if id >= PROFILES || id % 3 == MUTE {
+                let mods = if id >= NEXT_OUTPUT || id % 3 == MUTE {
                     mods
                 } else {
                     HOT_KEY_MODIFIERS(mods.0 & !0x4000)

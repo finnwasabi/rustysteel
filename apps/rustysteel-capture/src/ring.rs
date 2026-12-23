@@ -1,19 +1,6 @@
 //! Encoded packets of the last seconds, one queue per track. Times are in 100 ns units on the performance counter clock.
-use std::{collections::VecDeque, sync::Arc};
-
-#[derive(Clone)]
-pub struct Packet {
-    pub data: Arc<[u8]>,
-    pub time: i64,
-    pub duration: i64,
-    pub key: bool,
-}
-
-impl Packet {
-    pub fn end(&self) -> i64 {
-        self.time + self.duration
-    }
-}
+pub use rustysteel_media::mf::Packet;
+use std::collections::VecDeque;
 
 /// Every audio packet is a key packet, so one rule fits both kinds of track.
 #[derive(Default)]

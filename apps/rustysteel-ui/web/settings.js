@@ -1,5 +1,5 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, invoke, make, menu, onRefresh, question, segments, slider, square, state, text, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, invoke, make, menu, onRefresh, question, refresh, segments, slider, square, state, text, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
 let heads, outputs, screens = [], filled;
@@ -10,7 +10,14 @@ export async function show() {
   draw();
 }
 
-export const devices = async () => (await ask({ type: 'outputs' })).outputs;
+export const devices = () => ask({ type: 'outputs' });
+/// Every device that is there, in the order in which they are used
+export const ordered = all => {
+  const { outputs } = state.config.sound, at = d => (outputs.indexOf(d[0]) + 1) || Infinity;
+  return all.toSorted((a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0);
+};
+/// Puts a device first, or all of them in a new order. Devices that are unplugged keep their place behind.
+export const prefer = (...ids) => change(c => { c.sound.outputs = [...ids, ...c.sound.outputs.filter(o => !ids.includes(o))]; });
 export async function importSonar() {
   try {
     const r = await ask({ type: 'import_sonar' });
@@ -19,12 +26,30 @@ export async function importSonar() {
     dispatchEvent(new Event('presets'));
   } catch (e) { fail('Not imported')(e); }
 }
+/// Shown once, on the first start.
+export const welcome = () => dialog('welcome', close => {
+  const bring = make('button', { textContent: 'Import', onclick: async () => { bring.disabled = true; await importSonar(); bring.textContent = 'Done'; } });
+  return [make('h2', { textContent: 'Welcome to RustySteel' }), make('p', { textContent: 'Your channels work as in Sonar. Three things to set up, and all of them are in Settings later.' }),
+    make('div', { className: 'rows' },
+      row('Presets and game profiles', 'Copies yours from SteelSeries GG. Its own stay as they are.', bring),
+      row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], state.config.general.theme, v => change(c => { c.general.theme = v; }))),
+      row('Start with Windows', 'So the volume knob and clips always work.', toggle('Start with Windows', state.config.general.start_with_windows, v => change(c => { c.general.start_with_windows = v; })))),
+    make('p', { textContent: `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves the last ${state.config.capture.clip_seconds} seconds of your game. Your sound stays with Sonar until you switch it over on the Sonar page.` }),
+    make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Get started', onclick: () => close() }))];
+}).then(() => change(c => { c.general.welcomed = true; }));
 export async function sound(on) {
-  if (on && !await question({ title: 'Switch your sound to RustySteel?', detail: 'Quit SteelSeries GG first: right click its icon in the tray, then Exit. Your headset, channels and presets stay as they are, and you can switch back here at any time.', action: 'Switch' })) return;
+  // Both at once would be heard as an echo.
+  while (on) {
+    await refresh();
+    const sonar = state.status.sonar;
+    if (!await question({ title: 'Switch your sound to RustySteel?', action: sonar ? 'I have quit it' : 'Switch',
+      detail: sonar ? 'SteelSeries GG is still running. Right click its icon in the tray and choose Exit, then come back here.' : 'Channels, presets and volumes stay as they are. You can switch back here at any time.' })) return;
+    if (!sonar) break;
+  }
   await change(c => { c.sound.enabled = on; });
 }
 
-const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);
+export const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);
 const group = (title, ...rows) => make('div', { className: 'group' }, make('h2', { textContent: title }), make('div', { className: 'box' }, ...rows));
 
 const file = path => path.split(/[\\/]/).pop();
@@ -65,8 +90,13 @@ function draw() {
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
   const key = (title, name) => row(title, '', hotkey(title, () => state.config.sound[name], (c, v) => { c.sound[name] = v; }));
-  const device = s.outputs[0] || '', all = [['', 'Any device'], ...outputs];
-  if (!all.some(d => d[0] === device)) all.push([device, 'Chosen device, not connected']);
+  const all = ordered(outputs);
+  const move = (i, step) => { const ids = all.map(d => d[0]); [ids[i], ids[i + step]] = [ids[i + step], ids[i]]; prefer(...ids); };
+  const device = ([id, name], i) => {
+    const out = s.excluded.includes(id), arrow = (icon, label, step) => { const b = square(icon, `${label} ${name}`, () => move(i, step)); b.disabled = !all[i + step]; return b; };
+    return make('li', { className: out ? 'out' : '' }, make('span', { className: 'cut', textContent: name, title: name }), arrow('up', 'Move up', -1), arrow('down', 'Move down', 1),
+      toggle(`Use ${name}`, !out, v => change(c => { c.sound.excluded = [...c.sound.excluded.filter(o => o !== id), ...v ? [] : [id]]; })));
+  };
   const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: set('sound', 'boost') });
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
@@ -83,13 +113,16 @@ function draw() {
       row('Start with Windows', 'Runs quietly in the tray, so the volume knob and clips always work.', toggle('Start with Windows', general.start_with_windows, set('general', 'start_with_windows')))),
     group('Sound',
       row('Sound through RustySteel', s.enabled ? 'On. SteelSeries Sonar\'s own effect is off while this runs.' : 'Off. SteelSeries Sonar handles your sound.', toggle('Sound through RustySteel', s.enabled, v => { sound(v).then(show); })),
-      row('Play on', 'When it is unplugged, the next device takes over.', choose('Play on', all, device, v => change(c => { c.sound.outputs = [v, ...c.sound.outputs.filter(o => o !== v)].filter(Boolean); }))),
+      make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Output devices' }), make('p', { textContent: 'The first one that is connected plays. Switch off devices that you never want to use.' }), make('ol', { className: 'order' }, ...all.map(device)))),
+      row('Use the next device when one is unplugged', s.fallback ? '' : 'The sound waits until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
+      key('Next output device', 'next_output'), key('Previous output device', 'previous_output'),
       row('Loudness', '+4.5 dB is as loud as Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),
       row('Head for spatial audio', 'Ears differ. Pick the one where sounds seem to come from outside your head.', choose('Head for spatial audio', heads.map(h => [h, h]), s.head, set('sound', 'head'))),
       row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from Sonar', icon: 'bring', onclick: importSonar }))),
     group('Volume knob',
       key('Master up', 'master_up'), key('Master down', 'master_down'), key('Mute master', 'master_mute'),
-      row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay')))),
+      row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay'))),
+      row('Place on screen', 'For the volume and for saved clips.', choose('Place on screen', [['top-left', 'Top left'], ['top', 'Top'], ['top-right', 'Top right'], ['bottom-left', 'Bottom left'], ['bottom', 'Bottom'], ['bottom-right', 'Bottom right']], general.panel || 'bottom', set('general', 'panel')))),
     group('Moments',
       row('Record games', 'Keeps the last moments in memory. Nothing is written until you save a clip.', toggle('Record games', capture.enabled, set('capture', 'enabled'))),
       row('Recorded programs', 'Switch games off, or add programs that are not recognised.', make('button', { textContent: 'Choose programs', icon: 'game', onclick: recorded })),

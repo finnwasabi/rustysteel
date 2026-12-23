@@ -1,6 +1,6 @@
 //! The small panel over everything else that shows a volume change or a saved clip. It takes no clicks and no focus,
 //! and its window only exists while something is shown.
-use rustysteel_common::log;
+use rustysteel_common::{config::General, log};
 use std::{
     sync::{
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
@@ -40,12 +40,13 @@ const FRAME: Duration = Duration::from_millis(15);
 struct Shown {
     note: Note,
     light: bool,
+    place: String,
 }
 
-/// Shows a note, in place of the one that is there. `theme` is the setting of that name.
-pub fn show(note: Note, theme: &str) {
+/// Shows a note, in place of the one that is there.
+pub fn show(note: Note, look: &General) {
     static LINE: OnceLock<Mutex<Sender<Shown>>> = OnceLock::new();
-    let light = match theme {
+    let light = match look.theme.as_str() {
         "light" => true,
         "dark" => false,
         _ => windows_is_light(),
@@ -55,7 +56,11 @@ pub fn show(note: Note, theme: &str) {
         std::thread::spawn(move || run(&rx));
         Mutex::new(tx)
     });
-    let _ = line.lock().unwrap_or_else(|e| e.into_inner()).send(Shown { note, light });
+    let _ = line.lock().unwrap_or_else(|e| e.into_inner()).send(Shown {
+        note,
+        light,
+        place: look.panel.clone(),
+    });
 }
 
 fn windows_is_light() -> bool {
@@ -88,7 +93,7 @@ fn run(line: &Receiver<Shown>) {
 
 /// From the first note until the last one has faded.
 fn present(line: &Receiver<Shown>, first: Shown) -> Result<()> {
-    let panel = Panel::new()?;
+    let panel = Panel::new(&first.place)?;
     let mut now = first;
     panel.draw(&now)?;
     let mut born = Instant::now();
@@ -171,7 +176,7 @@ fn colour(rgb: u32, a: f32) -> D2D1_COLOR_F {
 }
 
 impl Panel {
-    fn new() -> Result<Self> {
+    fn new(place: &str) -> Result<Self> {
         // SAFETY: plain window, bitmap and Direct2D setup on this thread. Class name and procedure are static.
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -198,9 +203,18 @@ impl Panel {
                 cy: px(HEIGHT + 2.0 * EDGE),
             };
             let r = monitor.rcWork;
+            let gap = px(28.0);
             let at = POINT {
-                x: (r.left + r.right - size.cx) / 2,
-                y: r.bottom - size.cy - px(28.0),
+                x: match place {
+                    p if p.ends_with("left") => r.left + gap,
+                    p if p.ends_with("right") => r.right - size.cx - gap,
+                    _ => (r.left + r.right - size.cx) / 2,
+                },
+                y: if place.starts_with("top") {
+                    r.top + gap
+                } else {
+                    r.bottom - size.cy - gap
+                },
             };
             let window = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -412,6 +426,45 @@ impl Panel {
         unsafe {
             while PeekMessageW(&mut m, Some(self.window), 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&m);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "to look at, shows the panel for a moment"]
+    fn look() {
+        for (theme, panel) in [("dark", "top-left"), ("light", "bottom-right")] {
+            for note in [
+                Note::Volume {
+                    channel: 0,
+                    volume: 0.62,
+                    muted: false,
+                },
+                Note::Volume {
+                    channel: 1,
+                    volume: 0.45,
+                    muted: true,
+                },
+                Note::Clip {
+                    title: "VALORANT".into(),
+                    detail: "Valorant Pro Preset".into(),
+                    good: true,
+                },
+            ] {
+                show(
+                    note,
+                    &General {
+                        theme: theme.into(),
+                        panel: panel.into(),
+                        ..General::default()
+                    },
+                );
+                std::thread::sleep(Duration::from_millis(1100));
             }
         }
     }

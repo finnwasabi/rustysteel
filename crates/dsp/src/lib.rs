@@ -4,6 +4,7 @@ pub mod eq;
 pub mod head;
 pub mod level;
 pub mod preset;
+pub mod speakers;
 pub mod surround;
 
 pub fn db(gain: f64) -> f64 {

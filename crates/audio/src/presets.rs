@@ -141,17 +141,29 @@ pub fn edit(dir: &Path, id: &str, name: Option<String>, favourite: Option<bool>)
 
 /// A preset of the user's own, with the settings that another one has now. Returns its id.
 pub fn copy(dir: &Path, id: &str, name: &str) -> io::Result<String> {
+    let from = read(dir, id)?;
+    add(dir, name, from.channel, from.data)
+}
+
+/// A new preset of the user's own. Returns its id.
+pub fn add(dir: &Path, name: &str, channel: u32, data: serde_json::Value) -> io::Result<String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(io::Error::other("a preset needs a name"));
     }
+    if !(GAME..=AUX).contains(&channel) {
+        return Err(io::Error::other(format!("there is no channel {channel}")));
+    }
+    Preset::deserialize(&data)?;
     let stored = Stored {
         name: name.into(),
+        channel,
         favourite: false,
         built_in: false,
+        data,
         original: None,
-        ..read(dir, id)?
     };
+    fs::create_dir_all(dir)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let new = (0..)
         .map(|n| format!("own-{:x}-{n}", now.as_millis()))
@@ -367,6 +379,9 @@ mod tests {
         assert_eq!((m.name.as_str(), m.favourite, m.built_in, m.channel), ("Yours", false, false, MIC));
         assert!(read(&d, "one").unwrap().favourite && copy(&d, "one", " ").is_err());
         delete(&d, &mine).unwrap();
+        assert!(add(&d, "Bad", MIC, serde_json::json!({})).is_err() && add(&d, "Bad", 9, value(1.0)).is_err());
+        let new = add(&d.join("new"), "New", MIC, value(4.0)).unwrap();
+        assert_eq!(load(&d.join("new"), &new).unwrap().equalizer().bands()[0].gain, 4.0);
         assert!(read(&d, &mine).is_err());
         fs::remove_dir_all(d).unwrap();
     }

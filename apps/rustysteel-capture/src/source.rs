@@ -2,6 +2,7 @@
 //! games in exclusive full screen and when Windows' capture service is stuck.
 use crate::clock::{self, SECOND};
 use rustysteel_common::{config::Capture, log};
+use rustysteel_media::gpu::{self, Path, Scaler, Size};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -18,7 +19,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{E_ABORT, E_FAIL, E_NOTIMPL, HWND, POINT, RECT},
+        Foundation::{E_ABORT, E_FAIL, HWND, POINT, RECT},
         Graphics::{
             Direct3D11::*,
             Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
@@ -64,6 +65,41 @@ impl Target {
 pub struct Image {
     pub texture: ID3D11Texture2D,
     pub part: RECT,
+    turned: Turned,
+}
+
+/// A screen that stands on its side gives pictures that lie. This is how they were turned, clockwise, and the size of the screen.
+#[derive(Debug, Clone, Copy, Default)]
+struct Turned {
+    quarters: i32,
+    width: i32,
+    height: i32,
+}
+
+impl Turned {
+    /// Where a part of the screen is in the picture that lies
+    fn lying(self, r: RECT) -> RECT {
+        let (w, h) = (self.width, self.height);
+        let (left, top, right, bottom) = match self.quarters {
+            1 => (r.top, w - r.right, r.bottom, w - r.left),
+            2 => (w - r.right, h - r.bottom, w - r.left, h - r.top),
+            3 => (h - r.bottom, r.left, h - r.top, r.right),
+            _ => return r,
+        };
+        RECT { left, top, right, bottom }
+    }
+}
+
+impl Image {
+    /// The way of a part of this picture to a place in a picture of another size and colour space
+    pub fn way(&self, scaler: &Scaler, part: &RECT, to: &RECT, out: (Size, DXGI_COLOR_SPACE_TYPE), fps: u32) -> Result<Path> {
+        let lying = self.turned.lying(*part);
+        let size = ((lying.right - lying.left) as u32, (lying.bottom - lying.top) as u32);
+        let path = scaler.path((size, gpu::RGB), out, fps, false)?;
+        scaler.place(&path, Some(&lying), to);
+        scaler.turn(&path, self.turned.quarters);
+        Ok(path)
+    }
 }
 
 enum Way {
@@ -345,7 +381,11 @@ impl Graphics {
             return Ok(None); // this one still has the old size
         }
         let texture = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-        Ok(Some(Image { texture, part: self.part }))
+        Ok(Some(Image {
+            texture,
+            part: self.part,
+            turned: Turned::default(),
+        }))
     }
 }
 
@@ -353,6 +393,7 @@ struct Duplicate {
     copy: IDXGIOutputDuplication,
     /// The screen's place on the desktop
     area: RECT,
+    turned: Turned,
     held: bool,
     /// Milliseconds to wait for a picture that is about to come
     wait: u32,
@@ -379,12 +420,14 @@ impl Duplicate {
             }
         }
         let (_, o, d) = best.ok_or(DXGI_ERROR_NOT_FOUND)?;
-        if d.Rotation != DXGI_MODE_ROTATION_IDENTITY && d.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
-            return Err(E_NOTIMPL.into()); // its picture comes lying on its side
-        }
         Ok(Self {
             copy: o.cast::<IDXGIOutput1>()?.DuplicateOutput(dev)?,
             area: d.DesktopCoordinates,
+            turned: Turned {
+                quarters: (d.Rotation.0 - 1).max(0),
+                width: d.DesktopCoordinates.right - d.DesktopCoordinates.left,
+                height: d.DesktopCoordinates.bottom - d.DesktopCoordinates.top,
+            },
             held: false,
             wait: 500 / fps,
             covered: false,
@@ -437,13 +480,33 @@ impl Duplicate {
             return Ok(None);
         };
         let texture = frame.ok_or(E_FAIL)?.cast()?;
-        Ok(Some(Image { texture, part }))
+        Ok(Some(Image {
+            texture,
+            part,
+            turned: self.turned,
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_of_a_screen_on_its_side() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        // The top left corner of a portrait screen of 1080 x 1920, which gives pictures of 1920 x 1080
+        let turned = |quarters| Turned {
+            quarters,
+            width: 1080,
+            height: 1920,
+        };
+        let corner = r(0, 0, 100, 50);
+        assert_eq!(turned(0).lying(corner), corner);
+        assert_eq!(turned(1).lying(corner), r(0, 980, 50, 1080));
+        assert_eq!(turned(2).lying(corner), r(980, 1870, 1080, 1920));
+        assert_eq!(turned(3).lying(corner), r(1870, 0, 1920, 100));
+    }
 
     #[test]
     fn only_the_part_on_the_screen() {

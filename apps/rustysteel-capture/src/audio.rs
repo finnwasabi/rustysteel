@@ -1,10 +1,8 @@
 //! Audio tracks: one app (with its child processes) or the default microphone, encoded to AAC as it comes in.
 //! Every track is continuous. Time without sound, or without the app, is filled with silence.
-use crate::{
-    clock, media,
-    ring::{Packet, Ring},
-};
+use crate::{clock, media, ring::Ring};
 use rustysteel_common::log;
+use rustysteel_media::sound::SteadyEncoder;
 use std::{
     mem::ManuallyDrop,
     sync::{
@@ -14,10 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{implement, Interface, Ref, Result, GUID, HRESULT},
+    core::{implement, Interface, Ref, Result, HRESULT},
     Win32::{
         Foundation::CloseHandle,
-        Media::{Audio::*, MediaFoundation::*},
+        Media::Audio::*,
         System::{
             Com::{StructuredStorage::*, *},
             Diagnostics::ToolHelp::*,
@@ -28,14 +26,11 @@ use windows::{
 
 const RATE: i64 = 48_000;
 const BLOCK: usize = 1024; // frames in one AAC packet
-const AAC_ENCODER: GUID = GUID::from_u128(0x93af0c51_2275_45d2_a35b_f2ba21caed00);
 /// Clock steps smaller than this are jitter and are left alone.
 const TOLERANCE: i64 = RATE * 30 / 1000;
 /// Packets may arrive this late, so silence is only added for time older than this.
 const LATENESS: i64 = RATE * 200 / 1000;
 
-/// Silent blocks after which the encoder has nothing left of what came before
-const SETTLED: u32 = 8;
 /// Between two looks for new sound. Windows keeps 200 ms, and waking up more often only costs power.
 const PAUSE: Duration = Duration::from_millis(40);
 
@@ -78,10 +73,10 @@ pub fn start(
     let thread = crate::named(name, move || {
         // SAFETY: COM is started for this thread and stays up until it ends.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let mut enc = match Aac::new() {
+        let mut enc = match SteadyEncoder::new(192) {
             Ok((e, t)) => {
-                let _ = tx.send(Ok(t));
-                Steady::new(e)
+                let _ = tx.send(Ok(media::Type(t)));
+                e
             }
             Err(e) => {
                 let _ = tx.send(Err(e));
@@ -98,7 +93,7 @@ pub fn start(
     Ok((ty, thread))
 }
 
-fn run(name: &str, source: Source, enc: &mut Steady, ring: &Mutex<Ring>, stop: &AtomicBool) -> Result<()> {
+fn run(name: &str, source: Source, enc: &mut SteadyEncoder, ring: &Mutex<Ring>, stop: &AtomicBool) -> Result<()> {
     let origin = clock::now();
     let frames_at = |t: i64| (t - origin) * RATE / clock::SECOND;
     let mut written = 0i64;
@@ -334,114 +329,6 @@ fn process_client(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient>
     }
 }
 
-/// An encoder that rests while nothing is heard. Silent packets are all alike, so the last one is used again.
-struct Steady {
-    enc: Aac,
-    last: Option<Packet>,
-    quiet: u32,
-    first: i64,
-    count: i64,
-}
-
-impl Steady {
-    fn new(enc: Aac) -> Self {
-        Self {
-            enc,
-            last: None,
-            quiet: 0,
-            first: 0,
-            count: 0,
-        }
-    }
-
-    fn push(&mut self, block: &[[i16; 2]], time: i64, mut f: impl FnMut(Packet)) -> Result<()> {
-        let still = block.iter().all(|s| *s == [0; 2]);
-        self.quiet = if still { self.quiet + 1 } else { 0 };
-        let again = self.last.clone().filter(|_| self.quiet > SETTLED);
-        let (last, first, count) = (&mut self.last, &mut self.first, &mut self.count);
-        let mut send = |mut p: Packet| {
-            if *count == 0 {
-                *first = p.time;
-            }
-            // Counted, because the encoder does not know about the packets that went past it.
-            p.time = *first + *count * BLOCK as i64 * clock::SECOND / RATE;
-            *count += 1;
-            *last = Some(p.clone());
-            f(p);
-        };
-        match again {
-            Some(p) => send(p),
-            None => self.enc.encode(block, time, send)?,
-        }
-        Ok(())
-    }
-}
-
-struct Aac {
-    mft: IMFTransform,
-    out: IMFSample,
-    buffer: IMFMediaBuffer,
-}
-
-impl Aac {
-    fn new() -> Result<(Self, media::Type)> {
-        // SAFETY: plain Media Foundation setup, all objects are owned here.
-        unsafe {
-            let mft: IMFTransform = CoCreateInstance(&AAC_ENCODER, None, CLSCTX_INPROC_SERVER)?;
-            let ty = |sub: &GUID, bytes: u32| -> Result<IMFMediaType> {
-                let t = MFCreateMediaType()?;
-                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                t.SetGUID(&MF_MT_SUBTYPE, sub)?;
-                t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32)?;
-                t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes)?;
-                Ok(t)
-            };
-            let input = ty(&MFAudioFormat_PCM, RATE as u32 * 4)?;
-            input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-            mft.SetInputType(0, &input, 0)?;
-            mft.SetOutputType(0, &ty(&MFAudioFormat_AAC, 24_000)?, 0)?; // 192 kbit/s
-            let full = mft.GetOutputCurrentType(0)?;
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            let buffer = MFCreateMemoryBuffer(mft.GetOutputStreamInfo(0)?.cbSize.max(8192))?;
-            let out = MFCreateSample()?;
-            out.AddBuffer(&buffer)?;
-            Ok((Self { mft, out, buffer }, media::Type(full)))
-        }
-    }
-
-    fn encode(&mut self, block: &[[i16; 2]], time: i64, mut f: impl FnMut(Packet)) -> Result<()> {
-        // SAFETY: the byte view covers exactly the samples, and the output sample is used by one call at a time.
-        unsafe {
-            let bytes = std::slice::from_raw_parts(block.as_ptr().cast::<u8>(), size_of_val(block));
-            let s = media::sample(bytes, time, block.len() as i64 * clock::SECOND / RATE)?;
-            self.mft.ProcessInput(0, &s, 0)?;
-            loop {
-                self.buffer.SetCurrentLength(0)?;
-                let mut o = [MFT_OUTPUT_DATA_BUFFER {
-                    pSample: ManuallyDrop::new(Some(self.out.clone())),
-                    ..Default::default()
-                }];
-                let mut status = 0;
-                let r = self.mft.ProcessOutput(0, &mut o, &mut status);
-                ManuallyDrop::drop(&mut o[0].pSample);
-                ManuallyDrop::drop(&mut o[0].pEvents);
-                match r {
-                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
-                    r => r?,
-                }
-                f(Packet {
-                    data: media::bytes(&self.buffer)?,
-                    time: self.out.GetSampleTime()?,
-                    duration: self.out.GetSampleDuration()?,
-                    key: true,
-                });
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,32 +339,5 @@ mod tests {
         assert_eq!(place(1000, 1000 - TOLERANCE), Step::Go);
         assert_eq!(place(0, 4800), Step::Fill(4800));
         assert_eq!(place(4800, 0), Step::Skip(4800));
-    }
-
-    #[test]
-    fn a_resting_encoder_leaves_no_gap() {
-        // SAFETY: COM and Media Foundation for this thread.
-        unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
-        }
-        let block = |n: usize| -> Vec<[i16; 2]> {
-            let loud = !(20..80).contains(&n);
-            let at = |i: usize| ((((n * BLOCK + i) as f32) * 0.06).sin() * 9000.0) as i16;
-            (0..BLOCK).map(|i| if loud { [at(i); 2] } else { [0; 2] }).collect()
-        };
-        let (mut plain, mut steady) = (Aac::new().unwrap().0, Steady::new(Aac::new().unwrap().0));
-        let (mut a, mut b) = (vec![], vec![]);
-        for n in 0..100 {
-            let time = n as i64 * BLOCK as i64 * clock::SECOND / RATE;
-            plain.encode(&block(n), time, |p| a.push(p)).unwrap();
-            steady.push(&block(n), time, |p| b.push(p)).unwrap();
-        }
-        assert_eq!(a.len(), b.len());
-        for (n, (a, b)) in a.iter().zip(&b).enumerate() {
-            assert!((a.time - b.time).abs() < 100, "packet {n} at {} and {}", a.time, b.time);
-            // Silent packets only differ in what fills them up to the bit rate.
-            assert!(a.data.len().abs_diff(b.data.len()) < 32 || n > 80, "packet {n}");
-        }
     }
 }

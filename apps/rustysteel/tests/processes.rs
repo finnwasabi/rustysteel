@@ -1,4 +1,8 @@
 //! Runs the real executables. Build the workspace first, so the capture process is there.
+use rustysteel_audio::{
+    device::{self, Com},
+    routing::Router,
+};
 use rustysteel_common::ipc::{connect, Conn, Request, Response, Status};
 use std::{
     path::PathBuf,
@@ -241,4 +245,87 @@ fn sound_path_with_the_presets_of_this_machine() {
     config.sound.enabled = false;
     assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
     assert!(status(&mut c).sound.is_none());
+}
+
+/// Moves this test program from channel to channel, and takes its setting back whatever happens.
+#[test]
+#[ignore = "needs Sonar on this machine"]
+fn a_program_is_moved_and_kept_on_its_channel() {
+    struct Back(Router);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            self.0.set(std::process::id(), None).unwrap();
+        }
+    }
+    let _com = Com::new().unwrap();
+    let all = device::list().unwrap();
+    let id = |name: &str| all.iter().find(|d| d.is_virtual() && d.name.ends_with(name)).unwrap().id.clone();
+    let (chat, media) = (id("Chat"), id("Media"));
+    device::sessions(&chat).unwrap(); // makes Windows know this program as one with sound
+    let windows = Back(Router::new().unwrap());
+    let now = || windows.0.device(std::process::id()).unwrap();
+    assert_eq!(now(), None);
+
+    let path = std::env::current_exe().unwrap();
+    let exe = path.file_name().unwrap().to_string_lossy().into_owned();
+    let run = Run::new("routes");
+    let mut c = run.connect();
+    let routes = |c: &mut Conn| match c.ask(&Request::GetConfig).unwrap() {
+        Response::Config { config } => config,
+        r => panic!("{r:?}"),
+    };
+    let mut to = |channel| {
+        let exe = exe.to_uppercase();
+        assert_eq!(c.ask(&Request::RouteApp { exe, channel }).unwrap(), Response::Ok);
+        routes(&mut c).sound.routes
+    };
+    assert_eq!(to(3), [(exe.to_lowercase(), 3)].into());
+    assert_eq!(now(), Some(chat));
+    assert!(to(0).is_empty());
+    assert_eq!(now(), None);
+
+    // Remembered by its name only, as after an update of the program
+    let mut config = routes(&mut c);
+    config.sound.routes.insert(exe.to_lowercase(), 4);
+    assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
+    until("the program to be on its channel", || now() == Some(media.clone()));
+}
+
+/// Two channels on two devices at once, with the master at zero so that nothing is heard.
+#[test]
+#[ignore = "needs Sonar and two sound devices on this machine"]
+fn channels_play_on_devices_of_their_own() {
+    let run = Run::new("devices");
+    let mut c = run.connect();
+    let Response::Outputs { outputs, .. } = c.ask(&Request::Outputs).unwrap() else {
+        panic!()
+    };
+    let (a, b) = (outputs[0].0.clone(), outputs[1].0.clone());
+    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+        panic!()
+    };
+    config.sound.take_over = false; // leave the sound of this machine alone
+    config.sound.enabled = true;
+    config.sound.master = 0.0;
+    config.sound.outputs = vec![a.clone(), b.clone()];
+    config.sound.chat.output = b.clone();
+    let mut plays = |change: &dyn Fn(&mut rustysteel_common::config::Sound), want: [&String; 3]| {
+        change(&mut config.sound);
+        assert_eq!(c.ask(&Request::SetConfig { config: config.clone() }).unwrap(), Response::Ok);
+        let want: Vec<_> = [1, 3, 4].into_iter().zip(want.map(String::clone)).collect();
+        until("the channels to be on their devices", || {
+            let mut now = status(&mut c).sound.unwrap().outputs;
+            now.sort();
+            now == want
+        });
+    };
+    plays(&|_| {}, [&a, &b, &a]);
+    plays(&|s| s.excluded = vec![b.clone()], [&a, &a, &a]);
+    plays(&|s| s.excluded = vec![a.clone()], [&b, &b, &b]);
+    plays(&|s| s.excluded.clear(), [&a, &b, &a]);
+    // The device of its own is not there, but another may stand in.
+    plays(&|s| s.chat.output = "gone".into(), [&a, &a, &a]);
+    std::thread::sleep(Duration::from_secs(3));
+    let s = status(&mut c).sound.unwrap();
+    assert_eq!((s.output, s.underruns), (Some(a), 0));
 }

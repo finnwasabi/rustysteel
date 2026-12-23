@@ -6,6 +6,7 @@ mod children;
 mod chime;
 mod overlay;
 mod programs;
+mod routes;
 mod sound;
 mod switcher;
 mod tray;

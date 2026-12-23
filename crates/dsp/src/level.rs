@@ -7,6 +7,8 @@ const RATE: f64 = 48_000.0;
 pub struct Target {
     /// Wanted loudness in dB, as the mean square of the louder ear, bass left out
     pub level: f64,
+    /// How much of the difference to `level` is taken away, from 0 to 1
+    pub amount: f64,
 }
 
 /// Frames between two decisions.
@@ -70,7 +72,7 @@ impl Leveler {
         let wanted = match target {
             None => 0.0,
             Some(_) if level < GATE => self.gain,
-            Some(t) => (t.level - level).clamp(-MOST, MOST),
+            Some(t) => ((t.level - level) * t.amount).clamp(-MOST, MOST),
         };
         // Loud sound is turned down fast, quiet sound is turned up slowly.
         let seconds = if target.is_none() || wanted < self.gain { 0.15 } else { 3.0 };
@@ -156,7 +158,7 @@ mod tests {
 
     #[test]
     fn quiet_and_loud_sound_end_up_alike_whatever_the_slider() {
-        let t = Some(Target { level: -23.0 });
+        let t = Some(Target { level: -23.0, amount: 1.0 });
         for (level, slider) in [(0.05, 0.0), (0.2, 0.0), (0.05 * 0.25, -12.04)] {
             let mut l = Leveler::default();
             let mut x = tone(level, 48000 * 20);
@@ -167,18 +169,29 @@ mod tests {
     }
 
     #[test]
+    fn half_the_amount_leaves_half_the_difference() {
+        let after = |level: f32| {
+            let mut x = tone(level, 48000 * 20);
+            Leveler::default().process(&mut x, Some(Target { level: -23.0, amount: 0.5 }), 0.0);
+            loudness(&x[48000 * 18..])
+        };
+        let difference = after(0.2) - after(0.05);
+        assert!((difference - 6.02).abs() < 0.3, "{difference}");
+    }
+
+    #[test]
     fn noise_in_a_pause_is_not_turned_up() {
         let mut l = Leveler::default();
         let mut x = tone(0.0005, 48000 * 20);
         let y = x.clone();
-        l.process(&mut x, Some(Target { level: -23.0 }), 0.0);
+        l.process(&mut x, Some(Target { level: -23.0, amount: 1.0 }), 0.0);
         assert_eq!(x, y);
     }
 
     #[test]
     fn switched_off_it_becomes_exactly_nothing() {
         let mut l = Leveler::default();
-        l.process(&mut tone(0.5, 48000), Some(Target { level: -30.0 }), 0.0);
+        l.process(&mut tone(0.5, 48000), Some(Target { level: -30.0, amount: 1.0 }), 0.0);
         assert!(!l.idle(None));
         l.process(&mut tone(0.5, 48000 * 3), None, 0.0);
         assert!(l.idle(None));

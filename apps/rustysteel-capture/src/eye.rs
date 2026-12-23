@@ -5,8 +5,8 @@ use crate::{
     events::Event,
     source::Image,
     valorant,
-    video::{Path, Scaler},
 };
+use rustysteel_media::gpu::{self, Path, Scaler};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use windows::{
     core::Result,
@@ -25,6 +25,7 @@ pub struct Look {
 
 struct Way {
     path: Path,
+    from: RECT,
     small: ID3D11Texture2D,
     /// Where the processor can read it
     copy: ID3D11Texture2D,
@@ -98,7 +99,7 @@ impl Eye {
         }
         self.next = now + SECOND / valorant::RATE;
         let (from, width) = part(image.part);
-        if self.way.as_ref().is_none_or(|w| w.path.from != from || w.width != width) {
+        if self.way.as_ref().is_none_or(|w| w.from != from || w.width != width) {
             let to = RECT {
                 left: 0,
                 top: 0,
@@ -106,14 +107,15 @@ impl Eye {
                 bottom: valorant::HEIGHT as i32,
             };
             self.way = Some(Way {
-                path: scaler.path(from, to, (width, valorant::HEIGHT), true)?,
+                path: image.way(scaler, &from, &to, ((width, valorant::HEIGHT), gpu::RGB), valorant::RATE as u32)?,
+                from,
                 small: self.texture(width, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?,
                 copy: self.texture(width, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?,
                 width,
             });
         }
         if let Some(way) = &self.way {
-            scaler.run(&way.path, &image.texture, &way.small)?;
+            scaler.run(&way.path, (&image.texture, 0), (&way.small, 0))?;
             self.ctx.CopyResource(&way.copy, &way.small);
             self.waiting = Some(now);
         }

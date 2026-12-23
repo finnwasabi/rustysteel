@@ -1,6 +1,11 @@
 //! The clips on disk. Titles and stars are kept in `clips.json` beside the settings, the clips themselves are not changed.
-use rustysteel_common::{clips, config::Capture, data_dir, log};
-use serde::Serialize;
+use crate::editor;
+use rustysteel_common::{
+    clips::{self, Note, Share},
+    config::Capture,
+    data_dir, log,
+};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
@@ -13,19 +18,20 @@ use std::{
 };
 use tauri::http::{header, Request, Response, StatusCode};
 use windows::{
-    core::{Interface, HSTRING, PCWSTR},
+    core::{w, Interface, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{PROPERTYKEY, SIZE},
+        Foundation::{ERROR_CANCELLED, HWND, PROPERTYKEY, SIZE},
         Graphics::Gdi::{
             DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BITMAPV4HEADER, BI_BITFIELDS,
             DIB_RGB_COLORS, HBITMAP,
         },
         Storage::{EnhancedStorage::*, FileSystem::GetDiskFreeSpaceExW},
-        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
         UI::Shell::{
-            IShellItem, IShellItemImageFactory,
+            Common::COMDLG_FILTERSPEC,
+            FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, IShellItemImageFactory,
             PropertiesSystem::{IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT},
-            SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+            SHCreateItemFromParsingName, SIGDN_FILESYSPATH, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
         },
         UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO},
     },
@@ -34,16 +40,38 @@ use windows::{
 /// Most that one answer of the player carries
 const PIECE: u64 = 4 << 20;
 
+/// Changes of a note. What is missing stays as it is.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Patch {
+    title: Option<String>,
+    starred: Option<bool>,
+    description: Option<String>,
+    tags: Option<Vec<String>>,
+    trimmed: Option<bool>,
+    /// A site to add to `shared`
+    shared: Option<String>,
+    edit: Option<serde_json::Value>,
+}
+
+impl Patch {
+    /// For a clip that was made by saving a trim
+    pub fn trimmed() -> Self {
+        Self {
+            trimmed: Some(true),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Clip {
     id: String,
     path: String,
     /// File name without its ending
     name: String,
-    title: String,
-    starred: bool,
-    /// Saved by auto clipping
-    auto: bool,
+    #[serde(flatten)]
+    note: Note,
     /// Milliseconds since 1970
     time: u64,
     size: u64,
@@ -88,7 +116,33 @@ impl Drop for Com {
     }
 }
 
-fn id(path: &Path) -> String {
+/// Changes the note of a clip.
+pub fn annotate(path: &Path, what: Patch) -> io::Result<()> {
+    clips::edit(&data_dir(), path, |note| {
+        if let Some(t) = what.title {
+            note.title = t.trim().to_string();
+        }
+        if let Some(d) = what.description {
+            note.description = d.trim().to_string();
+        }
+        if let Some(site) = what.shared {
+            let time = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            note.shared.push(Share {
+                site,
+                time: time.as_millis() as u64,
+            });
+        }
+        note.starred = what.starred.unwrap_or(note.starred);
+        note.trimmed = what.trimmed.unwrap_or(note.trimmed);
+        note.tags = what.tags.unwrap_or(std::mem::take(&mut note.tags));
+        note.edit = what.edit.unwrap_or(std::mem::take(&mut note.edit));
+        if note.edit.as_object().is_some_and(|e| e.is_empty()) {
+            note.edit = serde_json::Value::Null;
+        }
+    })
+}
+
+pub fn id(path: &Path) -> String {
     let mut h = std::hash::DefaultHasher::new();
     path.hash(&mut h);
     format!("{:016x}", h.finish())
@@ -98,22 +152,33 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
+/// Where our own clips are
+pub fn folder(videos: &Path, config: &Capture) -> PathBuf {
+    if config.clip_dir.is_empty() {
+        videos.join("RustySteelGG")
+    } else {
+        // The shell does not know paths with the other kind of slash.
+        PathBuf::from(config.clip_dir.replace('/', "\\"))
+    }
+}
+
 impl Library {
     fn known(&self) -> MutexGuard<'_, HashMap<String, PathBuf>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn path(&self, id: &str) -> io::Result<PathBuf> {
+    pub fn path(&self, id: &str) -> io::Result<PathBuf> {
         let found = self.known().get(id).cloned();
         found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this clip is not in the library any more"))
     }
 
+    /// A new clip that can be used before the next listing
+    pub fn add(&self, path: &Path) {
+        self.known().insert(id(path), path.to_path_buf());
+    }
+
     pub fn list(&self, videos: &Path, config: &Capture) -> Listing {
-        let own = if config.clip_dir.is_empty() {
-            videos.join("RustySteelGG")
-        } else {
-            PathBuf::from(&config.clip_dir)
-        };
+        let own = folder(videos, config);
         let gg = videos.join("SteelSeries Moments");
         let notes = clips::notes(&data_dir());
         let mut found = vec![];
@@ -137,9 +202,7 @@ impl Library {
                     id: id.clone(),
                     path: path.display().to_string(),
                     name,
-                    title: note.title,
-                    starred: note.starred,
-                    auto: note.auto,
+                    note,
                     time: time.as_millis() as u64,
                     size: meta.len(),
                     gg: is_gg,
@@ -175,13 +238,8 @@ impl Library {
         })
     }
 
-    pub fn edit(&self, id: &str, title: Option<String>, starred: Option<bool>) -> io::Result<()> {
-        clips::edit(&data_dir(), &self.path(id)?, |note| {
-            if let Some(t) = title {
-                note.title = t.trim().to_string();
-            }
-            note.starred = starred.unwrap_or(note.starred);
-        })
+    pub fn edit(&self, id: &str, what: Patch) -> io::Result<()> {
+        annotate(&self.path(id)?, what)
     }
 
     /// Moves a clip to the recycle bin. Fails, instead of deleting for good, where there is no bin.
@@ -191,28 +249,34 @@ impl Library {
         Ok(())
     }
 
-    /// Opens the folder with the clip selected.
     pub fn reveal(&self, id: &str) -> io::Result<()> {
-        use std::os::windows::process::CommandExt;
-        let path = self.path(id)?;
-        let select = format!("/select,\"{}\"", path.display());
-        std::process::Command::new("explorer.exe").raw_arg(select).spawn().map(drop)
+        reveal(&self.path(id)?)
     }
 
-    /// Pictures and video for the page: `/thumb/<id>` and `/video/<id>`.
+    /// Pictures, video and sound for the page: `/thumb/<id>`, `/video/<id>`, `/peaks/<id>/<track>`, `/sound/<id>/<track>/<piece>`
+    /// and `/sticker/<name>`.
     pub fn serve(&self, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-        let mut parts = request.uri().path().trim_start_matches('/').splitn(2, '/');
+        let mut parts = request.uri().path().trim_start_matches('/').split('/');
         let (kind, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let mut number = || parts.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or_default();
+        let whole = |kind: &str, data: Vec<u8>| Response::builder().header(header::CONTENT_TYPE, kind).body(data);
         let range = request.headers().get(header::RANGE).and_then(|r| r.to_str().ok());
-        let answer = self.path(id).and_then(|path| match kind {
+        let file = if kind == "sticker" { editor::sticker(id) } else { self.path(id) };
+        let answer = file.and_then(|path| match kind {
             "thumb" => Ok(Response::builder()
                 .header(header::CONTENT_TYPE, "image/bmp")
                 .header(header::CACHE_CONTROL, "max-age=3600")
                 .body(thumb(&path)?)),
             "video" => video(&path, range),
+            "peaks" => Ok(whole("application/octet-stream", editor::peaks(&path, number() as usize)?)),
+            "sound" => {
+                let track = number() as usize;
+                Ok(whole("application/octet-stream", editor::piece(&path, track, number() as i64)?))
+            }
+            "sticker" => Ok(whole("application/octet-stream", fs::read(&path)?)),
             _ => Err(io::Error::other("unknown address")),
         });
-        answer
+        let mut r = answer
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| e.to_string()))
             .unwrap_or_else(|e| {
@@ -220,8 +284,19 @@ impl Library {
                 let mut r = Response::new(vec![]);
                 *r.status_mut() = StatusCode::NOT_FOUND;
                 r
-            })
+            });
+        // Lets the page, and nobody else, read sound and take pictures of a video.
+        let page = header::HeaderValue::from_static("http://tauri.localhost");
+        r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, page);
+        r
     }
+}
+
+/// Opens the folder with the file selected.
+pub fn reveal(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let select = format!("/select,\"{}\"", path.display());
+    std::process::Command::new("explorer.exe").raw_arg(select).spawn().map(drop)
 }
 
 /// First and last byte wanted, or `None` for a range that is not in the file
@@ -366,6 +441,61 @@ fn to_bmp(picture: HBITMAP, clear: bool) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Asks where to save a video. `None` when the user does not want to.
+pub fn save_as(owner: HWND, folder: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    let _com = Com::new()?;
+    // SAFETY: plain calls on a dialog of this thread, and all texts live through them.
+    unsafe {
+        let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)?;
+        d.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: w!("Video"),
+            pszSpec: w!("*.mp4"),
+        }])?;
+        d.SetDefaultExtension(w!("mp4"))?;
+        let free = editor::free_name(folder, name, "mp4");
+        d.SetFileName(&HSTRING::from(free.file_name().unwrap_or_default()))?;
+        if let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None) {
+            let _ = d.SetDefaultFolder(&f);
+        }
+        let Some(path) = chosen(&d.cast()?, owner)? else { return Ok(None) };
+        if path.exists() {
+            // The dialog asked already. The bin keeps the old file.
+            clips::recycle(&path)?;
+        }
+        Ok(Some(path))
+    }
+}
+
+/// Asks for a sound file.
+pub fn pick_music(owner: HWND) -> io::Result<Option<PathBuf>> {
+    let _com = Com::new()?;
+    // SAFETY: plain calls on a dialog of this thread, and all texts live through them.
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+        d.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: w!("Sound"),
+            pszSpec: w!("*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma"),
+        }])?;
+        chosen(&d.cast()?, owner)
+    }
+}
+
+/// Shows a dialog for files, and answers what was chosen.
+///
+/// # Safety
+/// COM must be ready on this thread.
+unsafe fn chosen(d: &IFileDialog, owner: HWND) -> io::Result<Option<PathBuf>> {
+    match d.Show(Some(owner)) {
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+        r => r?,
+    }
+    let p = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+    // Copied before it is released
+    let path = PathBuf::from(HSTRING::from_wide(p.as_wide()).to_os_string());
+    CoTaskMemFree(Some(p.0.cast()));
+    Ok(Some(path))
+}
+
 pub fn open_folder(folder: &str) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     std::process::Command::new("explorer.exe")
@@ -428,6 +558,7 @@ mod tests {
         let r = get(&all.clips[0].id);
         assert_eq!((r.status(), r.body().as_slice()), (StatusCode::PARTIAL_CONTENT, b"234".as_slice()));
         assert_eq!(get("../../note.txt").status(), StatusCode::NOT_FOUND);
+        assert!(library.edit("nothing", Patch::default()).is_err());
         config.show_gg_clips = false;
         assert_eq!(names(&library.list(&videos, &config)), [("Game 1".into(), false)]);
         fs::remove_dir_all(videos).unwrap();
