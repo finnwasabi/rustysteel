@@ -97,8 +97,15 @@ pub struct Encoding {
     pub high: bool,
 }
 
+impl Encoding {
+    /// Little enough for any encoder to take more care: 1080p at 60 frames per second
+    pub(crate) fn easy(&self) -> bool {
+        self.size.0 as u64 * self.size.1 as u64 * self.fps.0 as u64 <= 1920 * 1088 * 60 * self.fps.1 as u64
+    }
+}
+
 impl Codec {
-    fn id(self) -> GUID {
+    pub(crate) fn id(self) -> GUID {
         match self {
             Self::H264 => MFVideoFormat_H264,
             Self::Hevc => MFVideoFormat_HEVC,
@@ -148,6 +155,26 @@ pub fn encoder(manager: &IMFDXGIDeviceManager, e: &Encoding, refused: impl Fn(St
     }
 }
 
+/// What Media Foundation calls pictures of this size, rate and format, with the colours of HD video
+pub(crate) fn kind(format: &GUID, e: &Encoding) -> Result<IMFMediaType> {
+    let (w, h) = e.size;
+    // SAFETY: plain calls on an object that is made here.
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, format)?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, (e.fps.0 as u64) << 32 | e.fps.1 as u64)?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+        Ok(t)
+    }
+}
+
 /// # Safety
 /// `enc` must be new, and used on this thread.
 unsafe fn set_up(enc: &IMFTransform, manager: &IMFDXGIDeviceManager, e: &Encoding, refused: &impl Fn(String)) -> Result<()> {
@@ -176,29 +203,14 @@ unsafe fn set_up(enc: &IMFTransform, manager: &IMFDXGIDeviceManager, e: &Encodin
             refused(format!("encoder option {key:?} refused: {e}"));
         }
     }
-    let (w, h) = e.size;
-    let ty = |sub: &GUID| -> Result<IMFMediaType> {
-        let t = MFCreateMediaType()?;
-        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        t.SetGUID(&MF_MT_SUBTYPE, sub)?;
-        t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
-        t.SetUINT64(&MF_MT_FRAME_RATE, (e.fps.0 as u64) << 32 | e.fps.1 as u64)?;
-        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
-        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
-        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
-        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
-        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
-        Ok(t)
-    };
-    let output = ty(&codec)?;
+    let output = kind(&codec, e)?;
     output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
     if e.codec == Codec::H264 {
         let profile = if e.high { eAVEncH264VProfile_High } else { eAVEncH264VProfile_Main };
         output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
     }
     enc.SetOutputType(0, &output, 0)?;
-    enc.SetInputType(0, &ty(&MFVideoFormat_NV12)?, 0)?;
+    enc.SetInputType(0, &kind(&MFVideoFormat_NV12, e)?, 0)?;
     Ok(())
 }
 

@@ -1,6 +1,10 @@
-//! Audio tracks: one app (with its child processes) or the default microphone, encoded to AAC as it comes in.
+//! Audio tracks: one app (with its child processes) or the default microphone. The samples are kept as they are and only encoded
+//! for a clip, because most of them never get into one, and the encoder would cost more than the rest of the recording.
 //! Every track is continuous. Time without sound, or without the app, is filled with silence.
-use crate::{clock, media, ring::Ring};
+use crate::{
+    clock, media,
+    ring::{Packet, Ring},
+};
 use rustysteel_common::log;
 use rustysteel_media::sound::SteadyEncoder;
 use std::{
@@ -19,6 +23,7 @@ use windows::{
         System::{
             Com::{StructuredStorage::*, *},
             Diagnostics::ToolHelp::*,
+            Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL},
             Variant::VT_BLOB,
         },
     },
@@ -34,8 +39,16 @@ const TOLERANCE: i64 = RATE * 30 / 1000;
 /// Packets may arrive this late, so silence is only added for time older than this.
 const LATENESS: i64 = RATE * 200 / 1000;
 
-/// Between two looks for new sound. Windows keeps 200 ms, and waking up more often only costs power.
-const PAUSE: Duration = Duration::from_millis(40);
+/// Between two looks for new sound from a microphone, or for a program that is not running
+const PAUSE: Duration = Duration::from_millis(100);
+/// The same for the sound of a program. Whatever is asked for, Windows only keeps three packets of 10 ms of it, and the rest is lost.
+const SHORT_PAUSE: Duration = Duration::from_millis(10);
+/// What Windows keeps of a microphone, in 100 ns units
+const KEPT: i64 = clock::SECOND;
+/// Blocks that are encoded before a clip, because the first ones of an encoder come out damaged, and after it, because it holds some back
+pub const AROUND: i64 = 8;
+/// Length of a block in 100 ns units, rounded up
+pub const LENGTH: i64 = BLOCK as i64 * clock::SECOND / RATE + 1;
 
 #[derive(Clone)]
 pub enum Source {
@@ -66,37 +79,52 @@ fn place(written: i64, at: i64) -> Step {
     }
 }
 
-pub fn start(
-    name: &'static str,
-    source: Source,
-    ring: Arc<Mutex<Ring>>,
-    stop: Arc<AtomicBool>,
-) -> Result<(media::Type, std::thread::JoinHandle<()>)> {
-    let (tx, rx) = mpsc::channel();
-    let thread = crate::named(name, move || {
+pub fn start(name: &'static str, source: Source, ring: Arc<Mutex<Ring>>, stop: Arc<AtomicBool>) {
+    crate::named(name, move || {
         // SAFETY: COM is started for this thread and stays up until it ends.
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let mut enc = match SteadyEncoder::new(KBPS) {
-            Ok((e, t)) => {
-                let _ = tx.send(Ok(media::Type(t)));
-                e
-            }
-            Err(e) => {
-                let _ = tx.send(Err(e));
-                return;
-            }
-        };
-        if let Err(e) = run(name, source, &mut enc, &ring, &stop) {
-            log!("{name} track stopped: {e}");
+        // It has little to do, but a busy game must not hold it up, or sound is lost.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         }
+        run(name, source, &ring, &stop);
     });
-    let ty = rx
-        .recv()
-        .unwrap_or_else(|_| Err(windows::core::Error::from(windows::Win32::Foundation::E_UNEXPECTED)))?;
-    Ok((ty, thread))
 }
 
-fn run(name: &str, source: Source, enc: &mut SteadyEncoder, ring: &Mutex<Ring>, stop: &AtomicBool) -> Result<()> {
+/// Frames as bytes, or nothing at all when they are silent
+fn pack(block: &[[i16; 2]]) -> Arc<[u8]> {
+    if block.iter().all(|s| *s == [0; 2]) {
+        return Arc::default();
+    }
+    // SAFETY: the view covers exactly the samples, and every byte of them can be read.
+    unsafe { std::slice::from_raw_parts(block.as_ptr().cast::<u8>(), size_of_val(block)) }.into()
+}
+
+fn unpack(data: &[u8], block: &mut [[i16; 2]; BLOCK]) {
+    block.fill([0; 2]);
+    for (to, b) in block.iter_mut().zip(data.as_chunks::<4>().0) {
+        *to = [i16::from_ne_bytes([b[0], b[1]]), i16::from_ne_bytes([b[2], b[3]])];
+    }
+}
+
+/// Encodes a stretch of a track for a clip.
+pub fn encode(blocks: &[Packet]) -> Result<(media::Type, Vec<Packet>)> {
+    let (mut enc, ty) = SteadyEncoder::new(KBPS)?;
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut block = [[0; 2]; BLOCK];
+    let end = blocks.last().map_or(0, |p| p.time);
+    for p in blocks {
+        unpack(&p.data, &mut block);
+        enc.push(&block, p.time, |p| out.push(p))?;
+    }
+    // Pushes out what the encoder still holds.
+    for i in 1..=AROUND {
+        enc.push(&[[0; 2]; BLOCK], end + i * BLOCK as i64 * clock::SECOND / RATE, |p| out.push(p))?;
+    }
+    Ok((media::Type(ty), out))
+}
+
+fn run(name: &str, source: Source, ring: &Mutex<Ring>, stop: &AtomicBool) {
     let origin = clock::now();
     let frames_at = |t: i64| (t - origin) * RATE / clock::SECOND;
     let mut written = 0i64;
@@ -106,12 +134,11 @@ fn run(name: &str, source: Source, enc: &mut SteadyEncoder, ring: &Mutex<Ring>, 
     let mut said = String::new();
     let mic = matches!(source, Source::Microphone);
     while !stop.load(Relaxed) {
-        // After a sleep of the PC, what was missed is not made up for. The encoder counts its packets, so it has to be a new one.
+        // After a sleep of the PC, what was missed is not made up for.
         let now = frames_at(clock::now());
         if now - written - pcm.len() as i64 > ASLEEP {
             pcm.clear();
             written = (now - LATENESS) / BLOCK as i64 * BLOCK as i64;
-            *enc = SteadyEncoder::new(KBPS)?.0;
         }
         if input.is_none() && Instant::now() >= retry {
             retry = Instant::now() + Duration::from_secs(2);
@@ -160,19 +187,25 @@ fn run(name: &str, source: Source, enc: &mut SteadyEncoder, ring: &Mutex<Ring>, 
             input = None;
         }
         let behind = frames_at(clock::now()) - LATENESS - written - pcm.len() as i64;
-        if behind > LATENESS / 2 {
+        if behind > 0 {
             pcm.resize(pcm.len() + behind as usize, [0; 2]);
         }
         let whole = pcm.len() / BLOCK * BLOCK;
-        for block in pcm[..whole].as_chunks::<BLOCK>().0 {
-            let time = origin + written * clock::SECOND / RATE;
-            enc.push(block, time, |p| ring.lock().unwrap_or_else(|e| e.into_inner()).push(p))?;
+        for block in pcm[..whole].chunks(BLOCK) {
+            let time = |n: i64| origin + n * clock::SECOND / RATE;
+            let p = Packet {
+                data: pack(block),
+                time: time(written),
+                duration: time(written + BLOCK as i64) - time(written),
+                key: true,
+            };
+            ring.lock().unwrap_or_else(|e| e.into_inner()).push(p);
             written += BLOCK as i64;
         }
         pcm.drain(..whole);
-        std::thread::sleep(PAUSE);
+        let hurry = input.as_ref().is_some_and(|i| i.process.is_some());
+        std::thread::sleep(if hurry { SHORT_PAUSE } else { PAUSE });
     }
-    Ok(())
 }
 
 struct Input {
@@ -226,7 +259,7 @@ impl Input {
                     (all.GetDefaultAudioEndpoint(eCapture, eConsole)?.Activate(CLSCTX_ALL, None)?, convert)
                 }
             };
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200 * 10_000, 0, &format, None)?;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, KEPT, 0, &format, None)?;
             let capture = client.GetService()?;
             client.Start()?;
             Ok(Some(Self {
@@ -367,5 +400,44 @@ mod tests {
         assert_eq!(place(1000, 1000 - TOLERANCE), Step::Go);
         assert_eq!(place(0, 4800), Step::Fill(4800));
         assert_eq!(place(4800, 0), Step::Skip(4800));
+    }
+
+    #[test]
+    fn a_block_comes_back_as_it_was() {
+        let mut block = [[0i16; 2]; BLOCK];
+        assert!(pack(&block).is_empty());
+        for (i, s) in block.iter_mut().enumerate() {
+            *s = [i as i16 * 31 - 16_000, -(i as i16) - 1];
+        }
+        let mut back = [[7; 2]; BLOCK];
+        unpack(&pack(&block), &mut back);
+        assert!(back == block);
+        unpack(&[], &mut back);
+        assert!(back == [[0; 2]; BLOCK]);
+    }
+
+    /// The packets have to cover what went in without a hole, at the times of the blocks.
+    #[test]
+    fn an_encoded_stretch_has_no_holes() {
+        rustysteel_media::start().unwrap();
+        let time = |n: i64| 777 + n * BLOCK as i64 * clock::SECOND / RATE;
+        let blocks: Vec<_> = (0..100)
+            .map(|n| Packet {
+                // Sound, silence, and sound again
+                data: if (30..70).contains(&n) {
+                    Arc::default()
+                } else {
+                    pack(&[[n as i16 * 50 + 9; 2]; BLOCK])
+                },
+                time: time(n),
+                duration: LENGTH,
+                key: true,
+            })
+            .collect();
+        let (_, out) = encode(&blocks).unwrap();
+        assert!(out.len() >= 100);
+        for (n, p) in out.iter().enumerate() {
+            assert!((p.time - time(n as i64)).abs() <= 1, "packet {n}");
+        }
     }
 }

@@ -1,9 +1,16 @@
-//! A moving test picture to record: `scene <width> <height> <frames per second, 0 for as many as possible> <seconds> [behind]`.
+//! A moving test picture to record: `scene <width> <height> <frames per second, 0 for as many as possible> <seconds> [behind] [sound] [wobble]`.
+//! With `sound` it also plays a noise that nobody can hear, with a peak at each full second of the picture.
+//! With `wobble` the window loses its last line and gets it back a few times a second, as some games do.
 //! The number of each frame is written into the picture as a row of black and white blocks, so a clip shows what was left out.
 #[path = "../src/clock.rs"]
 mod clock;
+mod faint;
 
 use clock::SECOND;
+use std::{
+    ffi::c_void,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
+};
 use windows::{
     core::{s, w, Result},
     Win32::{
@@ -13,6 +20,7 @@ use windows::{
         System::{
             LibraryLoader::GetModuleHandleW,
             Power::*,
+            SystemServices::GUID_CONSOLE_DISPLAY_STATE,
             Threading::{AttachThreadInput, GetCurrentThreadId},
         },
         UI::{
@@ -50,11 +58,41 @@ unsafe fn compile(entry: windows::core::PCSTR, target: windows::core::PCSTR) -> 
     Ok(std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()).to_vec())
 }
 
+/// Whether the screens are on. Asking does not wake them.
+fn awake() -> bool {
+    static STATE: AtomicU32 = AtomicU32::new(1);
+    unsafe extern "system" fn hear(_: *const c_void, _: u32, setting: *const c_void) -> u32 {
+        // SAFETY: Windows gives a setting with one number for this event.
+        STATE.store((*setting.cast::<POWERBROADCAST_SETTING>()).Data[0] as u32, Relaxed);
+        0
+    }
+    let to = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(hear),
+        Context: std::ptr::null_mut(),
+    };
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: the callback is a function, and the parameters live through the call. Windows tells the present state at once.
+    let r = unsafe {
+        PowerSettingRegisterNotification(
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE((&raw const to).cast_mut().cast()),
+            &mut handle,
+        )
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    r.is_ok() && STATE.load(Relaxed) != 0
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let number = |i: usize| a[i].parse::<u32>().expect("a number");
     let (width, height, fps, seconds) = (number(0), number(1), number(2), number(3));
-    let behind = a.get(4).is_some_and(|a| a == "behind");
+    if !awake() {
+        println!("the screens are asleep, so there is nothing to record");
+        std::process::exit(2);
+    }
+    let behind = a.iter().any(|a| a == "behind");
     // SAFETY: plain window and Direct3D calls on this thread, with objects that live to the end.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -133,6 +171,11 @@ fn main() -> Result<()> {
         };
         dev.CreateBuffer(&bd, None, Some(&mut cb))?;
         let start = clock::now();
+        if a.iter().any(|a| a == "sound") {
+            std::thread::spawn(move || faint::play(start));
+        }
+        let (mut lines, mut seed) = (height as i32, 1u32);
+        let wobble = a.iter().any(|a| a == "wobble");
         let mut touched = 0;
         let mut n = 0u32;
         let mut m = MSG::default();
@@ -160,6 +203,28 @@ fn main() -> Result<()> {
                     } else {
                         std::hint::spin_loop();
                     }
+                }
+            }
+            if wobble {
+                let mut bounds = RECT::default();
+                GetClientRect(window, &mut bounds)?;
+                // The picture follows the window a few frames later, as in a game.
+                if n.is_multiple_of(5) && bounds.bottom != lines {
+                    lines = bounds.bottom;
+                    chain.ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0))?;
+                }
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if seed >> 24 < 24 {
+                    let line = (bounds.bottom == height as i32) as i32;
+                    SetWindowPos(
+                        window,
+                        None,
+                        0,
+                        0,
+                        width as i32,
+                        height as i32 - line,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )?;
                 }
             }
             let t = (clock::now() - start) as f32 / SECOND as f32;
