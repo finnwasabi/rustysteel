@@ -39,6 +39,7 @@ use windows::Win32::{
     System::{
         Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED},
         SystemInformation::GetLocalTime,
+        Threading::{GetCurrentProcess, GetCurrentThread, SetThreadPriority, TerminateProcess, THREAD_PRIORITY_BELOW_NORMAL},
     },
     UI::{
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
@@ -55,7 +56,20 @@ const STUCK: u32 = 40;
 const SAVE: usize = 1;
 const MIC: usize = 2;
 
-type Track = (Arc<media::Type>, Arc<Mutex<Ring>>);
+/// A window that is gone and a recording without a sign of life for so many questions: 0.6 s
+const STUCK_ALONE: u32 = 3;
+/// Whoever sees the game close and presses the hotkey then still gets a clip.
+const LINGER: Duration = Duration::from_millis(500);
+/// Longest wait for Windows to end what belongs to this process anyway
+const PARTING: Duration = Duration::from_millis(300);
+
+/// What a clip is made of. Sound is encoded when it is saved.
+#[derive(Clone)]
+struct Tracks {
+    kind: Arc<media::Type>,
+    picture: Arc<Mutex<Ring>>,
+    sound: Vec<Arc<Mutex<Ring>>>,
+}
 
 fn main() -> ExitCode {
     let _ = logging::init(&data_dir(), "capture");
@@ -130,18 +144,11 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     if cfg.microphone {
         sources.push(("microphone", audio::Source::Microphone));
     }
-    let mut sound: Vec<Track> = vec![];
-    let mut threads = vec![];
+    let mut sound = vec![];
     for (name, source) in sources {
         let ring = new_ring(3);
-        // A clip without one of its sound tracks is better than no clip.
-        match audio::start(name, source, ring.clone(), stop.clone()) {
-            Ok((ty, thread)) => {
-                sound.push((Arc::new(ty), ring));
-                threads.push(thread);
-            }
-            Err(e) => log!("no {name} track: {e}"),
-        }
+        audio::start(name, source, ring.clone(), stop.clone());
+        sound.push(ring);
     }
 
     let (tell, happened) = mpsc::channel();
@@ -207,8 +214,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut clipped: Vec<String> = vec![];
     let mut looked = Instant::now();
     let (mut last_beat, mut silent) = (0, 0);
+    let mut over: Option<Instant> = None;
     let ended = loop {
-        let keys = wait_for_keys();
+        let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK });
         let mut stopped = false;
         let mut plans: Vec<Option<Plan>> = vec![];
         if keys.contains(&SAVE) {
@@ -239,25 +247,32 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         let now = beat.load(Relaxed);
         silent = if now == last_beat { silent + 1 } else { 0 };
         last_beat = now;
-        if silent == STUCK {
-            log!("the recording is stuck");
+        let stuck = silent >= STUCK || silent >= STUCK_ALONE && target.gone();
+        if over.is_none() && (stopped || stuck || video.is_finished()) {
+            if stuck && !video.is_finished() {
+                log!("the recording is stuck");
+            }
+            over = Some(Instant::now());
         }
-        let over = stopped || silent >= STUCK || video.is_finished();
         if let Some(d) = &mut director {
             for e in happened.try_iter() {
                 plans.extend(d.add(&e, &cfg.auto).map(Some));
             }
-            plans.extend(d.ready(if over { i64::MAX } else { clock::now() }).map(Some));
+            plans.extend(d.ready(if over.is_some() { i64::MAX } else { clock::now() }).map(Some));
         }
         for plan in plans {
             match &picture_type {
                 Some(ty) => {
-                    let tracks = std::iter::once((ty.clone(), picture.clone())).chain(sound.iter().cloned()).collect();
+                    let tracks = Tracks {
+                        kind: ty.clone(),
+                        picture: picture.clone(),
+                        sound: sound.clone(),
+                    };
                     let (folder, name) = (folder.clone(), name.clone());
                     let title = plan.as_ref().map(|p| p.title.clone());
                     clipped.extend(title.clone());
                     let span = plan.map(|p| (p.start, p.end));
-                    let thread = named("save", move || save_clip(tracks, keep, span, &folder, &name));
+                    let thread = named("save", move || save_clip(&tracks, keep, span, &folder, &name));
                     saves.push(Save { thread, title });
                 }
                 None => report(main, Err("the recording has only just started".into()), None)?,
@@ -266,8 +281,11 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         while let Some(i) = saves.iter().position(|s| s.thread.is_finished()) {
             finish(main, saves.swap_remove(i))?;
         }
-        if over {
-            break Ok(());
+        if let Some(since) = over {
+            if saves.is_empty() && (stopped || since.elapsed() > LINGER) {
+                break Ok(());
+            }
+            continue;
         }
         if game.is_none() && looked.elapsed() > Duration::from_secs(1) {
             looked = Instant::now();
@@ -291,13 +309,23 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             detail: clipped.join(", "),
         });
     }
-    // Not for ever: a call into a driver may never come back. This process ends soon, and they with it.
-    let until = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < until && !(video.is_finished() && threads.iter().all(|t| t.is_finished())) {
-        std::thread::sleep(Duration::from_millis(10));
+    // Not for ever: a call into a driver or a service may never come back. This process ends soon, and they with it.
+    let until = Instant::now() + PARTING;
+    while Instant::now() < until && !video.is_finished() {
+        std::thread::sleep(Duration::from_millis(5));
     }
+    let mut hangs = true;
     let result = if video.is_finished() {
-        video.join().unwrap_or_else(|_| Err(windows::Win32::Foundation::E_UNEXPECTED.into()))
+        match video.join() {
+            Ok(Ok(closed)) => {
+                hangs = closed.recv_timeout(until.saturating_duration_since(Instant::now())).is_err();
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(windows::Win32::Foundation::E_UNEXPECTED.into()),
+        }
+    } else if gone {
+        Ok(()) // everything is saved, and there is nothing left to record
     } else {
         Err(windows::Win32::Foundation::E_ABORT.into())
     };
@@ -305,7 +333,13 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     if let Some(g) = game.filter(|_| gone) {
         let _ = main.ask(&Request::GameOver { pid: g.pid });
     }
-    ended.and(result.map_err(Into::into))
+    let result = ended.and(result.map_err(Into::into));
+    if hangs {
+        log!("Windows still holds on to the capture, so this process is cut off: {result:?}");
+        // SAFETY: nothing is left to write. An orderly end could wait for a thread that never comes back.
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), result.is_err() as u32) };
+    }
+    result
 }
 
 /// Names show up in debuggers and in Process Explorer.
@@ -332,13 +366,13 @@ fn report(main: &mut Conn, result: Result<String, String>, title: Option<String>
     main.ask(&Request::ClipSaved { result, title }).map(|_| ())
 }
 
-/// Waits until a hotkey is pressed or `TICK` is over.
-fn wait_for_keys() -> Vec<usize> {
+/// Waits for a hotkey, but no longer than this many milliseconds.
+fn wait_for_keys(longest: u32) -> Vec<usize> {
     let mut m = MSG::default();
     let mut hit = vec![];
     // SAFETY: waits for and reads this thread's own queue.
     unsafe {
-        MsgWaitForMultipleObjects(None, false, TICK, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(None, false, longest, QS_ALLINPUT);
         while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
             if m.message == WM_HOTKEY {
                 hit.push(m.wParam.0);
@@ -349,26 +383,46 @@ fn wait_for_keys() -> Vec<usize> {
 }
 
 /// Runs on its own thread. The rings are only locked while the packet list is copied. Without a `span` it is the last `keep`.
-fn save_clip(tracks: Vec<Track>, keep: i64, span: Option<(i64, i64)>, folder: &Path, game: &str) -> Result<String, String> {
-    let lock = |r: &Arc<Mutex<Ring>>, start: i64| r.lock().unwrap_or_else(|e| e.into_inner()).since(start);
-    let last = tracks[0]
-        .1
+fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path, game: &str) -> Result<String, String> {
+    let lock = |r: &Mutex<Ring>, start: i64| r.lock().unwrap_or_else(|e| e.into_inner()).since(start);
+    let last = tracks
+        .picture
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .end()
         .ok_or("nothing recorded yet")?;
-    let (mut start, end) = span.map_or((last - keep, last), |(a, b)| (a, b.min(last)));
-    // Sound arrives up to a quarter of a second after the picture.
+    let (start, end) = span.map_or((last - keep, last), |(a, b)| (a, b.min(last)));
+    // Sound arrives up to a third of a second after the picture.
     std::thread::sleep(Duration::from_millis(350));
+    let mut picture = lock(&tracks.picture, start);
+    picture.retain(|p| p.time < end);
     // The picture starts on a key frame, a little before the wanted time. The sound has to start there too.
-    let mut copies = vec![];
-    for (ty, ring) in &tracks {
-        let mut p = lock(ring, start);
-        p.retain(|p| p.time < end);
-        if copies.is_empty() {
-            start = p.first().ok_or("nothing recorded yet")?.time;
+    let start = picture.first().ok_or("nothing recorded yet")?.time;
+    let around = audio::AROUND * audio::LENGTH;
+    let sound: Vec<_> = tracks
+        .sound
+        .iter()
+        .map(|ring| {
+            let mut blocks = lock(ring, start - around);
+            blocks.retain(|p| p.time < end + around);
+            named("sound", move || {
+                // SAFETY: COM and the priority of this thread. The game goes first.
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                audio::encode(&blocks)
+            })
+        })
+        .collect();
+    let mut copies = vec![(tracks.kind.clone(), picture)];
+    for t in sound {
+        // A clip without one of its sound tracks is better than no clip.
+        match t.join() {
+            Ok(Ok((ty, packets))) => copies.push((Arc::new(ty), packets)),
+            Ok(Err(e)) => log!("a sound track is missing: {e}"),
+            Err(_) => log!("a sound track is missing"),
         }
-        copies.push((ty.clone(), p));
     }
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let size: u64 = copies.iter().flat_map(|c| &c.1).map(|p| p.data.len() as u64).sum();

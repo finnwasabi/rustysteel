@@ -30,7 +30,7 @@ use windows::{
             Com::{CoInitializeEx, COINIT_MULTITHREADED},
             WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
         },
-        UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, IsWindow},
+        UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, IsHungAppWindow, IsWindow, IsWindowVisible},
     },
 };
 
@@ -64,6 +64,12 @@ impl Target {
                 }
             }
         }
+    }
+
+    /// The window does not answer, or is hidden, as while a game ends.
+    fn stuck(&self) -> bool {
+        // SAFETY: a stale handle is fine here.
+        matches!(self, Self::Window(w) if unsafe { IsHungAppWindow(*w).as_bool() || !IsWindowVisible(*w).as_bool() })
     }
 
     fn in_front(&self) -> bool {
@@ -263,6 +269,9 @@ impl Source {
         if !whole && !self.target.in_front() {
             return; // the other way would show what is before it
         }
+        if self.target.stuck() {
+            return; // a game that loads or ends sends nothing either way
+        }
         // Nothing moves in some menus, so a silent way is not always a broken one. Ask less and less often.
         self.patience = (self.patience * 2).min(60 * SECOND);
         // SAFETY: as in `open`.
@@ -295,13 +304,25 @@ impl Source {
         }
     }
 
-    pub fn close(&self) {
-        if let Way::Graphics(g) = &self.way {
-            g.close();
+    /// Ends the capture on a thread of its own, because Windows may never come back from it when the game has gone.
+    /// Says when it is done.
+    pub fn close(self) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        let Self { way, spare, dev, .. } = self;
+        let mut all: Vec<Graphics> = spare.into_iter().collect();
+        match way {
+            Way::Graphics(g) => all.push(g),
+            // Released with the process. This can hang in the driver.
+            Way::Duplicate(d) => std::mem::forget(d),
         }
-        if let Some(g) = &self.spare {
-            g.close();
-        }
+        let all = Parcel((all, dev));
+        crate::named("close", move || {
+            let all = all.unpack();
+            all.0.iter().for_each(Graphics::close);
+            let _ = tx.send(());
+            std::mem::forget(all);
+        });
+        rx
     }
 }
 
@@ -423,7 +444,15 @@ impl Graphics {
             self.pool.Recreate(&self.rt, FORMAT, 2, now)?;
             return Ok(None); // this one still has the old size
         }
-        let texture = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+        let texture: ID3D11Texture2D = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        texture.GetDesc(&mut d);
+        if (d.Width as i32, d.Height as i32) != (now.Width, now.Height) {
+            // A window that changes twice in a moment leaves a picture that says it has the new size in a texture of the old one.
+            // The graphics card refuses to read past its edge.
+            self.pool.Recreate(&self.rt, FORMAT, 2, now)?;
+            return Ok(None);
+        }
         Ok(Some(Image {
             texture,
             part: self.part,
