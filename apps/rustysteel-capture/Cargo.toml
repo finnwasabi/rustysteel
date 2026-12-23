@@ -1,0 +1,14 @@
+[package]
+name = "rustysteel-capture"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustysteel-common.workspace = true
+
+[build-dependencies]
+winresource = "0.1"

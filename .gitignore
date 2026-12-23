@@ -4,5 +4,6 @@ target/
 *.npy
 __pycache__/
 *.mp4
-*.png
+spikes/**/*.png
 tmp/
+gen/

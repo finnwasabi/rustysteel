@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RustySteel GG</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<nav aria-label="Main">
+  <button data-page="sonar" aria-current="page">Sonar</button>
+  <button data-page="moments">Moments</button>
+  <button data-page="settings">Settings</button>
+</nav>
+<main>
+  <section id="sonar"><h1>Sonar</h1><p class="note">Not built yet. SteelSeries Sonar still handles your sound.</p></section>
+  <section id="moments" hidden><h1>Moments</h1><p class="note">Not built yet. SteelSeries Moments still records your clips.</p></section>
+  <section id="settings" hidden>
+    <h1>Settings</h1>
+    <label class="row"><span>Start with Windows</span><input type="checkbox" id="autostart"></label>
+    <label class="row"><span>Capture process</span><input type="checkbox" id="capture"></label>
+    <dl><dt>Version</dt><dd id="version"></dd><dt>Capture process</dt><dd id="pid"></dd><dt>Unexpected restarts</dt><dd id="restarts"></dd></dl>
+  </section>
+</main>
+<p id="problem" role="alert" hidden></p>
+</body>
+</html>

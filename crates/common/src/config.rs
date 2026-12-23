@@ -1,0 +1,110 @@
+//! User settings, stored as TOML. A missing key falls back to its default, a broken file is set aside, never overwritten.
+use serde::{Deserialize, Serialize};
+use std::{fs, io, path::Path};
+
+pub const FILE: &str = "config.toml";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Config {
+    pub general: General,
+    pub capture: Capture,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct General {
+    pub start_with_windows: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Capture {
+    pub enabled: bool,
+    pub clip_seconds: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            clip_seconds: 60,
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 20_000,
+        }
+    }
+}
+
+impl Config {
+    /// Returns the settings, plus a warning when the file could not be used.
+    pub fn load(dir: &Path) -> (Self, Option<String>) {
+        let path = dir.join(FILE);
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => return (Self::default(), Some(format!("cannot read {}: {e}", path.display()))),
+        };
+        match toml::from_str(&text) {
+            Ok(c) => (c, None),
+            Err(e) => {
+                let kept = (1..).map(|n| dir.join(format!("config.broken-{n}.toml"))).find(|p| !p.exists()).unwrap();
+                let note = match fs::rename(&path, &kept) {
+                    Ok(()) => format!("kept as {}", kept.display()),
+                    Err(e) => format!("and could not be set aside: {e}"),
+                };
+                (Self::default(), Some(format!("settings file is broken, {note}: {e}")))
+            }
+        }
+    }
+
+    /// Writes to a temporary file first, so a crash cannot leave half a settings file.
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join("config.toml.tmp");
+        fs::write(&tmp, toml::to_string_pretty(self).map_err(io::Error::other)?)?;
+        fs::rename(tmp, dir.join(FILE))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rustysteel-config-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn round_trip() {
+        let d = dir("round");
+        let mut c = Config::default();
+        c.capture.clip_seconds = 45;
+        c.save(&d).unwrap();
+        assert_eq!(Config::load(&d), (c, None));
+    }
+
+    #[test]
+    fn missing_keys_use_defaults() {
+        let d = dir("partial");
+        fs::write(d.join(FILE), "[capture]\nfps = 30\n").unwrap();
+        let (c, w) = Config::load(&d);
+        assert_eq!((c.capture.fps, c.capture.clip_seconds, w), (30, 60, None));
+    }
+
+    #[test]
+    fn broken_file_is_kept() {
+        let d = dir("broken");
+        fs::write(d.join(FILE), "not toml [").unwrap();
+        let (c, w) = Config::load(&d);
+        assert_eq!(c, Config::default());
+        assert!(w.is_some());
+        assert_eq!(fs::read_to_string(d.join("config.broken-1.toml")).unwrap(), "not toml [");
+    }
+}

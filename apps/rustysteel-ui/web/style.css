@@ -1,0 +1,19 @@
+:root { color-scheme: dark; --line: #2b2b2b; --dim: #a3a3a3; font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template-columns: 200px 1fr; background: #000; color: #fff; }
+nav { border-right: 1px solid var(--line); padding: 16px 8px; display: flex; flex-direction: column; gap: 4px; }
+nav button { all: unset; box-sizing: border-box; padding: 10px 14px; border-radius: 6px; color: var(--dim); cursor: pointer; }
+nav button:hover { color: #fff; background: #141414; }
+nav button[aria-current] { background: #fff; color: #000; }
+:focus-visible, nav button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+main { padding: 32px 40px; overflow: auto; }
+h1 { font-size: 24px; font-weight: 600; margin: 0 0 16px; }
+.note, dt { color: var(--dim); }
+.row { display: flex; justify-content: space-between; align-items: center; max-width: 480px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+input[type=checkbox] { appearance: none; width: 40px; height: 22px; margin: 0; border: 1px solid #fff; border-radius: 11px; position: relative; cursor: pointer; }
+input[type=checkbox]::after { content: ""; position: absolute; inset: 3px auto 3px 3px; width: 14px; border-radius: 7px; background: #fff; }
+input[type=checkbox]:checked { background: #fff; }
+input[type=checkbox]:checked::after { left: auto; right: 3px; background: #000; }
+dl { display: grid; grid-template-columns: 200px auto; gap: 6px; margin-top: 24px; }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+#problem { position: fixed; bottom: 16px; right: 16px; margin: 0; padding: 10px 16px; background: #fff; color: #000; border-radius: 6px; max-width: 480px; }

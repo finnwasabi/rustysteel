@@ -1,0 +1,249 @@
+//! Named pipe protocol: one JSON object per line, the client asks and the main process answers.
+use crate::config::Config;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, Read, Write},
+    os::windows::io::{AsRawHandle, FromRawHandle},
+    time::{Duration, Instant},
+};
+use windows::{
+    core::{w, HSTRING},
+    Win32::{
+        Foundation::{LocalFree, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL},
+        Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES},
+        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
+        System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        },
+    },
+};
+
+/// Longest accepted line. Nothing in the protocol comes close.
+const MAX_LINE: u64 = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Capture,
+    Ui,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    /// First message on a connection. The connection then marks that process as alive.
+    Hello {
+        role: Role,
+        pid: u32,
+    },
+    /// Sent by the capture process to learn whether it should go on.
+    Poll,
+    Status,
+    GetConfig,
+    SetConfig {
+        config: Config,
+    },
+    RestartCapture,
+    OpenUi,
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Ok,
+    Config { config: Config },
+    Status { status: Status },
+    Stop,
+    Error { message: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+    pub uptime_seconds: u64,
+    pub capture_pid: Option<u32>,
+    pub capture_restarts: u32,
+}
+
+pub fn pipe_name() -> String {
+    format!(r"\\.\pipe\RustySteelGG{}", crate::instance())
+}
+
+/// One end of a connection.
+pub struct Conn(BufReader<File>);
+
+impl Conn {
+    pub fn send<T: Serialize>(&mut self, msg: &T) -> io::Result<()> {
+        let mut line = serde_json::to_vec(msg)?;
+        line.push(b'\n');
+        self.0.get_mut().write_all(&line)
+    }
+
+    /// `None` when the other side has gone.
+    pub fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
+        let mut line = Vec::new();
+        match (&mut self.0).take(MAX_LINE).read_until(b'\n', &mut line) {
+            Ok(0) => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(None),
+            r => r?,
+        };
+        if line.last() != Some(&b'\n') {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "cut off or too long message"));
+        }
+        Ok(Some(serde_json::from_slice(&line)?))
+    }
+
+    pub fn ask(&mut self, req: &Request) -> io::Result<Response> {
+        self.send(req)?;
+        self.receive()?.ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+/// Connects to the main process, waiting up to `wait` for it to be there.
+pub fn connect(name: &str, wait: Duration) -> io::Result<Conn> {
+    let start = Instant::now();
+    loop {
+        match File::options().read(true).write(true).open(name) {
+            Ok(f) => return Ok(Conn(BufReader::new(f))),
+            Err(e) if start.elapsed() < wait && (e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32)) => {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub struct Server {
+    name: HSTRING,
+    next: File,
+}
+
+impl Server {
+    /// Fails when another process already owns the pipe name.
+    pub fn bind(name: &str) -> io::Result<Self> {
+        let name = HSTRING::from(name);
+        Ok(Self {
+            next: create(&name, true)?,
+            name,
+        })
+    }
+
+    /// Waits for the next client.
+    pub fn accept(&mut self) -> io::Result<Conn> {
+        loop {
+            let h = HANDLE(self.next.as_raw_handle());
+            // SAFETY: the handle is a pipe instance owned by `self.next`.
+            let r = unsafe { ConnectNamedPipe(h, None) };
+            // The new instance exists before the old one goes, so a client always finds the pipe.
+            let conn = std::mem::replace(&mut self.next, create(&self.name, false)?);
+            match r {
+                Err(e) if e.code() == ERROR_NO_DATA.to_hresult() => continue, // came and left before we looked
+                Err(e) if e.code() != ERROR_PIPE_CONNECTED.to_hresult() => return Err(e.into()),
+                _ => return Ok(Conn(BufReader::new(conn))),
+            }
+        }
+    }
+}
+
+fn create(name: &HSTRING, first: bool) -> io::Result<File> {
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `sd` receives a LocalAlloc block that is freed below, after the pipe has copied it.
+    // The returned handle is valid and owned by nobody else, so File may take it.
+    unsafe {
+        // Full access for the owner and SYSTEM only.
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("D:P(A;;GA;;;OW)(A;;GA;;;SY)"), 1, &mut sd, None)?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        let mode = if first {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            PIPE_ACCESS_DUPLEX
+        };
+        let h = CreateNamedPipeW(
+            name,
+            mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            65536,
+            65536,
+            0,
+            Some(&sa),
+        );
+        let err = io::Error::last_os_error();
+        LocalFree(Some(HLOCAL(sd.0)));
+        if h.is_invalid() {
+            return Err(err);
+        }
+        Ok(File::from_raw_handle(h.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(t: &str) -> String {
+        format!(r"\\.\pipe\rustysteel-test-{t}-{}", std::process::id())
+    }
+
+    #[test]
+    fn ask_and_answer_then_notice_the_client_leaving() {
+        let n = name("ask");
+        let mut s = Server::bind(&n).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut c = s.accept().unwrap();
+            assert_eq!(c.receive().unwrap(), Some(Request::Hello { role: Role::Ui, pid: 7 }));
+            c.send(&Response::Ok).unwrap();
+            assert_eq!(c.receive::<Request>().unwrap(), None);
+        });
+        let mut c = connect(&n, Duration::from_secs(2)).unwrap();
+        assert_eq!(c.ask(&Request::Hello { role: Role::Ui, pid: 7 }).unwrap(), Response::Ok);
+        drop(c);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn several_clients_and_one_owner() {
+        let n = name("many");
+        let mut s = Server::bind(&n).unwrap();
+        assert!(Server::bind(&n).is_err());
+        let t = std::thread::spawn(move || {
+            let conns: Vec<Conn> = (0..5).map(|_| s.accept().unwrap()).collect();
+            for mut c in conns {
+                c.receive::<Request>().unwrap();
+                c.send(&Response::Stop).unwrap();
+            }
+        });
+        let conns: Vec<Conn> = (0..5).map(|_| connect(&n, Duration::from_secs(2)).unwrap()).collect();
+        for mut c in conns {
+            assert_eq!(c.ask(&Request::Poll).unwrap(), Response::Stop);
+        }
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn garbage_is_an_error_not_a_crash() {
+        let n = name("bad");
+        let mut s = Server::bind(&n).unwrap();
+        let t = std::thread::spawn(move || s.accept().unwrap().receive::<Request>());
+        let mut c = connect(&n, Duration::from_secs(2)).unwrap();
+        c.0.get_mut().write_all(b"{nope\n").unwrap();
+        assert!(t.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn a_client_that_leaves_at_once_does_not_hold_up_the_next() {
+        let n = name("gone");
+        let mut s = Server::bind(&n).unwrap();
+        drop(connect(&n, Duration::from_secs(2)).unwrap());
+        let t = std::thread::spawn(move || s.accept().unwrap().receive::<Request>().unwrap());
+        let mut c = connect(&n, Duration::from_secs(2)).unwrap();
+        c.send(&Request::Poll).unwrap();
+        assert_eq!(t.join().unwrap(), Some(Request::Poll));
+    }
+}
