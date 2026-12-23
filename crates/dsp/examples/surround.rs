@@ -27,17 +27,19 @@ fn main() {
                     .map(|i| std::array::from_fn(|c| if c < channels { ((i * (c + 3)) as f32 * 0.01).sin() * 0.2 } else { 0.0 }))
                     .collect();
                 let (mut s, mut y) = (Surround::new(f.clone()), vec![[0f32; 2]; 480]);
-                let (start, mut worst, count) = (Instant::now(), 0.0f64, 5000);
+                let (start, mut each, count) = (Instant::now(), vec![], 5000);
                 for _ in 0..count {
                     let t = Instant::now();
                     s.process(&x, &mut y);
-                    worst = worst.max(t.elapsed().as_secs_f64());
+                    each.push(t.elapsed().as_secs_f64() * 1e6);
                 }
                 std::hint::black_box(&y);
+                each.sort_by(f64::total_cmp);
                 println!(
-                    "{channels} channels: {} us per 10 ms buffer on average, {} us worst",
+                    "{channels} channels: {} us per 10 ms buffer on average, {} us in the middle, {} us worst",
                     start.elapsed().as_secs_f64() * 1e6 / count as f64,
-                    worst * 1e6
+                    each[count / 2],
+                    each[count - 1]
                 );
             }
         }

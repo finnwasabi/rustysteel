@@ -95,10 +95,14 @@ impl Section {
         10.0 * (part(self.b) / part([1.0, self.a[0], self.a[1]])).log10()
     }
 
-    fn run(&self, z: &mut [f64; 2], x: f64) -> f64 {
-        let y = self.b[0] * x + z[0];
-        z[0] = self.b[1] * x - self.a[0] * y + z[1];
-        z[1] = self.b[2] * x - self.a[1] * y;
+    #[inline(always)]
+    fn run<const C: usize>(&self, z: &mut [[f64; C]; 2], x: [f64; C]) -> [f64; C] {
+        let mut y = x;
+        for c in 0..C {
+            y[c] = self.b[0] * x[c] + z[0][c];
+            z[0][c] = self.b[1] * x[c] - self.a[0] * y[c] + z[1][c];
+            z[1][c] = self.b[2] * x[c] - self.a[1] * y[c];
+        }
         y
     }
 }
@@ -115,7 +119,8 @@ pub fn response(bands: &[Band], frequency: f64, rate: f64) -> f64 {
 #[derive(Clone)]
 struct Bank<const C: usize> {
     sections: [Option<Section>; SECTIONS],
-    state: [[[f64; 2]; SECTIONS]; C],
+    /// All channels go through a section together, which the compiler turns into vector code.
+    state: [[[f64; C]; 2]; SECTIONS],
 }
 
 impl<const C: usize> Bank<C> {
@@ -126,24 +131,27 @@ impl<const C: usize> Bank<C> {
         }
         Self {
             sections,
-            state: [[[0.0; 2]; SECTIONS]; C],
+            state: [[[0.0; C]; 2]; SECTIONS],
         }
     }
 
-    fn run(&mut self, channel: usize, mut x: f64) -> f64 {
-        for (s, z) in self.sections.iter().zip(&mut self.state[channel]) {
+    #[inline(always)]
+    fn run(&mut self, mut x: [f64; C]) -> [f64; C] {
+        for (s, z) in self.sections.iter().zip(&mut self.state) {
             if let Some(s) = s {
                 x = s.run(z, x);
-                // Decaying to denormal numbers would cost far more CPU than real sound.
-                if z[0].abs() < 1e-30 {
-                    z[0] = 0.0;
-                }
-                if z[1].abs() < 1e-30 {
-                    z[1] = 0.0;
-                }
             }
         }
         x
+    }
+
+    /// Decaying to denormal numbers would cost far more CPU than real sound. That takes longer than any buffer.
+    fn settle(&mut self) {
+        for z in self.state.iter_mut().flatten().flatten() {
+            if z.abs() < 1e-30 {
+                *z = 0.0;
+            }
+        }
     }
 }
 
@@ -177,13 +185,15 @@ impl<const C: usize> Equalizer<C> {
 
     pub fn process(&mut self, frames: &mut [[f32; C]]) {
         for f in frames {
-            for (c, x) in f.iter_mut().enumerate() {
-                let old = self.now.run(c, *x as f64);
-                *x = match &mut self.next {
-                    Some((bank, t)) => old + (bank.run(c, *x as f64) - old) * *t,
-                    None => old,
-                } as f32;
+            let x = f.map(|x| x as f64);
+            let mut y = self.now.run(x);
+            if let Some((bank, t)) = &mut self.next {
+                let new = bank.run(x);
+                for c in 0..C {
+                    y[c] += (new[c] - y[c]) * *t;
+                }
             }
+            *f = y.map(|y| y as f32);
             if let Some((_, t)) = &mut self.next {
                 *t += 1.0 / (FADE * self.rate);
                 if *t >= 1.0 {
@@ -191,6 +201,10 @@ impl<const C: usize> Equalizer<C> {
                     self.next = self.waiting.take().filter(|b| b.sections != self.now.sections).map(|b| (b, 0.0));
                 }
             }
+        }
+        self.now.settle();
+        if let Some((bank, _)) = &mut self.next {
+            bank.settle();
         }
     }
 }

@@ -8,7 +8,7 @@ use crate::{
     preset::Speakers,
 };
 use realfft::{num_complex::Complex32, ComplexToReal, RealFftPlanner, RealToComplex};
-use std::sync::Arc;
+use std::{arch::x86_64::*, sync::Arc};
 
 /// Windows order: front left, front right, centre, LFE, back left, back right, side left, side right.
 pub const CHANNELS: usize = 8;
@@ -305,7 +305,7 @@ impl Surround {
             input: vec![[0.0; BLOCK * 2]; CHANNELS],
             at: 0,
             silent: [QUIET; CHANNELS],
-            vector: is_x86_feature_detected!("avx2"),
+            vector: is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"),
             past: vec![[[Complex32::default(); SPECTRUM]; PARTS - 1]; CHANNELS],
             newest: 0,
             far: [[[0.0; BLOCK]; 2]; 2],
@@ -347,10 +347,10 @@ impl Surround {
                 }
             }
             if self.vector {
-                // SAFETY: `vector` is only set when the processor has AVX2.
-                unsafe { self.frames_avx2(&mut output[done..done + n]) }
+                // SAFETY: `vector` is only set when the processor has both.
+                unsafe { self.frames_fast(&mut output[done..done + n]) }
             } else {
-                self.frames(&mut output[done..done + n]);
+                self.frames::<false>(&mut output[done..done + n]);
             }
             if let Some((_, t)) = &mut self.next {
                 *t += n;
@@ -358,44 +358,63 @@ impl Surround {
             self.at += n;
             done += n;
             if self.at == BLOCK {
-                self.turn();
+                if self.vector {
+                    // SAFETY: as above.
+                    unsafe { self.turn_fast() }
+                } else {
+                    self.turn::<false>();
+                }
             }
         }
     }
 
     /// The same code as `frames`, compiled for wider registers.
-    #[target_feature(enable = "avx2")]
-    fn frames_avx2(&self, out: &mut [[f32; 2]]) {
-        self.frames(out);
+    #[target_feature(enable = "avx2,fma")]
+    fn frames_fast(&self, out: &mut [[f32; 2]]) {
+        self.frames::<true>(out);
     }
 
+    /// `F`: with AVX2 and FMA
     #[inline(always)]
-    fn frames(&self, out: &mut [[f32; 2]]) {
+    fn frames<const F: bool>(&self, out: &mut [[f32; 2]]) {
         for (i, o) in out.iter_mut().enumerate() {
             let at = self.at + i;
-            *o = self.frame(&self.now, 0, at);
+            *o = self.frame::<F>(&self.now, 0, at);
             if let Some((f, t)) = &self.next {
-                let (b, k) = (self.frame(f, 1, at), (*t + i) as f32 / FADE as f32);
+                let (b, k) = (self.frame::<F>(f, 1, at), (*t + i) as f32 / FADE as f32);
                 *o = [o[0] + (b[0] - o[0]) * k, o[1] + (b[1] - o[1]) * k];
             }
         }
     }
 
     #[inline(always)]
-    fn frame(&self, f: &Filters, bank: usize, at: usize) -> [f32; 2] {
+    fn frame<const F: bool>(&self, f: &Filters, bank: usize, at: usize) -> [f32; 2] {
         let mut out = [self.far[bank][0][at], self.far[bank][1][at]];
         for ((buf, h), silent) in self.input.iter().zip(&f.near).zip(&self.silent) {
             if *silent < QUIET {
                 let x: &[f32; BLOCK] = buf[at + 1..][..BLOCK].try_into().expect("a whole block");
-                out[0] += dot(x, &h[0]);
-                out[1] += dot(x, &h[1]);
+                let y = if F {
+                    // SAFETY: `F` is only true when the processor has both.
+                    unsafe { ears_fast(x, h) }
+                } else {
+                    [dot(x, &h[0]), dot(x, &h[1])]
+                };
+                out[0] += y[0];
+                out[1] += y[1];
             }
         }
         out
     }
 
+    /// The same code as `turn`, compiled for wider registers.
+    #[target_feature(enable = "avx2,fma")]
+    fn turn_fast(&mut self) {
+        self.turn::<true>();
+    }
+
     /// At the end of a block: transform it, and work out what the far blocks add to the next one.
-    fn turn(&mut self) {
+    #[inline(always)]
+    fn turn<const F: bool>(&mut self) {
         // Fades start and end here only. FADE is a whole number of blocks.
         if self.next.as_ref().is_some_and(|(_, t)| *t >= FADE) {
             self.now = self.next.take().expect("checked").0;
@@ -427,6 +446,11 @@ impl Surround {
                 for ((past, h), _) in self.past.iter().zip(&f.far).zip(&self.silent).filter(|(_, s)| **s < QUIET) {
                     for (p, h) in h[ear].iter().enumerate() {
                         let x = &past[(self.newest + p) % (PARTS - 1)];
+                        if F {
+                            // SAFETY: `F` is only true when the processor has both.
+                            unsafe { add_product_fast(&mut sum, x, h) };
+                            continue;
+                        }
                         for ((s, x), h) in sum.iter_mut().zip(x).zip(h) {
                             *s += x * h;
                         }
@@ -444,7 +468,6 @@ impl Surround {
 }
 
 /// Eight sums side by side, which the compiler turns into vector code.
-#[inline(always)]
 fn dot(a: &[f32; BLOCK], b: &[f32; BLOCK]) -> f32 {
     let mut s = [0f32; 8];
     for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
@@ -453,6 +476,51 @@ fn dot(a: &[f32; BLOCK], b: &[f32; BLOCK]) -> f32 {
         }
     }
     s.iter().sum()
+}
+
+/// `dot` for both ears. Four registers for each, so that no addition waits for the one before. Written by hand, because the
+/// compiler makes something slower than `dot` of it.
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+fn ears_fast(x: &[f32; BLOCK], h: &[[f32; BLOCK]; 2]) -> [f32; 2] {
+    let mut s = [[_mm256_setzero_ps(); 4]; 2];
+    for ((x, a), b) in x.as_chunks::<32>().0.iter().zip(h[0].as_chunks::<32>().0).zip(h[1].as_chunks::<32>().0) {
+        for i in 0..4 {
+            // SAFETY: four times eight floats are in each piece.
+            unsafe {
+                let v = _mm256_loadu_ps(x.as_ptr().add(8 * i));
+                s[0][i] = _mm256_fmadd_ps(v, _mm256_loadu_ps(a.as_ptr().add(8 * i)), s[0][i]);
+                s[1][i] = _mm256_fmadd_ps(v, _mm256_loadu_ps(b.as_ptr().add(8 * i)), s[1][i]);
+            }
+        }
+    }
+    s.map(|s| {
+        let v = _mm256_add_ps(_mm256_add_ps(s[0], s[1]), _mm256_add_ps(s[2], s[3]));
+        let v = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps::<1>(v));
+        let v = _mm_add_ps(v, _mm_movehl_ps(v, v));
+        _mm_cvtss_f32(_mm_add_ss(v, _mm_movehdup_ps(v)))
+    })
+}
+
+/// Adds `x` times `h` to `sum`, number by number.
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+fn add_product_fast(sum: &mut Spectrum, x: &Spectrum, h: &Spectrum) {
+    const WHOLE: usize = SPECTRUM & !3;
+    for i in (0..WHOLE).step_by(4) {
+        // SAFETY: four complex numbers from `i` on are in each spectrum, and each is two floats side by side.
+        unsafe {
+            let at = sum.as_mut_ptr().add(i).cast::<f32>();
+            let (x, h) = (_mm256_loadu_ps(x.as_ptr().add(i).cast()), _mm256_loadu_ps(h.as_ptr().add(i).cast()));
+            let (re, im) = (_mm256_moveldup_ps(h), _mm256_movehdup_ps(h));
+            // The sign of the real part is turned afterwards by the subtraction in `fmaddsub`.
+            let turned = _mm256_mul_ps(_mm256_permute_ps::<0b10_11_00_01>(x), im);
+            _mm256_storeu_ps(at, _mm256_add_ps(_mm256_loadu_ps(at), _mm256_fmaddsub_ps(x, re, turned)));
+        }
+    }
+    for i in WHOLE..SPECTRUM {
+        sum[i] += x[i] * h[i];
+    }
 }
 
 #[cfg(test)]
