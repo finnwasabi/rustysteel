@@ -123,6 +123,7 @@ impl Mic {
     pub fn set(&self, plan: Plan) {
         *lock(&self.shared.plan) = Some(plan);
         self.shared.fresh.store(true, Relaxed);
+        self.shared.hurry.store(true, Relaxed);
     }
 
     /// Only for measuring: an app hears the voice twice.
@@ -133,6 +134,7 @@ impl Mic {
     pub fn set_devices(&self, inputs: Vec<String>, outputs: Vec<String>) {
         *lock(&self.shared.inputs) = inputs;
         *lock(&self.shared.outputs) = outputs;
+        self.shared.hurry.store(true, Relaxed);
     }
 
     /// Hear yourself, on the output device.
@@ -217,25 +219,29 @@ struct Setup {
 }
 
 impl Setup {
-    /// `None` while nobody needs the microphone.
-    fn find(shared: &Shared) -> std::result::Result<Option<Self>, String> {
+    /// `None` while nobody needs the microphone. `known` is the end that apps record from, kept by the caller: listing all
+    /// devices several times a second is most of the work.
+    fn find(shared: &Shared, known: &mut Option<String>) -> std::result::Result<Option<Self>, String> {
         let text = |e: windows::core::Error| e.message();
-        let inputs = device::inputs().map_err(text)?;
         let ends = |all: &[Device]| all.iter().find(|d| d.is_virtual() && d.name == NAME).map(|d| d.id.clone());
-        let Some(app_end) = ends(&inputs) else {
-            return Err("the virtual microphone is not there".into());
-        };
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
         let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);
-        if !used
-            && !device::sessions(&app_end)
-                .map_err(text)?
-                .iter()
-                .any(|(pid, active)| *active && *pid != me)
-        {
-            return Ok(None);
+        if !used {
+            if known.is_none() {
+                *known = ends(&device::inputs().map_err(text)?);
+            }
+            let id = known.as_ref().ok_or("the virtual microphone is not there")?;
+            // An error means that it has gone, so look for it again next time.
+            let apps = device::sessions(id).map_err(|e| {
+                *known = None;
+                text(e)
+            })?;
+            if !apps.iter().any(|(pid, active)| *active && *pid != me) {
+                return Ok(None);
+            }
         }
+        let inputs = device::inputs().map_err(text)?;
         let outputs = device::list().map_err(text)?;
         let wire = ends(&outputs).ok_or("the virtual microphone is not there")?;
         let other = |(pid, _): &(u32, bool)| device::program(*pid).is_some_and(|p| p.eq_ignore_ascii_case(OTHER));
@@ -261,12 +267,13 @@ fn supervise(shared: &Arc<Shared>) {
         Err(e) => return log!("microphone: {e}"),
     };
     let mut session: Option<(Setup, JoinHandle<Result<()>>)> = None;
+    let mut known = None;
     let mut said = None;
     let mut wait = Instant::now();
     let mut shown = wait;
     let mut delay = LOOK;
     while !shared.stop.load(Relaxed) {
-        let (wanted, mut problem) = match Setup::find(shared) {
+        let (wanted, mut problem) = match Setup::find(shared, &mut known) {
             Ok(s) => (s, None),
             Err(e) => (None, Some(e)),
         };
@@ -305,7 +312,8 @@ fn supervise(shared: &Arc<Shared>) {
             *lock(&shared.problem) = problem.clone();
             said = problem;
         }
-        let until = Instant::now() + LOOK;
+        // Slower while it runs: then only the end of a call or another device can be news.
+        let until = Instant::now() + if session.is_some() { LOOK * 5 } else { LOOK };
         while Instant::now() < until && !shared.stop.load(Relaxed) && !shared.hurry.swap(false, Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
         }
