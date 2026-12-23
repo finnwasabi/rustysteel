@@ -574,11 +574,13 @@ impl Sound {
         gauges.look()?;
         let peaks = self.engine.as_ref().map(Engine::peaks).unwrap_or_default();
         let peak = |i: usize| peaks.get(i).copied().unwrap_or_default();
+        let loudest = |sides: [f32; 2]| sides[0].max(sides[1]);
         let mut strips = vec![Strip {
             channel: 0,
             volume: config.master,
             muted: config.master_muted,
-            peak: peak(0),
+            peak: loudest(peak(0)),
+            sides: peak(0),
         }];
         for (i, channel, gauge) in &gauges.open {
             let Ok((volume, muted)) = gauge.volume() else {
@@ -588,18 +590,20 @@ impl Sound {
                 }
                 continue;
             };
+            // While Sonar does the work, Windows' own meter still shows what comes in.
+            let sides = if let Some(m) = self.mic.as_ref().filter(|_| *channel == presets::MIC) {
+                [m.peak(); 2]
+            } else if self.engine.is_some() {
+                peak(i + 1)
+            } else {
+                [gauge.peak().unwrap_or_default(); 2]
+            };
             strips.push(Strip {
                 channel: *channel,
                 volume,
                 muted,
-                // While Sonar does the work, Windows' own meter still shows what comes in.
-                peak: if let Some(m) = self.mic.as_ref().filter(|_| *channel == presets::MIC) {
-                    m.peak()
-                } else if self.engine.is_some() {
-                    peak(i + 1)
-                } else {
-                    gauge.peak().unwrap_or_default()
-                },
+                peak: loudest(sides),
+                sides,
             });
         }
         Ok(Response::Mixer { strips })

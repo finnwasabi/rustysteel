@@ -1,9 +1,10 @@
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
-import { $, ask, change, decibels, empty, fail, hotkey, keycaps, latest, make, menu, onRefresh, question, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
+import { $, ask, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
 import { check, voice } from './voice.js';
+import { meter } from './meter.js';
 
 let page = 0; // 0 is the mixer
 const key = number => channel(number)[2];
@@ -30,6 +31,7 @@ export function open(n) {
   for (const t of $('tabs').children) { t.ariaSelected = t.id === `tab${n}`; t.tabIndex = t.id === `tab${n}` ? 0 : -1; }
   $('mixer').hidden = n !== 0;
   $('channel').hidden = n === 0;
+  listen();
   $('sonar').scrollTop = 0;
   browsing = false;
   if (n) { $('channel').dataset.channel = key(n); $('channel').setAttribute('aria-labelledby', `tab${n}`); load().catch(fail('Preset not loaded')); }
@@ -45,12 +47,21 @@ $('sonarmenu').onclick = () => menu($('sonarmenu'), [
   state.config.sound.enabled ? ['Give the sound back to Sonar', 'power', () => sound(false)] : ['Switch to RustySteel', 'power', () => sound(true)],
 ]);
 $('switch').onclick = () => sound(true);
+$('restore').onclick = async e => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  b.textContent = 'Setting up';
+  try { await ask({ type: 'install_channels' }); looked = lookup(); await looked; } catch (e) { fail('Channels not set up')(e); }
+  b.disabled = false;
+  b.textContent = 'Set up channels';
+};
 
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
-  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output && strips.size === 1 ? ['The Sonar channels are missing.', 'They come with SteelSeries GG, which has to stay installed. It does not have to run.'] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? ['SteelSeries GG is running too, so you may hear an echo.', 'Right click its icon in the tray and choose Exit. Turn off its start with Windows as well.'] : undefined;
+  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output && strips.size === 1 ? ['The sound channels are missing.', 'RustySteel keeps a copy of their driver and can put them back. Windows may ask for permission.'] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? ['SteelSeries GG is running too, so you may hear an echo.', 'Right click its icon in the tray and choose Exit. Turn off its start with Windows as well.'] : undefined;
   $('offer').hidden = s.enabled && !trouble;
   $('switch').hidden = s.enabled;
+  $('restore').hidden = !s.enabled || !!now?.output || strips.size !== 1;
   const [title, detail] = trouble || !state.status.sonar && ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels();
@@ -63,15 +74,15 @@ onRefresh(() => {
 const strips = new Map();
 function strip(number) {
   const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
-  const s = { held: 0, meter: make('i'), fill: make('b'), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
+  const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
   s.slider = make('input', { type: 'range', min: 0, max: 100, step: 1, ariaLabel: `${name} volume` });
-  s.show = v => { s.slider.value = v; s.value.textContent = v; s.fill.style.scale = `1 ${v / 100}`; };
+  s.show = v => { if (s.shown === +v) return; s.shown = +v; s.slider.value = v; s.value.textContent = v; s.meter.set(v / 100); };
   s.slider.oninput = () => { s.held = Date.now(); s.show(s.slider.value); send(s.slider.value / 100); };
-  s.mute = square('sound', `Mute ${name}`, () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).then(meters).catch(fail('Not changed')), 'square');
+  s.mute = square('sound', `Mute ${name}`, () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).catch(fail('Not changed')), 'square');
   const head = (label, onclick, name2) => make('header', {}, make('h2', { icon: symbol(number) }, name), square(name2, label, onclick));
   const front = [head(`${name} keys`, () => flip(true), 'settings'),
     make('button', { className: 'choice', icon: number ? undefined : 'device', onclick: e => number ? favourites(e.currentTarget, number) : output(e.currentTarget, 0) }, s.choice, icon('down')),
-    make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.fill, s.meter), s.slider),
+    make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.meter), s.slider),
     make('div', { className: 'level' }, s.mute, s.value),
     number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), s.apps].filter(Boolean);
   const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute, next_output: state.config.sound.next_output, previous_output: state.config.sound.previous_output };
@@ -204,9 +215,8 @@ const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: 'ChatMix, f
   oninput: latest(v => change(c => { c.sound.chat_mix = v; })) });
 chatmix.append(make('h3', {}, 'ChatMix', mix.out), icon('game'), mix, icon('chat'));
 
-async function meters() {
-  if (page || $('sonar').hidden || unseen() || !state.config) return;
-  const { strips: all } = await ask({ type: 'mixer' });
+/// Shows what the window has to tell about the strips.
+function mixer(all) {
   const add = hidden.includes(5);
   if (all.length !== strips.size || all.some(a => !strips.has(a.channel)) || add !== !!$('addaux')) {
     strips.clear();
@@ -220,7 +230,7 @@ async function meters() {
     for (const [n] of CHANNELS) $(`tab${n}`).hidden = !strips.has(n);
     labels().catch(fail('Mixer not loaded'));
   }
-  if (document.activeElement !== mix) mix.set(state.config.sound.chat_mix);
+  if (document.activeElement !== mix && mix.valueAsNumber !== state.config.sound.chat_mix) mix.set(state.config.sound.chat_mix);
   for (const a of all) {
     const s = strips.get(a.channel);
     // Do not move the slider under the hand.
@@ -229,18 +239,26 @@ async function meters() {
       s.mute.ariaPressed = a.muted;
       s.mute.replaceChildren(icon(a.muted ? 'muted' : 'sound'));
       s.box.classList.toggle('muted', a.muted);
+      if (a.muted) s.meter.stop();
     }
-    const level = a.peak > 0 ? Math.max(0, Math.min(1, (20 * Math.log10(a.peak) + 60) / 60)) : 0;
-    s.meter.style.scale = `1 ${level * s.slider.value / 100}`;
+    if (!a.muted) s.meter.hear(a.sides);
   }
-  return all.some(a => a.peak > 0);
 }
-(async function loop() {
-  let quiet = true;
-  try { quiet = !await meters(); } catch { /* the settings poll tells of a lost connection */ }
-  // Nothing moves while nothing plays.
-  setTimeout(loop, quiet ? 200 : 60);
-})();
+
+let listening = false;
+/// The levels come by themselves, but only while the mixer is in sight.
+export function listen() {
+  const want = !!state.config && !page && !$('sonar').hidden && !unseen();
+  if (want === listening) return;
+  listening = want;
+  if (!want) return invoke('no_levels');
+  const to = new window.__TAURI__.core.Channel();
+  to.onmessage = all => listening && mixer(all);
+  invoke('levels', { to }).catch(fail('No levels'));
+}
+onRefresh(listen);
+addEventListener('away', listen);
+document.addEventListener('visibilitychange', listen);
 
 // Channel page: the presets at the top, then one panel for each part of the sound.
 

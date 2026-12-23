@@ -254,6 +254,9 @@ pub struct Strip {
     pub muted: bool,
     /// Loudest sample since the last look
     pub peak: f32,
+    /// The same for the left and the right side alone
+    #[serde(default)]
+    pub sides: [f32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

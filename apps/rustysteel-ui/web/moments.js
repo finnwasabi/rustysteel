@@ -41,13 +41,15 @@ function read(c) {
 export const megabytes = b => b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
 /// Lengths are a little short of the full second at times.
 export const clock = t => { const s = t + 0.01; return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
+const midnights = d => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
 export function ago(date) {
-  const s = (Date.now() - date) / 1000, f = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+  // From a day on it goes by the calendar, so that it says the same as the heading above the clips.
+  const past = (Date.now() - date) / 1000, s = past < 86400 ? past : midnights(date) * 86400, f = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
   for (const [unit, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n) return f.format(-Math.floor(s / n), unit);
   return 'just now';
 }
 const day = d => {
-  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  const days = midnights(d);
   return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en', { day: 'numeric', month: 'long', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
 };
 

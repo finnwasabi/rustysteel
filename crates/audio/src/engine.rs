@@ -84,9 +84,9 @@ struct Shared {
     underruns: AtomicU32,
     cuts: AtomicU32,
     busiest: AtomicU32,
-    /// f32 bits. Positive floats sort like integers, so `fetch_max` works on them.
-    peaks: Vec<AtomicU32>,
-    peak: AtomicU32,
+    /// Left and right, f32 bits. Positive floats sort like integers, so `fetch_max` works on them.
+    peaks: Vec<[AtomicU32; 2]>,
+    peak: [AtomicU32; 2],
     /// Volume of each virtual channel in dB, f32 bits
     sliders: Vec<AtomicU32>,
     /// Linear gain of everything, f32 bits
@@ -110,7 +110,7 @@ impl Engine {
     pub fn start(channels: Vec<Channel>, outputs: Choice, master: f32) -> Self {
         let kept = channels.iter().filter_map(|c| c.plan.surround.clone()).collect();
         let shared = Arc::new(Shared {
-            peaks: channels.iter().map(|_| AtomicU32::new(0)).collect(),
+            peaks: channels.iter().map(|_| Default::default()).collect(),
             sliders: channels.iter().map(|_| AtomicU32::new(0)).collect(),
             master: AtomicU32::new(master.to_bits()),
             channels: Mutex::new(channels),
@@ -157,12 +157,12 @@ impl Engine {
         }
     }
 
-    /// Loudest sample since the last look: the mix, then what goes into each channel.
-    pub fn peaks(&self) -> Vec<f32> {
+    /// Loudest sample on the left and on the right since the last look: the mix, then what goes into each channel.
+    pub fn peaks(&self) -> Vec<[f32; 2]> {
         let s = &self.shared;
         std::iter::once(&s.peak)
             .chain(&s.peaks)
-            .map(|p| f32::from_bits(p.swap(0, Relaxed)))
+            .map(|p| p.each_ref().map(|p| f32::from_bits(p.swap(0, Relaxed))))
             .collect()
     }
 }
@@ -461,7 +461,7 @@ impl Input {
     }
 
     /// Takes in every packet that has arrived.
-    fn read(&mut self, peak: &AtomicU32) -> Result<()> {
+    fn read(&mut self, peak: &[AtomicU32; 2]) -> Result<()> {
         static QUIET: [[f32; CHANNELS]; PACKET] = [[0.0; CHANNELS]; PACKET];
         // SAFETY: the packet has `frames` frames in the format asked for in `new`, and is not used after its release.
         unsafe {
@@ -476,7 +476,7 @@ impl Input {
                     Some(std::slice::from_raw_parts(data as *const [f32; CHANNELS], left)).filter(|x| sane(x))
                 };
                 if let Some(x) = x {
-                    peak.fetch_max(loudest(x).to_bits(), Relaxed);
+                    note(peak, x);
                     self.source.push(x);
                 } else {
                     while left > 0 {
@@ -497,12 +497,18 @@ pub(crate) fn sane<const N: usize>(x: &[[f32; N]]) -> bool {
     x.iter().flatten().fold(true, |all, v| all & (v.abs() < 1000.0))
 }
 
-fn loudest<const N: usize>(x: &[[f32; N]]) -> f32 {
-    // Eight side by side, and without the care of `max` for broken numbers, so that it becomes vector code
-    let (whole, rest) = x.as_flattened().as_chunks::<8>();
+/// Keeps the loudest sample of each side, and returns the louder one. The order is the one of Windows: left and right in turn,
+/// except for the centre and the bass, which count for both.
+fn note<const N: usize>(peak: &[AtomicU32; 2], x: &[[f32; N]]) -> f32 {
+    // Without the care of `max` for broken numbers, so that it becomes vector code
     let louder = |m: f32, v: f32| if v.abs() > m { v.abs() } else { m };
-    let most = whole.iter().fold([0f32; 8], |m, v| std::array::from_fn(|i| louder(m[i], v[i])));
-    most.iter().chain(rest).fold(0.0, |m, v| louder(m, *v))
+    let top = x.iter().fold([0f32; N], |m, v| std::array::from_fn(|i| louder(m[i], v[i])));
+    let middle = top.iter().skip(2).take(2).fold(0f32, |m, v| m.max(*v));
+    let sides = [0, 1].map(|side| top.iter().skip(side).step_by(2).fold(middle, |m, v| m.max(*v)));
+    for (peak, own) in peak.iter().zip(sides) {
+        peak.fetch_max(own.to_bits(), Relaxed);
+    }
+    sides[0].max(sides[1])
 }
 
 pub(crate) struct Event(pub HANDLE);
@@ -657,8 +663,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
             }
             limiter.process(mix);
             let missed = late && last > 0.0;
-            last = loudest(mix);
-            shared.peak.fetch_max(last.to_bits(), Relaxed);
+            last = note(&shared.peak, mix);
             // SAFETY: the buffer has `free` frames of `width` floats and is not used after its release.
             unsafe {
                 let b = speaker.GetBuffer(free as u32)?;
@@ -699,13 +704,20 @@ mod tests {
     }
 
     #[test]
-    fn loudest_sample_wherever_it_is() {
-        for at in 0..22 {
-            let mut x = [[0.1f32; 2]; 11];
-            x.as_flattened_mut()[at] = -0.7;
-            assert_eq!(loudest(&x), 0.7);
-        }
-        assert_eq!(loudest::<2>(&[]), 0.0);
+    fn each_side_has_its_own_level() {
+        let heard = |x: &[[f32; CHANNELS]]| {
+            let peak = <[AtomicU32; 2]>::default();
+            note(&peak, x);
+            peak.map(|p| f32::from_bits(p.into_inner()))
+        };
+        let from = |speaker: usize, v: f32| {
+            let mut frame = [0.0; CHANNELS];
+            frame[speaker] = v;
+            frame
+        };
+        assert_eq!(heard(&[from(0, 0.5), from(0, -0.7), from(1, 0.2)]), [0.7, 0.2]);
+        assert_eq!(heard(&[from(2, 0.4), from(6, 0.6)]), [0.6, 0.4]);
+        assert_eq!(heard(&[from(7, -0.3)]), [0.0, 0.3]);
     }
 
     fn devices() -> Vec<Device> {
@@ -755,7 +767,7 @@ mod tests {
         assert_eq!(device::format(&setup.output.id).unwrap(), (96_000, 8));
         let shared = Arc::new(Shared {
             channels: Mutex::new(vec![Channel::default()]),
-            peaks: vec![AtomicU32::new(0)],
+            peaks: vec![Default::default()],
             sliders: vec![AtomicU32::new(0)],
             ..Shared::default() // the master is at zero
         });
