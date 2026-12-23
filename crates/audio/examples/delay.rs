@@ -68,10 +68,11 @@ fn main() -> windows::core::Result<()> {
                     gate: if all || effects == "gate" { Gate::At(-200.0) } else { Gate::Off },
                     stabilise: if all { 0.5 } else { 0.0 },
                 };
-                let bands = chain::Plan::default().bands;
-                let m = Mic::start(Plan { settings, bands, gain: 1.0 }, vec![], vec![]);
-                m.run_beside_sonar();
-                Some(m)
+                Some(Plan {
+                    settings,
+                    bands: chain::Plan::default().bands,
+                    gain: 1.0,
+                })
             }
             None => None,
         };
@@ -110,7 +111,14 @@ fn main() -> windows::core::Result<()> {
         let start = Instant::now();
         real.client.Start()?;
         app.client.Start()?;
+        let mut mic = None;
         while start.elapsed().as_secs_f64() < seconds {
+            // After the app, as in real life. The driver adds 25 ms more when its other end is already running.
+            if let Some(plan) = ours.clone().filter(|_| mic.is_none() && start.elapsed().as_secs_f64() > 0.3) {
+                let m = Mic::start(plan, vec![], vec![]);
+                m.run_beside_sonar();
+                mic = Some(m);
+            }
             for t in [&mut *real, &mut *app] {
                 while t.packets.GetNextPacketSize()? > 0 {
                     let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0, 0);
@@ -125,7 +133,7 @@ fn main() -> windows::core::Result<()> {
             std::thread::sleep(Duration::from_micros(500));
         }
         compare(real, app);
-        if let Some(m) = ours {
+        if let Some(m) = mic {
             println!("{:?}", m.stats());
         }
     }
@@ -155,7 +163,7 @@ fn compare(real: &Track, app: &Track) {
     let (forward, back) = (planner.plan_fft_forward(N), planner.plan_fft_inverse(N));
     let size = N / 2;
     let step = size / 2;
-    let mut from = RATE;
+    let mut from = 3 * RATE;
     while from + size + RATE < real.sound.len().min(app.sound.len()) {
         let spectrum = |x: &[f32]| {
             let mut t: Vec<f32> = x

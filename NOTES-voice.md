@@ -14,9 +14,11 @@
 - DeepFilterNet2 low latency 2.812 / 0.925 / 15.9, 20 ms delay
 - The stage thresholds of libDF (-10/30/20) cost a lot of quality (2.04): never skip stages.
 
+## Done
+- dsp: net.rs + clean.rs (AI, 16.25 ms, PESQ 2.89, 2.9 % of a core), reduce.rs (plain noise and knocks), voice.rs (gate, stabiliser, Mic chain), chain.rs (same on chat).
+- audio: line.rs (queue between clocks, 10 simulated minutes), mic.rs (path, test recording, hear yourself), examples/delay.rs measures.
+- Delay added compared with the real microphone in the same app, measured with GG running beside: Sonar 77 to 118 ms, ours 42 to 44 off, 51 plain, 51 to 55 AI, 55 all. The driver alone takes 24 to 34 of that when its render end starts after the app, 52 to 62 when it was already running.
+
 ## Next
-1. `tools/dfn-pack.py` (still written for the normal model) for the low latency one, own inference in `crates/dsp/src/net.rs`, sound around it in `clean.rs`.
-2. Noise reduction, impact, gate, stabiliser, voice chain; also for the chat channel.
-3. Engine mic path with lowest delay (IAudioClient3), clock drift held by resampling, delay measured, Sonar's own delay measured by recording both mics in memory.
-4. Config, IPC, hotkeys, UI (mic strip at the right, Mic tab, panels), mic test, hear yourself, echo cancelling.
+Config (mic channel, inputs), ipc, sound.rs, app.rs, tray, overlay, UI, echo cancelling, notices.
 Temp files: D:/rustysteel-agents/voice-tmp (delete at the end).
