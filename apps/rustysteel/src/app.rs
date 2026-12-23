@@ -287,11 +287,14 @@ impl App {
             let mut first = true;
             let com = Com::new();
             let mut keeper = routes::Keeper::default();
+            let mut round = 0;
             while !self.stopping.load(SeqCst) {
                 let config = self.config().sound;
-                if com.is_ok() {
+                // Windows keeps the choice too, this is only for programs that an update has moved. So there is no hurry.
+                if com.is_ok() && round % 5 == 0 {
                     keeper.look(&config.routes);
                 }
+                round += 1;
                 let p = config.profiles;
                 if p.enabled {
                     let before = lock(&self.playing).clone();
