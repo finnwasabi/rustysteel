@@ -65,7 +65,7 @@ pub fn record(job: &Job) -> Result<()> {
             fps: (cfg.fps, 1),
             kbps: cfg.bitrate_kbps,
             key_every: cfg.fps, // a key frame every second, so clips start close to where they should
-            rate: Rate::Constant,
+            rate: Rate::Live,
             high: true,
         };
         let enc = gpu::encoder(&gpu::manager(&dev)?, &encoding, |e| log!("{e}"))?;

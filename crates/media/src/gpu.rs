@@ -70,9 +70,9 @@ pub fn fit((sw, sh): Size, (ow, oh): Size) -> RECT {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Rate {
-    /// The same for every second, for recording
-    Constant,
-    /// More where much happens, up to one and a half times as much, for files
+    /// While recording: every picture comes out at once
+    Live,
+    /// For files, where the encoder may look ahead
     Variable,
 }
 
@@ -130,25 +130,21 @@ pub fn encoder(manager: &IMFDXGIDeviceManager, e: &Encoding, refused: impl Fn(St
         let enc: IMFTransform = found.remove(0).ActivateObject()?;
         let attr = enc.GetAttributes()?;
         attr.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
-        if e.rate == Rate::Constant {
+        if e.rate == Rate::Live {
             let _ = attr.SetUINT32(&MF_LOW_LATENCY, 1);
         }
         enc.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
         let bitrate = e.kbps * 1000;
-        let mode = match e.rate {
-            Rate::Constant => eAVEncCommonRateControlMode_CBR,
-            Rate::Variable => eAVEncCommonRateControlMode_PeakConstrainedVBR,
-        };
         let mut options = vec![
-            (CODECAPI_AVEncCommonRateControlMode, mode.0 as u32),
+            // Constant would cap key frames too, and on a still screen that blurs one picture every second.
+            (
+                CODECAPI_AVEncCommonRateControlMode,
+                eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
+            ),
             (CODECAPI_AVEncCommonMeanBitRate, bitrate),
+            (CODECAPI_AVEncCommonMaxBitRate, bitrate / 2 * 3),
+            (CODECAPI_AVEncMPVDefaultBPictureCount, 0),
         ];
-        if e.rate == Rate::Variable {
-            options.extend([
-                (CODECAPI_AVEncCommonMaxBitRate, bitrate / 2 * 3),
-                (CODECAPI_AVEncMPVDefaultBPictureCount, 0),
-            ]);
-        }
         options.push((CODECAPI_AVEncMPVGOPSize, e.key_every));
         let api: ICodecAPI = enc.cast()?;
         for (key, v) in options {
@@ -570,7 +566,7 @@ mod tests {
             fps: (60, 1),
             kbps: 4000,
             key_every: 30,
-            rate: Rate::Constant,
+            rate: Rate::Live,
             high: true,
         };
         let Ok(mut enc) = Encoder::new(&manager(&dev).unwrap(), &e) else {
