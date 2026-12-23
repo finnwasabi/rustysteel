@@ -135,3 +135,35 @@ fn quit_ends_everything() {
     assert!(run.main.wait().unwrap().success());
     assert!(!alive(pid));
 }
+
+/// Reads the real Sonar database of this machine and runs its presets for a moment, turned down so far that nothing is heard.
+#[test]
+#[ignore = "needs Sonar on this machine"]
+fn sound_path_with_the_presets_of_this_machine() {
+    let run = Run::new("sound");
+    let mut c = run.connect();
+    match c.ask(&Request::ImportSonar).unwrap() {
+        Response::Imported { presets, skipped } => assert!(presets > 0 && skipped.is_empty(), "{presets} {skipped:?}"),
+        r => panic!("{r:?}"),
+    }
+    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+        panic!()
+    };
+    assert!(!config.sound.enabled, "importing must not turn the sound on");
+    assert!(!config.sound.game.preset.is_empty() && !config.sound.outputs.is_empty());
+    for id in [&config.sound.game.preset, &config.sound.media.preset] {
+        let path = run.dir.join("presets").join(format!("{id}.json"));
+        let mut p: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        p["data"]["generalGain"] = (-200.0).into();
+        std::fs::write(path, p.to_string()).unwrap();
+    }
+    config.sound.enabled = true;
+    assert_eq!(c.ask(&Request::SetConfig { config: config.clone() }).unwrap(), Response::Ok);
+    until("the sound path to run", || status(&mut c).sound.is_some_and(|s| s.output.is_some()));
+    std::thread::sleep(Duration::from_secs(3));
+    let s = status(&mut c).sound.unwrap();
+    assert_eq!((s.output.as_ref(), s.underruns), (config.sound.outputs.first(), 0));
+    config.sound.enabled = false;
+    assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
+    assert!(status(&mut c).sound.is_none());
+}

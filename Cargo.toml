@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/common", "crates/dsp", "apps/rustysteel", "apps/rustysteel-capture", "apps/rustysteel-ui"]
+members = ["crates/common", "crates/dsp", "crates/audio", "apps/rustysteel", "apps/rustysteel-capture", "apps/rustysteel-ui"]
 exclude = ["spikes"]
 
 [workspace.package]
@@ -10,6 +10,8 @@ publish = false
 
 [workspace.dependencies]
 rustysteel-common = { path = "crates/common" }
+rustysteel-dsp = { path = "crates/dsp" }
+rustysteel-audio = { path = "crates/audio" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
@@ -22,3 +24,9 @@ undocumented_unsafe_blocks = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Sound tests run through minutes of samples.
+[profile.dev.package.rustysteel-dsp]
+opt-level = 2
+[profile.dev.package.rustysteel-audio]
+opt-level = 2

@@ -1,5 +1,5 @@
 //! State shared by the tray, the pipe and the capture supervisor.
-use crate::{autostart, children::Job, tray};
+use crate::{autostart, children::Job, sound::Sound, tray};
 use rustysteel_common::{
     config::Config,
     ipc::{Conn, Request, Response, Role, Server, Status},
@@ -32,6 +32,7 @@ pub struct App {
     save_clip: AtomicBool,
     game: Mutex<Option<String>>,
     last_clip: Mutex<Option<Result<String, String>>>,
+    sound: Mutex<Sound>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -42,6 +43,7 @@ impl App {
     pub fn new(dir: PathBuf, config: Config) -> Self {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
         Self {
+            sound: Mutex::new(Sound::new(&dir)),
             dir,
             config: Mutex::new(config),
             job,
@@ -71,8 +73,43 @@ impl App {
         if new.capture != cur.capture {
             self.restart_capture(); // it reads its settings once, at start
         }
+        let sound = new.sound != cur.sound;
         *cur = new;
+        drop(cur);
+        if sound {
+            self.apply_sound();
+        }
         Ok(())
+    }
+
+    /// Reads the settings under the lock, so that the last change always wins.
+    pub fn apply_sound(&self) {
+        let mut sound = lock(&self.sound);
+        let config = self.config().sound;
+        sound.apply(&config);
+    }
+
+    pub fn stop_sound(&self) {
+        lock(&self.sound).stop();
+    }
+
+    fn import_sonar(&self) -> std::io::Result<Response> {
+        let found = crate::sound::import(&self.dir)?;
+        let mut config = self.config();
+        let s = &mut config.sound;
+        for (number, id) in &found.selected {
+            if let Some(c) = crate::sound::channel(s, *number).filter(|c| c.preset.is_empty()) {
+                c.preset = id.clone();
+            }
+        }
+        if s.outputs.is_empty() {
+            s.outputs.extend(found.output);
+        }
+        self.set_config(config)?;
+        Ok(Response::Imported {
+            presets: found.new,
+            skipped: found.skipped,
+        })
     }
 
     pub fn restart_capture(&self) {
@@ -113,6 +150,7 @@ impl App {
             capture_restarts: self.capture_restarts.load(SeqCst),
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
+            sound: lock(&self.sound).status(),
         }
     }
 
@@ -178,6 +216,7 @@ impl App {
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
                 }
+                Request::ImportSonar => self.import_sonar().unwrap_or_else(|e| Response::Error { message: e.to_string() }),
                 Request::OpenUi => done(self.open_ui()),
                 Request::Quit => {
                     tray::quit();

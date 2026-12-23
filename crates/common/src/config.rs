@@ -9,6 +9,7 @@ pub const FILE: &str = "config.toml";
 pub struct Config {
     pub general: General,
     pub capture: Capture,
+    pub sound: Sound,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -35,6 +36,43 @@ pub struct Capture {
     /// Executables to record besides the games that are recognised by their folder.
     pub extra_games: Vec<String>,
     pub ignored_games: Vec<String>,
+}
+
+/// The sound path. Off by default: while Sonar runs, everything would be heard twice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    pub enabled: bool,
+    /// Device ids, best first. When none of them is there, any real device is used.
+    pub outputs: Vec<String>,
+    /// Measured head for virtual surround
+    pub head: String,
+    pub game: Channel,
+    pub chat: Channel,
+    pub media: Channel,
+    pub aux: Channel,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            outputs: vec![],
+            head: "D1".into(),
+            game: Channel::default(),
+            chat: Channel::default(),
+            media: Channel::default(),
+            aux: Channel::default(),
+        }
+    }
+}
+
+/// Volume is not here: it is the Windows volume of the virtual device, so that everything shows the same slider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Channel {
+    /// Id of a preset in the `presets` folder. Empty leaves the sound as it is.
+    pub preset: String,
 }
 
 impl Capture {

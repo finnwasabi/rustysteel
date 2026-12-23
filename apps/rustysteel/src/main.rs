@@ -3,6 +3,7 @@
 mod app;
 mod autostart;
 mod children;
+mod sound;
 mod tray;
 
 use rustysteel_common::{
@@ -45,11 +46,13 @@ fn main() {
     }
     let app = Arc::new(app::App::new(dir, config));
     app.serve(server);
+    app.apply_sound();
     let watcher = app.clone().supervise_capture();
     if let Err(e) = tray::run(&app) {
         log!("tray: {e}");
     }
     app.stop();
+    app.stop_sound();
     let _ = watcher.join();
     log!("stopped");
 }

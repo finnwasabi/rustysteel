@@ -1,0 +1,5 @@
+//! Sound path of the app: virtual channels in, one real device out.
+pub mod device;
+pub mod engine;
+pub mod mix;
+pub mod presets;

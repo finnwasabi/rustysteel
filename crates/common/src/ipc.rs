@@ -31,6 +31,7 @@ pub enum Role {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // a handful of messages a minute
 pub enum Request {
     /// First message on a connection. The connection then marks that process as alive.
     Hello {
@@ -54,6 +55,8 @@ pub enum Request {
     ClipSaved {
         result: Result<String, String>,
     },
+    /// Copies Sonar's presets, and its choices for channels that have none here.
+    ImportSonar,
     OpenUi,
     Quit,
 }
@@ -71,6 +74,11 @@ pub enum Response {
     Stop,
     /// Answer to `Poll`: write the clip now.
     SaveClip,
+    Imported {
+        presets: usize,
+        /// Presets that could not be read, and why
+        skipped: Vec<String>,
+    },
     Error {
         message: String,
     },
@@ -84,6 +92,17 @@ pub struct Status {
     pub capture_restarts: u32,
     pub game: Option<String>,
     pub last_clip: Option<Result<String, String>>,
+    /// `None` while the sound path is off
+    pub sound: Option<Sound>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    /// Device id, `None` when there is nothing to play on
+    pub output: Option<String>,
+    pub underruns: u32,
+    /// Loudest sample since the last look: game, chat, media, aux
+    pub peaks: Vec<f32>,
 }
 
 pub fn pipe_name() -> String {
