@@ -110,9 +110,10 @@ pub fn run(app: &Arc<App>) -> Result<()> {
         };
         RegisterClassW(&class);
         let hwnd = CreateWindowExW(
-            Default::default(),
+            WS_EX_TOOLWINDOW, // never a button on the taskbar
             class.lpszClassName,
-            w!("RustySteel GG"),
+            // Not the name of the app: whoever looks for its window by name must not find this one.
+            w!("RustySteel tray"),
             Default::default(),
             0,
             0,

@@ -140,6 +140,8 @@ pub struct Sound {
     pub chat: Channel,
     pub media: Channel,
     pub aux: Channel,
+    /// The Aux channel was added.
+    pub with_aux: bool,
     pub mic: Channel,
     /// Microphones by device id, best first, like `outputs`
     pub inputs: Vec<String>,
@@ -197,6 +199,7 @@ impl Default for Sound {
             chat: Channel::default(),
             media: Channel::default(),
             aux: Channel::default(),
+            with_aux: false,
             mic: Channel::default(),
             inputs: vec![],
             profiles: Profiles::default(),

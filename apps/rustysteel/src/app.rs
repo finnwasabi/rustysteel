@@ -296,11 +296,17 @@ impl App {
     }
 
     fn add_channel(&self, channel: u32) -> std::io::Result<()> {
-        let _sound = lock(&self.sound); // nobody else may touch the effects now
-        if self.stopping.load(SeqCst) {
-            return Err(std::io::Error::other("RustySteel is closing"));
+        {
+            let _sound = lock(&self.sound); // nobody else may touch the effects now
+            if self.stopping.load(SeqCst) {
+                return Err(std::io::Error::other("RustySteel is closing"));
+            }
+            crate::sound::add_channel(&self.dir, channel)?;
         }
-        crate::sound::add_channel(&self.dir, channel)
+        self.update(|c| {
+            c.sound.with_aux |= channel == rustysteel_audio::presets::AUX;
+            Ok(())
+        })
     }
 
     fn test_speakers(&self, channel: Option<u32>) -> std::io::Result<()> {

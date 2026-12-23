@@ -23,7 +23,10 @@ use serde::Deserialize;
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -112,6 +115,94 @@ pub fn add_channel(dir: &Path, channel: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// GG closes its channels when it is closed, also while we play them. This brings them back and takes Sonar's effect off.
+fn claim(dir: &Path, aux: bool) -> io::Result<()> {
+    let (game, chat, media) = (NAMES[0].0, NAMES[1].0, NAMES[2].0);
+    let mut names = vec![game, chat, media, mic::NAME];
+    if aux {
+        names.push(NAMES[3].0);
+    }
+    match takeover::show(dir, &names, game, chat, mic::NAME)? {
+        0 => {}
+        n => log!("switched on {n} channels that Sonar had hidden"),
+    }
+    match takeover::take(dir)? {
+        0 => {}
+        n => log!("took Sonar's effect off {n} channels"),
+    }
+    Ok(())
+}
+
+/// Gives everything back: Sonar's effect, and the channels as they were. COM must be ready on this thread.
+pub fn give_back(dir: &Path) {
+    match takeover::give_back(dir) {
+        Ok(n) => log!("Sonar's effect is back on {n} channels"),
+        Err(e) => log!("Sonar's effect did not come back: {e}"),
+    }
+    match takeover::hide(dir, switcher::sonar_runs()) {
+        Ok(n) => log!("hid {n} channels again"),
+        Err(e) => log!("cannot hide the channels again: {e}"),
+    }
+}
+
+/// Watches that nobody closes the channels. Ends when it goes.
+struct Keeper {
+    stop: Arc<AtomicBool>,
+    aux: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Keeper {
+    /// GG hides its channels one after the other, so wait until it is done.
+    const CALM: Duration = Duration::from_secs(1);
+
+    fn start(dir: &Path, aux: bool) -> Self {
+        let (stop, aux) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(aux)));
+        let (dir, s, a) = (dir.to_path_buf(), stop.clone(), aux.clone());
+        let thread = std::thread::spawn(move || {
+            if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a)) {
+                log!("channels: {e}");
+            }
+        });
+        Self {
+            stop,
+            aux,
+            thread: Some(thread),
+        }
+    }
+
+    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool) -> windows::core::Result<()> {
+        let mut watch = device::Watch::new()?;
+        let mut due = None;
+        let mut said = String::new();
+        while !stop.load(SeqCst) {
+            if watch.changed() {
+                due = Some(Instant::now() + Self::CALM);
+            }
+            if due.is_some_and(|t| Instant::now() >= t) {
+                due = None;
+                let e = claim(dir, aux.load(SeqCst)).err().map(|e| e.to_string()).unwrap_or_default();
+                if e != said && !e.is_empty() {
+                    log!("cannot bring the channels back: {e}");
+                }
+                said = e;
+            }
+            std::thread::park_timeout(Duration::from_millis(500));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+            let _ = t.join();
+        }
+    }
+}
+
 /// Plays the test sounds of the speakers, on a thread of its own. The test ends when `stop` is set.
 pub fn test_speakers(channel: u32, stop: Arc<AtomicBool>) -> io::Result<()> {
     let id = {
@@ -192,6 +283,7 @@ pub struct Sound {
     presets: PathBuf,
     engine: Option<Engine>,
     mic: Option<Mic>,
+    keeper: Option<Keeper>,
     /// Filters in use. The same settings give the same filters, so an equaliser change does not touch surround.
     filters: Vec<(Settings, Arc<Filters>)>,
 }
@@ -204,6 +296,7 @@ impl Sound {
             presets: dir.join("presets"),
             engine: None,
             mic: None,
+            keeper: None,
             filters: vec![],
         }
     }
@@ -231,6 +324,20 @@ impl Sound {
             strict: !config.fallback,
         };
         self.filters = used;
+        if let Some(k) = &self.keeper {
+            k.aux.store(config.with_aux, SeqCst);
+        } else if config.take_over {
+            // Before the engine and the microphone, which look for the channels at once.
+            self.problem = Com::new()
+                .map_err(io::Error::from)
+                .and_then(|_com| claim(&self.dir, config.with_aux))
+                .err()
+                .map(|e| e.to_string());
+            if let Some(e) = &self.problem {
+                log!("Sonar's effect is still on: {e}");
+            }
+            self.keeper = Some(Keeper::start(&self.dir, config.with_aux));
+        }
         let voice = self.voice(&config.mic.preset);
         match &self.mic {
             Some(m) => {
@@ -245,14 +352,6 @@ impl Sound {
                 e.set_master(master(&config));
             }
             None => {
-                self.problem = if config.take_over {
-                    self.take_over().err().map(|e| e.to_string())
-                } else {
-                    None
-                };
-                if let Some(e) = &self.problem {
-                    log!("Sonar's effect is still on: {e}");
-                }
                 self.engine = Some(Engine::start(channels, outputs, master(&config)));
             }
         }
@@ -323,23 +422,17 @@ impl Sound {
     }
 
     pub fn stop(&mut self) {
+        self.keeper = None;
         self.engine = None;
         self.mic = None;
         self.filters.clear();
         self.problem = None;
         if takeover::taken(&self.dir) {
-            match Com::new().map_err(io::Error::from).and_then(|_com| takeover::give_back(&self.dir)) {
-                Ok(n) => log!("Sonar's effect is back on {n} channels"),
+            match Com::new() {
+                Ok(_com) => give_back(&self.dir),
                 Err(e) => log!("Sonar's effect did not come back: {e}"),
             }
         }
-    }
-
-    fn take_over(&self) -> io::Result<()> {
-        let _com = Com::new()?;
-        let n = takeover::take(&self.dir)?;
-        log!("took Sonar's effect off {n} channels");
-        Ok(())
     }
 
     pub fn set_master(&self, config: &config::Sound) {

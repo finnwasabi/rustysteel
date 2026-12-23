@@ -296,7 +296,7 @@ fn main() {
     if let Ok(None) = guard {
         // SAFETY: plain window calls, a stale handle only makes them fail.
         unsafe {
-            if let Ok(h) = FindWindowW(None, w!("RustySteel GG")) {
+            if let Ok(h) = FindWindowW(w!("Tauri Window"), w!("RustySteel GG")) {
                 let _ = ShowWindow(h, SW_RESTORE);
                 let _ = SetForegroundWindow(h);
             }

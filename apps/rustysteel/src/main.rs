@@ -38,8 +38,8 @@ fn main() {
     if std::env::args().any(|a| a == "--quit") {
         // Nobody to quit. After a crash Sonar's effect may still be off, and an uninstall is the last chance to put it back.
         if takeover::taken(&dir) {
-            match Com::new().map_err(std::io::Error::from).and_then(|_com| takeover::give_back(&dir)) {
-                Ok(n) => log!("gave {n} channels back to Sonar"),
+            match Com::new() {
+                Ok(_com) => sound::give_back(&dir),
                 Err(e) => log!("cannot give the channels back: {e}"),
             }
         }

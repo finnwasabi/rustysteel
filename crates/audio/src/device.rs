@@ -91,9 +91,10 @@ pub fn inputs() -> Result<Vec<Device>> {
     find(eCapture, DEVICE_STATE_ACTIVE)
 }
 
-/// Virtual channels that Sonar has switched off
+/// Virtual channels that Sonar has switched off, and the virtual microphone when that is off too
 pub fn hidden() -> Result<Vec<Device>> {
     let mut all = find(eRender, DEVICE_STATE_DISABLED)?;
+    all.extend(find(eCapture, DEVICE_STATE_DISABLED)?);
     all.retain(Device::is_virtual);
     Ok(all)
 }
