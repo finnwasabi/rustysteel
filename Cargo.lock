@@ -2401,6 +2401,7 @@ dependencies = [
 name = "rustysteel-audio"
 version = "0.1.0"
 dependencies = [
+ "realfft",
  "rusqlite",
  "rustysteel-common",
  "rustysteel-dsp",
