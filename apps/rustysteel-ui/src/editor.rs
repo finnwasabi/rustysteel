@@ -110,6 +110,17 @@ pub fn add_sticker(kind: &str, data: &[u8]) -> io::Result<String> {
     Ok(name)
 }
 
+/// Removes pictures that no clip uses any more, such as texts that were drawn for an export. Young ones may still be needed.
+pub fn tidy() {
+    let used = fs::read_to_string(data_dir().join("clips.json")).unwrap_or_default();
+    for file in fs::read_dir(stickers()).into_iter().flatten().flatten() {
+        let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a.as_secs() > 86_400) && !used.contains(&*file.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
 // Exports
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]

@@ -503,4 +503,31 @@ mod tests {
         let r = fit((1440, 1080), (1920, 1080));
         assert_eq!((r.left, r.top, r.right, r.bottom), (240, 0, 1680, 1080));
     }
+
+    /// The recorder encodes like this. Without an encoder on the card there is nothing to test.
+    #[test]
+    fn a_recording_has_every_picture_and_its_key_frames() {
+        crate::start().unwrap();
+        let Ok((dev, _)) = device() else { return };
+        let e = Encoding {
+            size: (640, 360),
+            fps: (60, 1),
+            kbps: 4000,
+            key_every: 30,
+            rate: Rate::Constant,
+            high: true,
+        };
+        let Ok(mut enc) = Encoder::new(&manager(&dev).unwrap(), &e) else {
+            return;
+        };
+        let mut out = vec![];
+        for i in 0..75 {
+            let s = enc.surface(&mut out).unwrap();
+            enc.encode(s, i * 166_667, 166_667, &mut out).unwrap();
+        }
+        enc.finish(&mut out).unwrap();
+        let keys: Vec<_> = out.iter().enumerate().filter(|p| p.1.key).map(|p| p.0).collect();
+        assert_eq!((out.len(), keys), (75, vec![0, 30, 60]));
+        assert_eq!(crate::h264::Sets::of_stream(&out[0].data).unwrap().sps[1], 100);
+    }
 }

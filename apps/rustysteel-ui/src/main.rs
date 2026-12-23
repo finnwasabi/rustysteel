@@ -239,6 +239,7 @@ fn main() {
         }
         return;
     }
+    std::thread::spawn(editor::tidy);
     let r = tauri::Builder::default()
         .manage(Link(Mutex::new(None)))
         .manage(Library::default())
