@@ -38,6 +38,7 @@ fn main() {
         output: if name.ends_with("Chat") { arg(5).into() } else { String::new() },
         name,
         plan: plan.clone(),
+        own_volume: false,
     });
     let outputs = Choice {
         wanted: a.get(4).cloned().into_iter().collect(),

@@ -42,6 +42,8 @@ const QUIT: usize = 4;
 const UP: usize = 0;
 const DOWN: usize = 1;
 const MUTE: usize = 2;
+/// The channel times 2 on top of this: its next device, and then its previous one
+const DEVICES: usize = 60;
 /// Numbers of their own
 const NEXT_OUTPUT: usize = 90;
 const PREVIOUS_OUTPUT: usize = 91;
@@ -194,7 +196,11 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     _ if wp.0 == RECORD || wp.0 == DESKTOP => app.flip_recording(wp.0 == DESKTOP),
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
                     // Away from the message loop: looking for devices can take a moment.
-                    _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(wp.0 == NEXT_OUTPUT))),
+                    _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(0, wp.0 == NEXT_OUTPUT))),
+                    _ if wp.0 >= DEVICES => {
+                        let at = wp.0 - DEVICES;
+                        drop(std::thread::spawn(move || app.next_output(at as u32 / 2, at.is_multiple_of(2))))
+                    }
                     MUTE => app.toggle(channel),
                     n => app.turn(channel, n == UP),
                 }
@@ -247,18 +253,22 @@ fn hotkeys(hwnd: HWND) {
         let Config { capture, sound: c, .. } = s.app.config();
         let all = [
             (0, c.master_up, c.master_down, c.master_mute),
-            (1, c.game.up, c.game.down, c.game.mute),
-            (2, c.mic.up, c.mic.down, c.mic.mute),
-            (3, c.chat.up, c.chat.down, c.chat.mute),
-            (4, c.media.up, c.media.down, c.media.mute),
-            (5, c.aux.up, c.aux.down, c.aux.mute),
+            (1, c.game.up.clone(), c.game.down.clone(), c.game.mute.clone()),
+            (2, c.mic.up.clone(), c.mic.down.clone(), c.mic.mute.clone()),
+            (3, c.chat.up.clone(), c.chat.down.clone(), c.chat.mute.clone()),
+            (4, c.media.up.clone(), c.media.down.clone(), c.media.mute.clone()),
+            (5, c.aux.up.clone(), c.aux.down.clone(), c.aux.mute.clone()),
         ];
         let all = all
             .into_iter()
             .flat_map(|(n, up, down, mute)| [(n * 3 + UP, up), (n * 3 + DOWN, down), (n * 3 + MUTE, mute)]);
         let games = c.profiles.games.into_iter().map(|g| g.key);
         let profiles = std::iter::once(c.profiles.desktop_key).chain(games).enumerate();
-        let all = all.chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output)]);
+        let devices = [(1, &c.game), (2, &c.mic), (3, &c.chat), (4, &c.media), (5, &c.aux)]
+            .map(|(n, c)| [(DEVICES + n * 2, c.next_output.clone()), (DEVICES + n * 2 + 1, c.previous_output.clone())]);
+        let all = all
+            .chain(devices.into_iter().flatten())
+            .chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output)]);
         let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
         all.extend([(RECORD, capture.hotkey), (DESKTOP, capture.desktop_hotkey)]);
         // Profiles that are gone leave their key behind.
@@ -279,7 +289,7 @@ fn hotkeys(hwnd: HWND) {
                 s.keys.remove(&id);
                 let Some((mods, key)) = hotkey::parse(&text) else { continue };
                 // Holding the key, or turning a knob, must repeat.
-                let mods = if id >= NEXT_OUTPUT || id % 3 == MUTE {
+                let mods = if id >= DEVICES || id % 3 == MUTE {
                     mods
                 } else {
                     HOT_KEY_MODIFIERS(mods.0 & !0x4000)

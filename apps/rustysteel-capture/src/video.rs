@@ -35,6 +35,13 @@ pub fn output_size(w: i32, h: i32, height: u32, widest: u32) -> (u32, u32) {
     (ow.max(2), oh.max(2))
 }
 
+/// Sizes that differ by less than one part in a hundred. Some games lose a line when another window comes to the front, and
+/// that is no reason to start again and forget the last minute.
+fn alike(a: (u32, u32), b: (u32, u32)) -> bool {
+    let near = |a: u32, b: u32| a.abs_diff(b) * 100 <= b;
+    near(a.0, b.0) && near(a.1, b.1)
+}
+
 /// What a recording needs besides the picture
 pub struct Job {
     pub target: Target,
@@ -88,6 +95,7 @@ pub fn record(job: &Job) -> Result<()> {
         enc.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
         let origin = clock::now();
         let due = |tick: i64| origin + tick * clock::SECOND / cfg.fps as i64;
+        let mut refused = 0;
         let (mut tick, mut used, mut late, mut still, mut sent) = (0i64, 0usize, 0i64, 0i64, false);
         while !stop.load(Relaxed) && !job.target.gone() {
             job.beat.fetch_add(1, Relaxed);
@@ -114,25 +122,53 @@ pub fn record(job: &Job) -> Result<()> {
                     if let Some(i) = &image {
                         let size = ((i.part.right - i.part.left) as u32, (i.part.bottom - i.part.top) as u32);
                         // The size in the file cannot change, so a new recording is needed.
-                        if output_size(size.0 as i32, size.1 as i32, cfg.height, widest) == out {
+                        let same = alike(output_size(size.0 as i32, size.1 as i32, cfg.height, widest), out);
+                        if same {
                             resized = None;
                         } else if clock::now() - *resized.get_or_insert_with(clock::now) > RESIZED {
                             log!("the picture is {}x{} now, so another recording has to start", size.0, size.1);
                             break;
                         }
                         if path.as_ref().is_none_or(|p| (p.1, p.2) != (i.part, i.turned)) {
-                            path = Some((
-                                i.way(&scaler, &i.part, &gpu::fit(size, out), (out, gpu::VIDEO), cfg.fps)?,
-                                i.part,
-                                i.turned,
-                            ));
+                            // Filled when it nearly fits, because a black line at the edge would be seen.
+                            let whole = RECT {
+                                left: 0,
+                                top: 0,
+                                right: out.0 as i32,
+                                bottom: out.1 as i32,
+                            };
+                            let to = if same { whole } else { gpu::fit(size, out) };
+                            let way = |to| i.way(&scaler, &i.part, &to, (out, gpu::VIDEO), cfg.fps);
+                            path = way(to).or_else(|_| way(gpu::fit(size, out))).map(|p| (p, i.part, i.turned)).map_or_else(
+                                |e| {
+                                    log!("no way for {:?} at {}x{}: {e}", i.part, size.0, size.1);
+                                    None
+                                },
+                                Some,
+                            );
                         }
-                        used += 1;
-                        if let Some((p, ..)) = &path {
-                            scaler.run(p, (&i.texture, 0), (&surfaces[used % SURFACES], 0))?;
-                        }
-                        if let Some(e) = &mut eye {
-                            e.look(&scaler, i)?;
+                        // One picture that the graphics card refuses, as while a window changes, is no reason to lose the last minute.
+                        let next = (used + 1) % SURFACES;
+                        let done = path.as_ref().map(|(p, ..)| scaler.run(p, (&i.texture, 0), (&surfaces[next], 0)));
+                        match done {
+                            Some(Ok(())) => {
+                                (used, refused) = (used + 1, 0);
+                                if let Some(Err(e)) = eye.as_mut().map(|e| e.look(&scaler, i)) {
+                                    log!("the screen cannot be read: {e}");
+                                    eye = None;
+                                }
+                            }
+                            other => {
+                                if let (0, Some(Err(e))) = (refused, &other) {
+                                    log!("picture {:?} at {}x{} left out: {e}", i.part, size.0, size.1);
+                                }
+                                refused += 1;
+                                still += 1;
+                                path = None;
+                                if refused > 2 * cfg.fps {
+                                    break;
+                                }
+                            }
                         }
                         source.done();
                     } else if used == 0 {
@@ -182,5 +218,14 @@ mod tests {
         assert_eq!(size(1281, 721), (1280, 720));
         assert_eq!(size(1440, 1080), (1440, 1080));
         assert_eq!(output_size(5120, 1440, 1440, 4096), (4096, 1152));
+    }
+
+    #[test]
+    fn a_lost_line_is_not_another_size() {
+        let size = |w, h| output_size(w, h, 1080, 4096);
+        assert!(alike(size(2560, 1439), size(2560, 1440)));
+        assert!(alike(size(1920, 1079), size(1920, 1080)));
+        assert!(!alike(size(1920, 1200), size(2560, 1440)));
+        assert!(!alike(size(1280, 720), size(1920, 1080)));
     }
 }

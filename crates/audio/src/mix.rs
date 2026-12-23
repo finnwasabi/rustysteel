@@ -69,12 +69,17 @@ pub struct Source {
     live: bool,
     backlog: f64,
     speed: f64,
+    /// The volume of the channel is applied here, and not before the sound arrives.
+    pub own_volume: bool,
+    /// Linear, now and where it goes
+    gain: f32,
+    wanted: f32,
     pub underruns: u32,
     pub cuts: u32,
 }
 
 impl Source {
-    pub fn new(plan: &Plan) -> Self {
+    pub fn new(plan: &Plan, own_volume: bool) -> Self {
         let mut queue = Vec::with_capacity(ROOM);
         queue.resize(TAPS, [0.0; 2]);
         Self {
@@ -86,6 +91,9 @@ impl Source {
             live: false,
             backlog: 0.0,
             speed: 1.0,
+            own_volume,
+            gain: if own_volume { 0.0 } else { 1.0 }, // up from silence rather than down from too loud
+            wanted: 1.0,
             underruns: 0,
             cuts: 0,
         }
@@ -95,9 +103,11 @@ impl Source {
         self.chain.set(plan);
     }
 
-    /// Volume of the virtual channel in dB, see `Leveler::process`.
-    pub fn set_slider(&mut self, slider: f64) {
-        self.chain.slider = slider;
+    /// Volume of the virtual channel in dB, minus infinity for silence.
+    pub fn set_slider(&mut self, db: f32) {
+        // What was done before the sound arrived, see `Leveler::process`
+        self.chain.slider = if self.own_volume { 0.0 } else { db.max(-96.0) as f64 };
+        self.wanted = if self.own_volume { 10f32.powf(db / 20.0) } else { 1.0 };
     }
 
     /// Frames that can still be read.
@@ -151,8 +161,9 @@ impl Source {
             }
             let x = self.queue[self.at..][..TAPS].try_into().expect("a whole window");
             let v = self.table.read(x, self.part);
-            o[0] += v[0];
-            o[1] += v[1];
+            self.gain += (self.wanted - self.gain) * 0.004; // about 5 ms
+            o[0] += v[0] * self.gain;
+            o[1] += v[1] * self.gain;
             self.part += self.speed;
             self.at += self.part as usize;
             self.part = self.part.fract();
@@ -171,7 +182,7 @@ mod tests {
     /// Plays a tone the way the engine does, on a simulated timeline counted in output frames. Packets of 480 arrive
     /// on a clock that is off by `drift` and starts at `phase`. The device asks for more every 480 frames.
     fn play(hertz: f64, drift: f64, phase: f64, seconds: usize) -> (Source, Vec<[f32; 2]>) {
-        let mut s = Source::new(&Plan::default());
+        let mut s = Source::new(&Plan::default(), false);
         let (mut made, mut out) = (0usize, vec![]);
         let (mut wake, mut end) = (0.0, LEAD as f64); // when the device asks, and when it runs dry
         while out.len() < seconds * 48000 {
@@ -214,6 +225,36 @@ mod tests {
     }
 
     #[test]
+    fn the_slider_turns_the_sound_down() {
+        for (own, db, expected) in [
+            (true, -12.0, 0.2512),
+            (true, f32::NEG_INFINITY, 0.0),
+            (true, 0.0, 1.0),
+            (false, -12.0, 1.0),
+        ] {
+            let mut s = Source::new(&Plan::default(), own);
+            s.set_slider(db);
+            let mut y = vec![[0.0; 2]; 480];
+            for _ in 0..40 {
+                s.push(&[[0.25; CHANNELS]; 480]);
+                y.fill([0.0; 2]);
+                s.mix(&mut y);
+            }
+            let plain = {
+                let mut s = Source::new(&Plan::default(), false);
+                let mut y = vec![[0.0; 2]; 480];
+                for _ in 0..40 {
+                    s.push(&[[0.25; CHANNELS]; 480]);
+                    y.fill([0.0; 2]);
+                    s.mix(&mut y);
+                }
+                y[479][0]
+            };
+            assert!((y[479][0] / plain - expected).abs() < 0.001, "{own} {db}: {}", y[479][0] / plain);
+        }
+    }
+
+    #[test]
     fn treble_survives() {
         for f in [100.0, 1000.0, 10000.0, 16000.0, 18000.0] {
             let (_, y) = play(f, 0.0003, 100.0, 4);
@@ -224,7 +265,7 @@ mod tests {
 
     #[test]
     fn a_gap_ends_quietly_and_sound_comes_back() {
-        let mut s = Source::new(&Plan::default());
+        let mut s = Source::new(&Plan::default(), false);
         let packet = [[0.25f32; CHANNELS]; 480];
         let mut y = vec![[0.0; 2]; 256];
         s.mix(&mut y);
@@ -244,7 +285,7 @@ mod tests {
 
     #[test]
     fn an_output_that_stops_reading_does_not_eat_memory() {
-        let mut s = Source::new(&Plan::default());
+        let mut s = Source::new(&Plan::default(), false);
         for _ in 0..1000 {
             s.push(&[[0.1; CHANNELS]; 480]);
         }

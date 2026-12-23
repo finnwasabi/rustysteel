@@ -3,7 +3,7 @@
 //! There is one session for each device in use, with a thread of its own that follows the clock of that device. A channel
 //! plays on one device, so nothing has to pass between two clocks, and with a single device there is a single session.
 use crate::{
-    device::{self, Choice, Com, Device, Gauge},
+    device::{self, Choice, Com, Device, Slider},
     mix::{Source, LEAD, PACKET, SPARE},
 };
 use rustysteel_common::log;
@@ -49,6 +49,8 @@ pub struct Channel {
     pub plan: Plan,
     /// Device id. Empty means the same as everything else.
     pub output: String,
+    /// Apply the volume of the endpoint here. Windows leaves it to Sonar's effect, so without that nobody else does.
+    pub own_volume: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -217,7 +219,7 @@ fn supervise(shared: &Arc<Shared>) {
         Err(e) => return log!("sound: {e}"),
     };
     let mut all = vec![];
-    let mut sliders: Vec<(usize, Gauge)> = vec![];
+    let mut sliders: Vec<(usize, Slider)> = vec![];
     let mut said = String::new();
     let mut say = |s: String| {
         if s != said {
@@ -242,10 +244,10 @@ fn supervise(shared: &Arc<Shared>) {
         let (wanted, main) = (setups(&all, &channels, &outputs), device::pick(&all, &outputs).map(|d| d.id.clone()));
         if changed {
             let sources = wanted.iter().flat_map(|w| &w.sources);
-            sliders = sources.filter_map(|(i, id)| Some((*i, Gauge::new(id).ok()?))).collect();
+            sliders = sources.filter_map(|(i, id)| Some((*i, Slider::new(id).ok()?))).collect();
         }
-        for (i, gauge) in &sliders {
-            if let Ok(db) = gauge.decibels() {
+        for (i, slider) in &sliders {
+            if let Ok(db) = slider.decibels() {
                 shared.sliders[*i].store(db.to_bits(), Relaxed);
             }
         }
@@ -399,7 +401,7 @@ struct Input {
 }
 
 impl Input {
-    fn new(index: usize, id: &str, plan: &Plan) -> Result<Self> {
+    fn new(index: usize, id: &str, channel: &Channel) -> Result<Self> {
         let capture = client(id)?;
         let f = format(CHANNELS as u16);
         let mut pace = client(id)?;
@@ -424,7 +426,7 @@ impl Input {
                 silence: pace.GetService()?,
                 size: pace.GetBufferSize()?,
                 pace,
-                source: Source::new(plan),
+                source: Source::new(&channel.plan, channel.own_volume),
             })
         }
     }
@@ -523,7 +525,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
     let mut seen = shared.version.load(Relaxed);
     let mut inputs = {
         let channels = lock(&shared.channels);
-        let all: Result<Vec<_>> = setup.sources.iter().map(|(i, id)| Input::new(*i, id, &channels[*i].plan)).collect();
+        let all: Result<Vec<_>> = setup.sources.iter().map(|(i, id)| Input::new(*i, id, &channels[*i])).collect();
         all?
     };
 
@@ -575,6 +577,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
                     seen = version;
                     for i in &mut inputs {
                         i.source.set(&channels[i.index].plan);
+                        i.source.own_volume = channels[i.index].own_volume;
                     }
                 }
             }
@@ -602,7 +605,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
             let mix = &mut mix[..free];
             mix.fill([0.0; 2]);
             for i in &mut inputs {
-                i.source.set_slider(f32::from_bits(shared.sliders[i.index].load(Relaxed)) as f64);
+                i.source.set_slider(f32::from_bits(shared.sliders[i.index].load(Relaxed)));
                 i.source.mix(mix);
             }
             let master = f32::from_bits(shared.master.load(Relaxed));

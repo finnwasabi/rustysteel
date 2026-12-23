@@ -110,7 +110,7 @@ pub struct Sound {
     pub enabled: bool,
     /// Take Sonar's own effect off the channels while the sound path runs. Without this everything is heard twice.
     pub take_over: bool,
-    /// Slider position from 0 to 1, on the same curve as Windows volume
+    /// Slider position from 0 to 1. It moves the sliders of the channels along, as in Sonar, and changes nothing by itself.
     pub master: f32,
     pub master_muted: bool,
     /// dB on top of everything. The default is as loud as Sonar with the same sliders.
@@ -220,6 +220,9 @@ pub struct Channel {
     pub up: String,
     pub down: String,
     pub mute: String,
+    /// Hotkeys that change `output`, or for Mic the first of `inputs`
+    pub next_output: String,
+    pub previous_output: String,
 }
 
 impl Capture {

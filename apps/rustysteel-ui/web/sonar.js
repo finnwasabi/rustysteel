@@ -74,11 +74,11 @@ function strip(number) {
     make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.fill, s.meter), s.slider),
     make('div', { className: 'level' }, s.mute, s.value),
     number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), s.apps].filter(Boolean);
-  const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute };
-  const field = (label, which) => make('label', {}, label, hotkey(`${name} ${label}`, () => keys()[which], (c, v) => { number ? c.sound[key(number)][which] = v : c.sound[`master_${which}`] = v; }));
+  const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute, next_output: state.config.sound.next_output, previous_output: state.config.sound.previous_output };
+  const field = (label, which) => make('label', {}, label, hotkey(`${name} ${label}`, () => keys()[which], (c, v) => { number ? c.sound[key(number)][which] = v : c.sound[which.endsWith('output') ? which : `master_${which}`] = v; }));
   const flip = on => {
     s.box.classList.toggle('turned', on);
-    s.box.replaceChildren(...on ? [head('Back to the fader', () => flip(false), 'close'), make('div', { className: 'shortcuts' }, field('Volume up', 'up'), field('Volume down', 'down'), field('Mute', 'mute'),
+    s.box.replaceChildren(...on ? [head('Back to the fader', () => flip(false), 'close'), make('div', { className: 'shortcuts' }, field('Volume up', 'up'), field('Volume down', 'down'), field('Mute', 'mute'), field('Next device', 'next_output'), field('Previous device', 'previous_output'),
       make('p', { className: 'dim', textContent: 'Works in games too. Click a field, then press the keys.' }))] : front);
     s.box.querySelector('header button').focus();
   };

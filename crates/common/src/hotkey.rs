@@ -34,6 +34,21 @@ fn code(p: &str) -> Option<u32> {
         "pagedown" => 0x22,
         "pause" => 0x13,
         "printscreen" => 0x2c,
+        "arrowleft" => 0x25,
+        "arrowup" => 0x26,
+        "arrowright" => 0x27,
+        "arrowdown" => 0x28,
+        "semicolon" => 0xba,
+        "equal" => 0xbb,
+        "comma" => 0xbc,
+        "minus" => 0xbd,
+        "period" => 0xbe,
+        "slash" => 0xbf,
+        "backquote" => 0xc0,
+        "bracketleft" => 0xdb,
+        "backslash" => 0xdc,
+        "bracketright" => 0xdd,
+        "quote" => 0xde,
         _ => return None,
     })
 }
@@ -47,6 +62,7 @@ mod tests {
         assert_eq!(parse("Alt+F9"), Some((MOD_NOREPEAT | MOD_ALT, 0x78)));
         assert_eq!(parse("ctrl + shift + S"), Some((MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT, 0x53)));
         assert_eq!(parse("F13").unwrap().1, 0x7c);
+        assert_eq!(parse("Alt+BracketLeft").unwrap().1, 0xdb);
         for bad in ["", "Alt", "Alt+", "F25", "A+B", "Alt+Foo"] {
             assert_eq!(parse(bad), None, "{bad}");
         }

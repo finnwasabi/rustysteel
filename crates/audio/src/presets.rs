@@ -4,6 +4,7 @@ use rustysteel_common::games::{plain, Game};
 use rustysteel_dsp::preset::Preset;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -46,6 +47,72 @@ fn gg(path: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default())
         .join(r"SteelSeries\GG")
         .join(path)
+}
+
+/// The hotkeys that were set in SteelSeries GG, by its own numbers, written as in our settings.
+pub fn hotkeys(database: &Path) -> io::Result<BTreeMap<u32, String>> {
+    let read = || -> rusqlite::Result<Vec<(u32, String)>> {
+        let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let mut q = db.prepare("select id, trigger_data from keyboard_shortcuts")?;
+        let all = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+        all
+    };
+    let all = read().map_err(|e| io::Error::other(format!("{}: {e}", database.display())))?;
+    Ok(all.into_iter().filter_map(|(id, data)| Some((id, hotkey(&data)?))).collect())
+}
+
+/// `Alt+BracketLeft` for `{"hidCode":47,"modifiers":4}`. The numbers are those of USB keyboards.
+fn hotkey(data: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(data).ok()?;
+    let code = v["hidCode"].as_u64()? as u8;
+    let key = match code {
+        4..=29 => ((b'A' + code - 4) as char).to_string(),
+        30..=38 => ((b'1' + code - 30) as char).to_string(),
+        39 => "0".into(),
+        58..=69 => format!("F{}", code - 57),
+        104..=115 => format!("F{}", code - 91),
+        _ => [
+            (45, "Minus"),
+            (46, "Equal"),
+            (47, "BracketLeft"),
+            (48, "BracketRight"),
+            (49, "Backslash"),
+            (51, "Semicolon"),
+            (52, "Quote"),
+            (53, "Backquote"),
+            (54, "Comma"),
+            (55, "Period"),
+            (56, "Slash"),
+            (70, "PrintScreen"),
+            (72, "Pause"),
+            (73, "Insert"),
+            (74, "Home"),
+            (75, "PageUp"),
+            (76, "Delete"),
+            (77, "End"),
+            (78, "PageDown"),
+            (79, "ArrowRight"),
+            (80, "ArrowLeft"),
+            (81, "ArrowDown"),
+            (82, "ArrowUp"),
+        ]
+        .iter()
+        .find(|k| k.0 == code)?
+        .1
+        .into(),
+    };
+    let held = v["modifiers"].as_u64().unwrap_or(0);
+    let mut out = String::new();
+    for (bit, name) in [(1, "Ctrl+"), (4, "Alt+"), (2, "Shift+"), (8, "Win+")] {
+        if held & bit != 0 {
+            out += name;
+        }
+    }
+    Some(out + &key)
+}
+
+pub fn hotkey_database() -> PathBuf {
+    gg(r"db\database.db")
 }
 
 pub fn sonar_database() -> PathBuf {
@@ -316,6 +383,15 @@ mod tests {
             bands.join(","),
             amounts.join(",")
         )
+    }
+
+    #[test]
+    fn hotkeys_are_read_as_gg_writes_them() {
+        let key = |code: u32, held: u32| hotkey(&format!(r#"{{"hidCode":{code},"page":1,"type":2,"direction":1,"modifiers":{held}}}"#));
+        assert_eq!(key(47, 4).unwrap(), "Alt+BracketLeft");
+        assert_eq!(key(104, 1).unwrap(), "Ctrl+F13");
+        assert_eq!(key(22, 4).unwrap(), "Alt+S");
+        assert_eq!(hotkey(r#"{"page":1,"type":2,"direction":1}"#), None);
     }
 
     #[test]

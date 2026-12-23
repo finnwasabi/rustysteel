@@ -213,11 +213,13 @@ export function segments(label, options, value, onchange) {
   return box;
 }
 
-const NAMED = ['Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'Pause', 'PrintScreen'];
+const NAMED = ['Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'Pause', 'PrintScreen', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Semicolon', 'Equal', 'Comma', 'Minus', 'Period', 'Slash', 'Backquote', 'BracketLeft', 'Backslash', 'BracketRight', 'Quote'];
+const SIGNS = { ArrowLeft: 'Left', ArrowUp: 'Up', ArrowRight: 'Right', ArrowDown: 'Down', Semicolon: ';', Equal: '=', Comma: ',', Minus: '-', Period: '.', Slash: '/', Backquote: '`', BracketLeft: '[', Backslash: '\\', BracketRight: ']', Quote: '\'' };
+const readable = keys => keys.split('+').map(k => SIGNS[k] || k);
 /// Shows a hotkey, and takes a new one while it has the focus.
 export function hotkey(label, get, set) {
   const i = make('input', { type: 'text', readOnly: true, className: 'keys', ariaLabel: label, title: 'Click, then press the keys. Backspace clears it.' });
-  i.show = () => { if (i !== document.activeElement) i.value = get() || 'None'; };
+  i.show = () => { if (i !== document.activeElement) i.value = readable(get()).join('+') || 'None'; };
   i.onfocus = () => { i.value = 'Press the keys'; };
   i.onblur = i.show;
   i.onkeydown = e => {
@@ -231,13 +233,13 @@ export function hotkey(label, get, set) {
     i.onblur = null;
     i.blur();
     i.onblur = i.show;
-    i.value = all || 'None';
+    i.value = readable(all).join('+') || 'None';
     change(c => set(c, all));
   };
   i.show();
   return i;
 }
-export const keycaps = keys => make('span', { className: 'keycaps' }, ...(keys ? keys.split('+') : ['None']).map(textContent => make('kbd', { textContent })));
+export const keycaps = keys => make('span', { className: 'keycaps' }, ...(keys ? readable(keys) : ['None']).map(textContent => make('kbd', { textContent })));
 
 export const search = (label, oninput) => {
   const i = make('input', { type: 'search', placeholder: label, ariaLabel: label });

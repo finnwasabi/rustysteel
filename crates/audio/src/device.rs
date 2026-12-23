@@ -6,9 +6,9 @@ use windows::{
         Foundation::{CloseHandle, PROPERTYKEY},
         Media::Audio::{
             eCapture, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow, ERole,
-            Endpoints::{IAudioEndpointVolume, IAudioMeterInformation},
+            Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl, IAudioMeterInformation},
             IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
-            IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
+            IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
@@ -271,6 +271,50 @@ impl Gauge {
     pub fn peak(&self) -> Result<f32> {
         // SAFETY: as above.
         unsafe { self.meter.GetPeakValue() }
+    }
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct Turned(std::thread::Thread);
+
+impl IAudioEndpointVolumeCallback_Impl for Turned_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        self.0.unpark();
+        Ok(())
+    }
+}
+
+/// Wakes the thread that made it whenever somebody changes the volume of a device.
+pub struct Slider {
+    gauge: Gauge,
+    bell: IAudioEndpointVolumeCallback,
+}
+
+impl Slider {
+    pub fn new(id: &str) -> Result<Self> {
+        let (gauge, bell) = (Gauge::new(id)?, Turned(std::thread::current()).into());
+        // SAFETY: `bell` is taken back when this value goes.
+        unsafe { gauge.volume.RegisterControlChangeNotify(&bell)? };
+        Ok(Self { gauge, bell })
+    }
+
+    /// Volume in dB, or minus infinity for silence.
+    pub fn decibels(&self) -> Result<f32> {
+        let (at, muted) = self.gauge.volume()?;
+        if muted || at <= 0.0 {
+            Ok(f32::NEG_INFINITY)
+        } else {
+            self.gauge.decibels()
+        }
+    }
+}
+
+impl Drop for Slider {
+    fn drop(&mut self) {
+        // SAFETY: registered in `new`.
+        unsafe {
+            let _ = self.gauge.volume.UnregisterControlChangeNotify(&self.bell);
+        }
     }
 }
 

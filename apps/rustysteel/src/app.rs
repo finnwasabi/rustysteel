@@ -77,7 +77,7 @@ fn check_keys(new: &Config) -> std::io::Result<()> {
     .chain(
         [&new.sound.game, &new.sound.mic, &new.sound.chat, &new.sound.media, &new.sound.aux]
             .into_iter()
-            .flat_map(|c| [&c.up, &c.down, &c.mute]),
+            .flat_map(|c| [&c.up, &c.down, &c.mute, &c.next_output, &c.previous_output]),
     ) {
         if !key.is_empty() && hotkey::parse(key).is_none() {
             return Err(std::io::Error::other(format!("not a hotkey: {key}")));
@@ -179,12 +179,24 @@ impl App {
         if channel != 0 {
             let linked = lock(&self.config).sound.linked;
             let sound = lock(&self.sound);
-            return if linked && channel != presets::MIC {
-                sound.set_volumes(channel, volume)
+            if channel == presets::MIC {
+                return sound.set_volume(channel, volume);
+            }
+            if linked {
+                sound.set_volumes(channel, volume)?;
             } else {
-                sound.set_volume(channel, volume)
+                sound.set_volume(channel, volume)?;
+            }
+            drop(sound);
+            // No channel is louder than Master, as in Sonar.
+            return if volume > lock(&self.config).sound.master {
+                self.set_master(|s| s.master = volume)
+            } else {
+                Ok(())
             };
         }
+        let from = lock(&self.config).sound.master;
+        lock(&self.sound).follow_master(from, volume)?;
         self.set_master(|s| s.master = volume)
     }
 
@@ -245,30 +257,58 @@ impl App {
     }
 
     /// Plays on the next or previous device, for the hotkeys.
-    pub fn next_output(&self, next: bool) {
-        if let Err(e) = self.try_next_output(next) {
+    pub fn next_output(&self, channel: u32, next: bool) {
+        if let Err(e) = self.try_next_output(channel, next) {
             log!("next device: {e}");
         }
     }
 
-    fn try_next_output(&self, next: bool) -> std::io::Result<()> {
-        let Response::Outputs { outputs, .. } = crate::sound::outputs()? else {
-            return Ok(());
+    fn try_next_output(&self, channel: u32, next: bool) -> std::io::Result<()> {
+        let mic = channel == presets::MIC;
+        let outputs = match if mic { crate::sound::inputs()? } else { crate::sound::outputs()? } {
+            Response::Outputs { outputs, .. } => outputs,
+            Response::Inputs { inputs } => inputs,
+            _ => return Ok(()),
         };
-        let playing = lock(&self.sound).status().and_then(|s| s.output);
+        let playing = lock(&self.sound).status().and_then(|s| match channel {
+            0 => s.output,
+            presets::MIC => s.mic.input,
+            _ => s.outputs.iter().find(|o| o.0 == channel).map(|o| o.1.clone()),
+        });
         let changed = self.update(|config| {
             let s = &mut config.sound;
             let all: Vec<_> = outputs.iter().map(|o| o.0.clone()).filter(|d| !s.excluded.contains(d)).collect();
-            let Some(new) = crate::sound::step(&all, &s.outputs, playing.as_ref().or(s.outputs.first()), next) else {
+            let Some(new) = crate::sound::step(
+                &all,
+                &s.outputs,
+                playing.as_ref().or(if mic { s.inputs.first() } else { s.outputs.first() }),
+                next,
+            ) else {
                 return Ok(None);
             };
             let name = outputs.iter().find(|o| o.0 == new[0]).map(|o| o.1.clone()).unwrap_or_default();
-            s.outputs = new;
+            match crate::sound::channel(s, channel) {
+                _ if mic => {
+                    let first = new[0].clone();
+                    s.inputs.retain(|i| *i != first);
+                    s.inputs.insert(0, first);
+                }
+                Some(c) => c.output = new[0].clone(),
+                None => s.outputs = new,
+            }
             Ok(Some((name, s.overlay, config.general.clone())))
         })?;
         if let Some((name, true, general)) = changed {
             let note = Note::Clip {
-                title: "Playing on".into(),
+                title: match channel {
+                    0 => "Playing on",
+                    presets::MIC => "Microphone",
+                    presets::GAME => "Game plays on",
+                    presets::CHAT => "Chat plays on",
+                    presets::MEDIA => "Media plays on",
+                    _ => "Aux plays on",
+                }
+                .into(),
                 detail: name,
                 good: true,
             };
@@ -426,6 +466,8 @@ impl App {
     fn import_sonar(&self) -> std::io::Result<Response> {
         let found = crate::sound::import(&self.dir)?;
         let games = crate::sound::quickset(&self.dir).map_err(|e| log!("QuickSet: {e}")).ok();
+        let keys = crate::sound::hotkeys().map_err(|e| log!("hotkeys: {e}")).unwrap_or_default();
+        let loudest = lock(&self.sound).loudest().ok().filter(|v| *v > 0.0);
         let mut profiles = 0;
         self.update(|config| {
             let s = &mut config.sound;
@@ -433,6 +475,10 @@ impl App {
                 if let Some(c) = crate::sound::channel(s, *number).filter(|c| c.preset.is_empty()) {
                     c.preset = id.clone();
                 }
+            }
+            crate::sound::take_hotkeys(s, &keys);
+            if let Some(v) = loudest {
+                s.master = v;
             }
             if s.outputs.is_empty() {
                 s.outputs.extend(found.output);

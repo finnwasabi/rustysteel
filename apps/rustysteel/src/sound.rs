@@ -21,6 +21,7 @@ use rustysteel_dsp::{
 };
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -49,6 +50,52 @@ pub fn channel(s: &mut config::Sound, number: u32) -> Option<&mut config::Channe
     }
 }
 
+/// Hotkeys set in SteelSeries GG, by its numbers
+pub fn hotkeys() -> io::Result<BTreeMap<u32, String>> {
+    presets::hotkeys(&presets::hotkey_database())
+}
+
+/// Fills in the hotkeys that are not set yet. Many people give all channels the same key for the next device, which is what
+/// ours for all of them does.
+pub fn take_hotkeys(s: &mut config::Sound, keys: &BTreeMap<u32, String>) {
+    let take = |to: &mut String, n: u32| {
+        if let (true, Some(k)) = (to.is_empty(), keys.get(&n)) {
+            to.clone_from(k);
+        }
+    };
+    for (to, n) in [(&mut s.master_up, 4), (&mut s.master_down, 5), (&mut s.master_mute, 6)] {
+        take(to, n);
+    }
+    let same = |n: u32| [61, 63].iter().all(|m| keys.get(&(m + n)) == keys.get(&(59 + n)));
+    let (previous, next) = (same(0), same(1));
+    if previous {
+        take(&mut s.previous_output, 59);
+    }
+    if next {
+        take(&mut s.next_output, 60);
+    }
+    // Volume keys start at the first number, those for devices at the second.
+    for (number, volume, device) in [
+        (presets::MIC, 7, 67),
+        (presets::CHAT, 10, 61),
+        (presets::MEDIA, 13, 63),
+        (presets::GAME, 16, 59),
+        (presets::AUX, 19, 65),
+    ] {
+        let Some(c) = channel(s, number) else { continue };
+        for (to, n) in [(&mut c.up, volume), (&mut c.down, volume + 1), (&mut c.mute, volume + 2)] {
+            take(to, n);
+        }
+        let mic = number == presets::MIC;
+        if mic || !previous {
+            take(&mut c.previous_output, device);
+        }
+        if mic || !next {
+            take(&mut c.next_output, device + 1);
+        }
+    }
+}
+
 /// Leaves out what no preset is here for.
 pub fn quickset(dir: &Path) -> io::Result<(Vec<Game>, String)> {
     let (mut games, desktop, _) = presets::quickset(&presets::quickset_database())?;
@@ -73,12 +120,12 @@ pub fn import(dir: &Path) -> std::io::Result<presets::Imported> {
     presets::import(&presets::sonar_database(), &dir.join("presets"))
 }
 
-/// Linear gain of the master slider. Windows sliders follow this curve closely: 0.45 is 12.1 dB down.
+/// Linear gain of everything. The master slider is not in here, because it moves the channels.
 fn master(s: &config::Sound) -> f32 {
     if s.master_muted {
         return 0.0;
     }
-    s.master.clamp(0.0, 1.0).powf(1.745) * db(s.boost.clamp(-20.0, 20.0)) as f32
+    db(s.boost.clamp(-20.0, 20.0)) as f32
 }
 
 /// Gain in dB of the whole equaliser, at `points` frequencies from 20 Hz to 20 kHz
@@ -286,6 +333,8 @@ pub struct Sound {
     keeper: Option<Keeper>,
     /// Filters in use. The same settings give the same filters, so an equaliser change does not touch surround.
     filters: Vec<(Settings, Arc<Filters>)>,
+    /// How loud each channel is next to Master: its number, that part, and the volume it was given
+    shares: Vec<(u32, f32, f32)>,
 }
 
 impl Sound {
@@ -298,6 +347,7 @@ impl Sound {
             mic: None,
             keeper: None,
             filters: vec![],
+            shares: vec![],
         }
     }
 
@@ -315,6 +365,7 @@ impl Sound {
                     name: name.to_string(),
                     plan: self.plan(name, &c.preset, &config.head, chat_mix(config.chat_mix, *number), &mut used),
                     output: c.output,
+                    own_volume: config.take_over,
                 }
             })
             .collect();
@@ -444,6 +495,27 @@ impl Sound {
     pub fn set_volume(&self, channel: u32, volume: f32) -> io::Result<()> {
         let _com = Com::new()?;
         Ok(device::set_volume(&endpoint(channel)?, volume)?)
+    }
+
+    /// Moves all channels but the microphone along with Master, so that each stays as loud next to the others.
+    pub fn follow_master(&mut self, from: f32, to: f32) -> io::Result<()> {
+        let _com = Com::new()?;
+        for d in device::list()?.into_iter().filter(|d| number(d) != 0) {
+            let (n, now) = (number(&d), device::volume(&d.id)?.0);
+            let old = self.shares.iter().position(|s| s.0 == n).map(|i| self.shares.swap_remove(i));
+            let part = share(old.map(|o| (o.1, o.2)), now, from);
+            let volume = (part * to).clamp(0.0, 1.0);
+            device::set_volume(&d.id, volume)?;
+            self.shares.push((n, part, volume));
+        }
+        Ok(())
+    }
+
+    /// Loudest channel, which is where Master stands in Sonar.
+    pub fn loudest(&self) -> io::Result<f32> {
+        let _com = Com::new()?;
+        let all = device::list()?.into_iter().filter(|d| number(d) != 0);
+        Ok(all.filter_map(|d| device::volume(&d.id).ok()).fold(0.0, |m, v| m.max(v.0)))
     }
 
     /// Moves every channel by as much as this one moves.
@@ -589,6 +661,15 @@ impl Sound {
     }
 }
 
+/// How loud a channel is next to Master. What it was before counts while nobody moved it, so that it survives rounding and zero.
+fn share(before: Option<(f32, f32)>, now: f32, master: f32) -> f32 {
+    match before {
+        Some((part, given)) if (given - now).abs() < 0.006 => part,
+        _ if master > 0.0 => now / master,
+        _ => 1.0,
+    }
+}
+
 /// New volume for each device when one channel goes to `volume` and the others keep their distance. Takes channel, volume and id.
 fn together(now: &[(u32, f32, String)], channel: u32, volume: f32) -> Vec<(&str, f32)> {
     let step = now.iter().find(|n| n.0 == channel).map_or(0.0, |n| volume - n.1);
@@ -618,6 +699,30 @@ mod tests {
         assert_eq!(both(1.0), (0.0, 1.0, 1.0));
         assert_eq!(both(-1.0), (1.0, 0.0, 1.0));
         assert!((0.2..0.4).contains(&both(0.5).0));
+    }
+
+    #[test]
+    fn one_key_for_all_channels_becomes_ours() {
+        let mut keys: BTreeMap<u32, String> = [59, 61, 63, 65].map(|n| (n, "Alt+BracketLeft".to_string())).into();
+        keys.insert(12, "F9".into());
+        let mut s = config::Sound::default();
+        take_hotkeys(&mut s, &keys);
+        assert_eq!(
+            (s.previous_output.as_str(), s.game.previous_output.as_str(), s.chat.mute.as_str()),
+            ("Alt+BracketLeft", "", "F9")
+        );
+        keys.insert(61, "F8".into());
+        let mut s = config::Sound::default();
+        take_hotkeys(&mut s, &keys);
+        assert_eq!((s.previous_output.as_str(), s.chat.previous_output.as_str()), ("", "F8"));
+    }
+
+    #[test]
+    fn channels_follow_master() {
+        assert_eq!(share(None, 0.4, 0.8), 0.5);
+        assert_eq!(share(None, 0.0, 0.0), 1.0);
+        assert_eq!(share(Some((0.5, 0.0)), 0.0, 0.0), 0.5); // back from zero
+        assert_eq!(share(Some((0.5, 0.4)), 0.8, 0.8), 1.0); // moved by hand since
     }
 
     #[test]
