@@ -148,11 +148,11 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         Some(Title::Valorant) => {
             let (to, looks) = mpsc::sync_channel(2);
             look = Some(to);
-            std::thread::spawn(move || eye::read(&looks, &tell));
+            named("look", move || eye::read(&looks, &tell));
         }
         Some(Title::League) => {
             let stop = stop.clone();
-            std::thread::spawn(move || league::watch(&stop, &tell));
+            named("events", move || league::watch(&stop, &tell));
         }
         None => {}
     }
@@ -172,7 +172,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         ready,
         look,
     };
-    let video = std::thread::spawn(move || {
+    let video = named("picture", move || {
         // SAFETY: COM for this thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         video::record(&job)
@@ -244,7 +244,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                     let title = plan.as_ref().map(|p| p.title.clone());
                     clipped.extend(title.clone());
                     let span = plan.map(|p| (p.start, p.end));
-                    let thread = std::thread::spawn(move || save_clip(tracks, keep, span, &folder, &name));
+                    let thread = named("save", move || save_clip(tracks, keep, span, &folder, &name));
                     saves.push(Save { thread, title });
                 }
                 None => report(main, Err("the recording has only just started".into()), None)?,
@@ -283,6 +283,14 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let result = video.join().unwrap_or_else(|_| Err(windows::Win32::Foundation::E_UNEXPECTED.into()));
     let _ = main.ask(&Request::Recording { game: None });
     ended.and(result.map_err(Into::into))
+}
+
+/// Names show up in debuggers and in Process Explorer.
+pub fn named<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .expect("Windows has no thread left")
 }
 
 /// A clip that is being written, and why when it was not asked for

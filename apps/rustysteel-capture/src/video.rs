@@ -141,6 +141,7 @@ pub fn record(job: &Job) -> Result<()> {
                         if let Some(e) = &mut eye {
                             e.look(&scaler, i)?;
                         }
+                        source.done();
                     } else if used == 0 {
                         break;
                     } else {

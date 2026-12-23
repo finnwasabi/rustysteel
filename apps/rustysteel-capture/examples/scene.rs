@@ -10,7 +10,11 @@ use windows::{
         Foundation::*,
         Graphics::{Direct3D::Fxc::D3DCompile, Direct3D::*, Direct3D11::*, Dxgi::Common::*, Dxgi::*},
         Media::timeBeginPeriod,
-        System::{LibraryLoader::GetModuleHandleW, Power::*, Threading::{AttachThreadInput, GetCurrentThreadId}},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Power::*,
+            Threading::{AttachThreadInput, GetCurrentThreadId},
+        },
         UI::{
             HiDpi::*,
             Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},

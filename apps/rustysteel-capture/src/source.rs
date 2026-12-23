@@ -180,6 +180,14 @@ impl Source {
         Ok(got)
     }
 
+    /// Gives the picture back once all work with it is on its way to the GPU. Windows only prepares the next one after that.
+    pub fn done(&mut self) {
+        if let Way::Duplicate(d) = &mut self.way {
+            // SAFETY: used on the thread that made it. A lost screen is noticed at the next picture.
+            let _ = unsafe { d.release() };
+        }
+    }
+
     fn change(&mut self, now: i64) {
         self.heard = now;
         let whole = matches!(self.target, Target::Screen(_));
@@ -382,11 +390,14 @@ impl Duplicate {
         usable(r).then(|| moved(r, self.area.left, self.area.top))
     }
 
-    unsafe fn next(&mut self, target: &Target) -> Result<Option<Image>> {
-        if self.held {
-            self.held = false;
+    unsafe fn release(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.held) {
             self.copy.ReleaseFrame()?;
         }
+        Ok(())
+    }
+
+    unsafe fn next(&mut self, target: &Target) -> Result<Option<Image>> {
         // Never show what else is on the screen.
         if matches!(target, Target::Window(_)) && !target.in_front() {
             return Ok(None);
@@ -400,6 +411,7 @@ impl Duplicate {
         let part = self.part(target);
         // Without a time only the mouse pointer has moved.
         let (Some(part), true) = (part, info.LastPresentTime != 0) else {
+            self.release()?;
             return Ok(None);
         };
         let texture = frame.ok_or(E_FAIL)?.cast()?;

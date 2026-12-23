@@ -73,7 +73,7 @@ pub fn start(
     stop: Arc<AtomicBool>,
 ) -> Result<(media::Type, std::thread::JoinHandle<()>)> {
     let (tx, rx) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
+    let thread = crate::named(name, move || {
         // SAFETY: COM is started for this thread and stays up until it ends.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut enc = match Aac::new() {
