@@ -21,6 +21,7 @@ struct Ear {
 }
 
 /// One head. Directions are degrees, 0 in front, positive to the left.
+#[derive(Clone)]
 pub struct Head {
     ring: Vec<[Ear; 2]>,
 }
@@ -29,6 +30,16 @@ pub struct Head {
 pub struct Path {
     pub delay: f64,
     pub filter: Vec<f64>,
+}
+
+impl Path {
+    /// Level and phase at a frequency in bins of 187.5 Hz, any fraction of them
+    fn at(&self, bin: f64) -> Complex<f64> {
+        let turn = -std::f64::consts::TAU * bin / TAPS as f64;
+        let z = Complex::from_polar(1.0, turn);
+        let sum = self.filter.iter().rev().fold(Complex::<f64>::ZERO, |s, x| s * z + x);
+        sum * Complex::from_polar(1.0, turn * self.delay)
+    }
 }
 
 pub fn names() -> Vec<String> {
@@ -59,44 +70,108 @@ impl Head {
         })
     }
 
-    /// Makes front and back easier to tell apart. A direction and its mirror image behind the listener reach the ears
-    /// at the same times and differ in colour only, so that difference, above 1 kHz, is scaled by `1 + amount`.
-    /// What both have in common stays, and with it left and right.
-    pub fn emphasise(&mut self, amount: f64) {
-        for front in (0..RING).filter(|i| *i < RING / 4 || *i > RING * 3 / 4) {
-            let back = (RING * 3 / 2 - front) % RING;
-            for e in 0..2 {
-                for b in 0..BINS {
-                    let octaves = (b as f64 * RATE / TAPS as f64 / 1000.0).log2().clamp(0.0, 1.0);
-                    let more = (self.ring[front][e].level[b] - self.ring[back][e].level[b]) / 2.0 * amount * octaves;
-                    self.ring[front][e].level[b] += more;
-                    self.ring[back][e].level[b] -= more;
-                }
+    /// Makes both sides the mean of what was measured. No head is the same on both sides, and what is in the middle of the
+    /// music would lean to one side and sound different in each ear.
+    pub fn mirror(&mut self) {
+        let old = self.ring.clone();
+        for (i, ears) in self.ring.iter_mut().enumerate() {
+            for (e, ear) in ears.iter_mut().enumerate() {
+                let (a, b) = (&old[i][e], &old[(RING - i) % RING][1 - e]);
+                ear.delay = (a.delay + b.delay) / 2.0;
+                ear.level = std::array::from_fn(|n| (a.level[n] + b.level[n]) / 2.0);
+            }
+        }
+        // Heads change nothing in the deep bass, and nobody could measure it there.
+        for ears in &mut self.ring {
+            let deep = power(ears, 1);
+            ears.iter_mut().for_each(|e| e.level[0] = deep);
+        }
+    }
+
+    /// Takes the colour out of the sound and leaves the sides alone: whatever is done to one ear is done to the other.
+    ///
+    /// Directions in front and beside the listener come out flat, for both ears together, because time and level between
+    /// the ears are enough to tell them apart. A sound behind has the same times as its mirror image in front, so there
+    /// only colour is left: the difference between the two stays, larger by `emphasis` above 1 kHz, and within `MOST`.
+    pub fn neutralise(&mut self, emphasis: f64, amount: f64) {
+        const MOST: f64 = 8.0;
+        let level: Vec<[f64; BINS]> = self.ring.iter().map(|r| std::array::from_fn(|b| power(r, b))).collect();
+        for (i, ears) in self.ring.iter_mut().enumerate() {
+            let angle = (i * STEP).min(360 - i * STEP);
+            let behind = ((angle as f64 - 100.0) / 30.0).clamp(0.0, 1.0);
+            let across = &level[(180 - angle) / STEP];
+            let difference = smooth(&std::array::from_fn(|b| level[i][b] - across[b]));
+            for b in 0..BINS {
+                let octaves = (b as f64 * RATE / TAPS as f64 / 1000.0).log2().clamp(0.0, 1.0);
+                let cue = MOST * (difference[b] * (1.0 + emphasis * octaves) / MOST).tanh() * behind;
+                let change = (cue - level[i][b]) * amount;
+                ears.iter_mut().for_each(|e| e.level[b] += change);
             }
         }
     }
 
-    /// Takes out the colour that a stereo pair at `angle` would add, by one correction for all directions, so cues stay.
-    pub fn neutralise(&mut self, angle: f64, amount: f64) {
-        let pair = [self.at(angle), self.at(-angle)];
-        // Power of both speakers, averaged over the ears, because music on the two sides is mostly unrelated above the bass
-        let level: Vec<f64> = (0..BINS)
-            .map(|b| pair.iter().flatten().map(|e| 10f64.powf(e.level[b] / 10.0)).sum::<f64>() / 2.0)
-            .map(|p| 10.0 * p.log10())
-            .collect();
-        // Smoothed over a third of an octave: narrow notches differ between listeners and must not be filled in.
-        let smooth: Vec<f64> = (0..BINS)
-            .map(|b| {
-                let (lo, hi) = ((b as f64 * 0.89).floor() as usize, ((b as f64 * 1.12).ceil() as usize).min(BINS - 1));
-                level[lo..=hi].iter().sum::<f64>() / (hi - lo + 1) as f64
-            })
-            .collect();
-        for r in &mut self.ring {
-            for e in r {
-                for (l, s) in e.level.iter_mut().zip(&smooth) {
-                    *l -= s * amount;
+    /// Turns the far ear down where the same sound on two speakers at `angle` would lose more than `most` dB against
+    /// unrelated sound, see `agreement`. For a few heads that takes nothing away, for others some dB around 1.8 kHz.
+    pub fn part(&mut self, angle: f64, most: f64) {
+        let late = self.late(angle);
+        for _ in 0..12 {
+            let lost = self.agreement(angle).map(|a| (-most - a).max(0.0));
+            if lost.iter().all(|l| *l < 0.05) {
+                break;
+            }
+            for (i, ears) in self.ring.iter_mut().enumerate().filter(|(i, _)| *i != 0 && *i != RING / 2) {
+                let far = if i < RING / 2 { 1 } else { 0 };
+                for (b, lost) in lost.iter().enumerate() {
+                    let before = power(ears, b);
+                    ears[far].level[b] -= lost;
+                    let change = before - power(ears, b);
+                    ears.iter_mut().for_each(|e| e.level[b] += change);
                 }
             }
+            // The filters of the two ears are less alike now, which also moves them in time.
+            let moved = self.late(angle) - late;
+            for (i, ears) in self.ring.iter_mut().enumerate() {
+                ears[if i < RING / 2 { 1 } else { 0 }].delay -= moved;
+            }
+        }
+    }
+
+    /// How much later the right ear hears a sound from `angle`, in samples, where the ear judges by time: 300 to 1500 Hz
+    fn late(&self, angle: f64) -> f64 {
+        let paths = self.paths(angle);
+        // Eight steps in each bin, because there are only seven bins in this range.
+        let cross: Vec<(f64, Complex<f64>)> = (13..=64)
+            .map(|k| {
+                let bin = k as f64 / 8.0;
+                let [l, r] = paths.each_ref().map(|p| p.at(bin));
+                (-std::f64::consts::TAU * bin / TAPS as f64, l * r.conj())
+            })
+            .collect();
+        let at = |t: f64| cross.iter().map(|(w, c)| (c * Complex::from_polar(1.0, w * t)).re).sum::<f64>();
+        let best = |around: f64, step: f64, steps: i32| {
+            let all = (-steps..=steps).map(|i| around + i as f64 * step);
+            all.max_by(|a, b| at(*a).total_cmp(&at(*b))).unwrap_or(around)
+        };
+        best(best(best(0.0, 2.0, 25), 0.2, 10), 0.02, 10)
+    }
+
+    /// How much louder in dB the same sound on two speakers at `angle` on both sides gets than unrelated sound on them.
+    /// Where one ear hears both speakers at different times they cancel each other out, most of all around 1.5 kHz.
+    pub fn agreement(&self, angle: f64) -> [f64; BINS] {
+        let paths = self.paths(angle);
+        let both: [_; BINS] = std::array::from_fn(|b| paths.each_ref().map(|p| p.at(b as f64)));
+        // Power is smoothed here, and not dB, or narrow dips would count too much.
+        let mean = |f: &dyn Fn(&[Complex<f64>; 2]) -> f64, b: usize| {
+            let (lo, hi) = third(b);
+            both[lo..=hi].iter().map(f).sum::<f64>()
+        };
+        std::array::from_fn(|b| 10.0 * (mean(&|e| (e[0] + e[1]).norm_sqr(), b) / mean(&|e| e[0].norm_sqr() + e[1].norm_sqr(), b)).log10())
+    }
+
+    /// Adds levels in dB to every direction.
+    pub fn colour(&mut self, level: &[f64; BINS], amount: f64) {
+        for l in self.ring.iter_mut().flatten() {
+            l.level.iter_mut().zip(level).for_each(|(l, c)| *l += c * amount);
         }
     }
 
@@ -117,6 +192,24 @@ impl Head {
             filter: minimum_phase(&e.level),
         })
     }
+}
+
+/// Both ears together in dB
+fn power(ears: &[Ear; 2], bin: usize) -> f64 {
+    10.0 * ears.iter().map(|e| 10f64.powf(e.level[bin] / 10.0)).sum::<f64>().log10()
+}
+
+/// First and last bin of a third of an octave
+fn third(b: usize) -> (usize, usize) {
+    ((b as f64 * 0.89).floor() as usize, ((b as f64 * 1.12).ceil() as usize).min(BINS - 1))
+}
+
+/// Narrow peaks and notches differ from listener to listener, so a correction must not follow them.
+fn smooth(level: &[f64; BINS]) -> [f64; BINS] {
+    std::array::from_fn(|b| {
+        let (lo, hi) = third(b);
+        level[lo..=hi].iter().sum::<f64>() / (hi - lo + 1) as f64
+    })
 }
 
 /// Filter with these levels (dB) and the shortest possible delay, through the real cepstrum.
@@ -189,17 +282,30 @@ mod tests {
     }
 
     #[test]
-    fn emphasis_moves_front_and_back_apart_and_keeps_their_middle() {
-        let plain = Head::load("D1").unwrap();
-        let mut more = Head::load("D1").unwrap();
-        more.emphasise(0.5);
-        let at = |h: &Head, a: f64, b: usize| h.at(a)[0].level[b];
-        for b in [30, 60, 90] {
-            let (f, k) = (at(&plain, 30.0, b), at(&plain, 150.0, b));
-            let (f2, k2) = (at(&more, 30.0, b), at(&more, 150.0, b));
-            assert!((f + k - f2 - k2).abs() < 1e-9 && ((f - k) * 1.5 - (f2 - k2)).abs() < 1e-9);
-            assert_eq!(at(&plain, 90.0, b), at(&more, 90.0, b));
+    fn colour_goes_and_sides_and_back_stay() {
+        let mut plain = Head::load("H8").unwrap();
+        plain.mirror();
+        let tuned = |emphasis: f64| {
+            let mut h = plain.clone();
+            h.neutralise(emphasis, 1.0);
+            h
+        };
+        let (flat, more) = (tuned(0.0), tuned(0.5));
+        let both = |h: &Head, a: usize, b: usize| power(&h.ring[a / STEP], b);
+        for b in 0..BINS {
+            for a in [0, 30, 60, 90, 270, 300] {
+                assert!(both(&flat, a, b).abs() < 1e-9, "{a} degrees, bin {b}");
+            }
+            for a in (0..360).step_by(STEP) {
+                let side = |h: &Head| h.ring[a / STEP][0].level[b] - h.ring[a / STEP][1].level[b];
+                assert!((side(&plain) - side(&more)).abs() < 1e-9, "the side changed at {a} degrees");
+            }
         }
+        // What makes the back sound like the back is still there.
+        let difference = |h: &Head| (20..80).map(|b| (both(h, 150, b) - both(h, 30, b)).abs()).sum::<f64>() / 60.0;
+        let [raw, kept, larger] = [&plain, &flat, &more].map(difference);
+        println!("{raw} {kept} {larger} dB between front and back");
+        assert!(kept > raw * 0.6 && larger > kept * 1.2);
     }
 
     #[test]

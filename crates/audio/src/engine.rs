@@ -31,7 +31,11 @@ use windows::{
         },
         System::{
             Com::{CoTaskMemFree, CLSCTX_ALL},
-            Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
+            Threading::{
+                AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority, CreateEventW, GetCurrentThread,
+                SetThreadInformation, ThreadPowerThrottling, WaitForSingleObject, AVRT_PRIORITY_HIGH, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+            },
         },
     },
 };
@@ -39,6 +43,8 @@ use windows::{
 pub(crate) const RATE: u32 = 48_000;
 /// How often to look for devices that came or went.
 const LOOK: Duration = Duration::from_millis(500);
+/// Rounds after the start in which a device still finds its pace, about a second
+const LOOSE: u32 = 100;
 const SLOWEST: Duration = Duration::from_secs(10);
 pub(crate) const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
@@ -59,6 +65,8 @@ pub struct Stats {
     pub output: Option<String>,
     /// Index of each channel, and the device it plays on
     pub outputs: Vec<(usize, String)>,
+    /// Times that sound was missing in the middle of sound, on any number of channels at once. The first second on a device
+    /// does not count, and neither does silence.
     pub underruns: u32,
     pub cuts: u32,
     /// Longest time spent on one buffer
@@ -490,7 +498,11 @@ pub(crate) fn sane<const N: usize>(x: &[[f32; N]]) -> bool {
 }
 
 fn loudest<const N: usize>(x: &[[f32; N]]) -> f32 {
-    x.iter().flatten().fold(0f32, |m, v| m.max(v.abs()))
+    // Eight side by side, and without the care of `max` for broken numbers, so that it becomes vector code
+    let (whole, rest) = x.as_flattened().as_chunks::<8>();
+    let louder = |m: f32, v: f32| if v.abs() > m { v.abs() } else { m };
+    let most = whole.iter().fold([0f32; 8], |m, v| std::array::from_fn(|i| louder(m[i], v[i])));
+    most.iter().chain(rest).fold(0.0, |m, v| louder(m, *v))
 }
 
 pub(crate) struct Event(pub HANDLE);
@@ -516,12 +528,35 @@ impl Drop for Priority {
     }
 }
 
+/// Windows may slow down programs without a window to save power. Not this thread.
+fn full_speed() {
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: the state lives through the call and has the size given. Older Windows says no, which changes nothing.
+    let _ = unsafe {
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        )
+    };
+}
+
 /// One session, on its own thread. Ends without an error only when asked to.
 fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
     let _com = Com::new()?;
     let mut task = 0;
     // SAFETY: `task` lives through the call. Without the priority sound still works, just less safely.
-    let _priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
+    let priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
+    if let Some(p) = &priority {
+        // SAFETY: the handle is open. Ahead of other sound programs, because all of them play through this thread.
+        let _ = unsafe { AvSetMmThreadPriority(p.0, AVRT_PRIORITY_HIGH) };
+    }
+    full_speed();
     let mut seen = shared.version.load(Relaxed);
     let mut inputs = {
         let channels = lock(&shared.channels);
@@ -548,8 +583,8 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
         out.SetEventHandle(event.0)?;
         (event, out.GetService::<IAudioRenderClient>()?, out.GetBufferSize()?)
     };
-    let lead = LEAD.min(size as usize);
-    let mut mix = vec![[0f32; 2]; lead];
+    let mut lead = LEAD.min(size as usize);
+    let mut mix = vec![[0f32; 2]; size as usize];
     let mut limiter = Limiter::default();
     let mut gain = f32::from_bits(shared.master.load(Relaxed));
     for i in &inputs {
@@ -562,7 +597,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
         out.Start()?;
     }
     let result = (|| {
-        let (mut underruns, mut cuts) = (0, 0);
+        let (mut underruns, mut cuts, mut rounds, mut last) = (0, 0, 0u32, 0f32);
         while !stop.load(Relaxed) {
             // SAFETY: the event is open.
             if unsafe { WaitForSingleObject(event.0, 500) } != WAIT_OBJECT_0 {
@@ -583,6 +618,13 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
             }
             for i in &inputs {
                 i.keep_pace()?;
+            }
+            // The device had nothing left to play: this thread came too late. A little more in the queue helps from now on.
+            // SAFETY: the client is running.
+            let late = rounds > LOOSE && unsafe { out.GetCurrentPadding()? } == 0;
+            rounds = rounds.saturating_add(1);
+            if late {
+                lead = (lead + LEAD / 4).min(size as usize);
             }
             let free = loop {
                 for i in &mut inputs {
@@ -614,7 +656,9 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
                 *m = m.map(|x| x * gain);
             }
             limiter.process(mix);
-            shared.peak.fetch_max(loudest(mix).to_bits(), Relaxed);
+            let missed = late && last > 0.0;
+            last = loudest(mix);
+            shared.peak.fetch_max(last.to_bits(), Relaxed);
             // SAFETY: the buffer has `free` frames of `width` floats and is not used after its release.
             unsafe {
                 let b = speaker.GetBuffer(free as u32)?;
@@ -629,7 +673,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
             }
             let sum = |f: fn(&Source) -> u32| inputs.iter().map(|i| f(&i.source)).sum::<u32>();
             let (u, c) = (sum(|s| s.underruns), sum(|s| s.cuts));
-            shared.underruns.fetch_add(u - underruns, Relaxed);
+            shared.underruns.fetch_add((missed || u > underruns) as u32, Relaxed);
             shared.cuts.fetch_add(c - cuts, Relaxed);
             (underruns, cuts) = (u, c);
             shared.busiest.fetch_max((woke.elapsed() - waited).as_micros() as u32, Relaxed);
@@ -652,6 +696,16 @@ mod tests {
         let with = |v: f32| sane(&[[0.0, 0.5], [v, -1.5]]);
         assert!(with(0.0) && with(-9.0));
         assert!(!with(f32::NAN) && !with(f32::INFINITY) && !with(f32::NEG_INFINITY) && !with(1e30));
+    }
+
+    #[test]
+    fn loudest_sample_wherever_it_is() {
+        for at in 0..22 {
+            let mut x = [[0.1f32; 2]; 11];
+            x.as_flattened_mut()[at] = -0.7;
+            assert_eq!(loudest(&x), 0.7);
+        }
+        assert_eq!(loudest::<2>(&[]), 0.0);
     }
 
     fn devices() -> Vec<Device> {

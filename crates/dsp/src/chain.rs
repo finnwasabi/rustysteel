@@ -176,7 +176,25 @@ impl Chain {
         }
     }
 
+    /// Nothing is left of the sound before, so silence stays silence.
+    fn at_rest(&self) -> bool {
+        self.surround.as_ref().is_none_or(Surround::at_rest)
+            && self.wet == self.wanted
+            && self.voice.idle()
+            && self.spoken.is_empty()
+            && self.leveler.at_rest(self.loudness)
+            && self.eq.at_rest()
+    }
+
     fn part(&mut self, input: &[[f32; CHANNELS]], output: &mut [[f32; 2]]) {
+        // Most channels are silent most of the time.
+        if input.iter().flatten().fold(true, |all, x| all & (*x == 0.0)) && self.at_rest() {
+            if let Some(s) = &mut self.surround {
+                s.wait(input.len());
+            }
+            self.gain = self.target;
+            return output.fill([0.0; 2]);
+        }
         let wet = match &mut self.surround {
             Some(s) if self.wet > 0.0 || self.wanted > 0.0 => {
                 s.process(input, output);
