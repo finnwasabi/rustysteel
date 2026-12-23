@@ -1,0 +1,274 @@
+//! What the editor of clips needs besides the library: sound for the preview, stickers, and the process that exports.
+use crate::library::{id, Library};
+use rustysteel_common::data_dir;
+use rustysteel_media::{
+    export::{self, Done, Job, Said},
+    mp4::Mp4,
+    picture,
+    sound::{self, Tape},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    hash::{Hash, Hasher},
+    io::{self, BufRead, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{ChildStdin, Command, Stdio},
+    sync::Mutex,
+};
+use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+
+/// Frames of sound in one piece for the page: two seconds
+const PIECE: i64 = sound::RATE * 2;
+/// Frames of sound in one bar of the picture of a track: 100 bars a second
+const BAR: usize = sound::RATE as usize / 100;
+/// Stickers the user may choose
+const KINDS: [&str; 6] = ["png", "gif", "jpg", "jpeg", "bmp", "webp"];
+
+#[derive(Debug, Serialize)]
+pub struct Tracks {
+    seconds: f64,
+    width: u32,
+    height: u32,
+    /// Names, as the recorder wrote them
+    sounds: Vec<String>,
+}
+
+pub fn tracks(path: &Path) -> io::Result<Tracks> {
+    let clip = Mp4::open(path)?;
+    let p = clip.picture()?;
+    Ok(Tracks {
+        seconds: p.length() as f64 / 1e7,
+        width: p.size.0,
+        height: p.size.1,
+        sounds: clip.sounds().map(|t| t.name.clone()).collect(),
+    })
+}
+
+/// The loudest value of every bar of a sound track, one byte each
+pub fn peaks(path: &Path, track: usize) -> io::Result<Vec<u8>> {
+    rustysteel_media::start()?;
+    let clip = Mp4::open(path)?;
+    let track = clip.sounds().nth(track).ok_or_else(|| io::Error::other("no such track"))?;
+    sound::peaks(&clip, track, BAR)
+}
+
+/// Two seconds of a sound track: left and right in turn, 16 bit
+pub fn piece(path: &Path, track: usize, number: i64) -> io::Result<Vec<u8>> {
+    rustysteel_media::start()?;
+    let clip = Mp4::open(path)?;
+    let track = clip.sounds().nth(track).ok_or_else(|| io::Error::other("no such track"))?;
+    let mut tape = Tape::new(track)?;
+    let left = tape.length() - number * PIECE;
+    let mut mix = vec![[0.0; 2]; left.clamp(0, PIECE) as usize];
+    tape.add(&clip, number * PIECE, &mut mix, |_| 1.0)?;
+    Ok(mix
+        .iter()
+        .flatten()
+        .flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
+        .collect())
+}
+
+/// Runs something of Media Foundation or for pictures on a thread of its own. The threads of the window are used again by calls
+/// to the shell, which need another kind of COM.
+fn apart<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    let run = || rustysteel_media::start().map_err(io::Error::from).and_then(|()| work());
+    std::thread::scope(|s| s.spawn(run).join()).unwrap_or_else(|_| Err(io::Error::other("a picture could not be read")))
+}
+
+// Stickers
+
+fn stickers() -> PathBuf {
+    data_dir().join("stickers")
+}
+
+/// The file of a sticker. The page only knows names that were given out here.
+pub fn sticker(name: &str) -> io::Result<PathBuf> {
+    let fine = name
+        .split_once('.')
+        .is_some_and(|(n, e)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric()) && KINDS.contains(&e));
+    if fine {
+        Ok(stickers().join(name))
+    } else {
+        Err(io::Error::other("unknown picture"))
+    }
+}
+
+/// Keeps a copy of a picture, so it is still there when the clip is opened again.
+pub fn add_sticker(kind: &str, data: &[u8]) -> io::Result<String> {
+    let mut h = std::hash::DefaultHasher::new();
+    data.hash(&mut h);
+    let name = format!("{:016x}.{}", h.finish(), kind.to_ascii_lowercase());
+    let path = sticker(&name)?;
+    fs::create_dir_all(stickers())?;
+    fs::write(&path, data)?;
+    if let Err(e) = apart(|| picture::read(&path)) {
+        let _ = fs::remove_file(&path);
+        return Err(io::Error::other(format!("Windows cannot read this picture: {e}")));
+    }
+    Ok(name)
+}
+
+/// Removes pictures that no clip uses any more, such as texts that were drawn for an export. Young ones may still be needed.
+pub fn tidy() {
+    let used = fs::read_to_string(data_dir().join("clips.json")).unwrap_or_default();
+    for file in fs::read_dir(stickers()).into_iter().flatten().flatten() {
+        let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a.as_secs() > 86_400) && !used.contains(&*file.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
+// Exports
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// A new clip in the library
+    Trim,
+    Montage,
+    /// A file to give away, in a folder of its own
+    Share,
+    /// Where the user chose
+    Export,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Made {
+    /// Of the new clip in the library
+    id: String,
+    name: String,
+    folder: String,
+    #[serde(flatten)]
+    done: Done,
+}
+
+/// The export that is running. Without its input the process stops.
+#[derive(Default)]
+pub struct Exports(Mutex<Option<ChildStdin>>);
+
+impl Exports {
+    fn input(&self) -> std::sync::MutexGuard<'_, Option<ChildStdin>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn busy(&self) -> bool {
+        self.input().is_some()
+    }
+
+    pub fn stop(&self) {
+        *self.input() = None;
+    }
+
+    /// Runs a job in a process of its own, so that neither the window nor a game has to wait for it.
+    pub fn run(&self, job: &Job, mut progress: impl FnMut(f64)) -> io::Result<Done> {
+        let mut child = {
+            let mut input = self.input();
+            if input.is_some() {
+                return Err(io::Error::other("another export is still running"));
+            }
+            let mut child = Command::new(std::env::current_exe()?)
+                .arg("--export")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0 | CREATE_NO_WINDOW.0)
+                .spawn()?;
+            let mut pipe = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+            let sent = writeln!(pipe, "{}", serde_json::to_string(job)?);
+            *input = sent.is_ok().then_some(pipe);
+            child
+        };
+        let mut last = None;
+        for line in child.stdout.take().into_iter().flat_map(|o| io::BufReader::new(o).lines()) {
+            match serde_json::from_str(&line?) {
+                Ok(Said::Progress(p)) => progress(p),
+                Ok(said) => last = Some(said),
+                Err(e) => rustysteel_common::log!("export: {e}"),
+            }
+        }
+        let stopped = self.input().take().is_none();
+        child.wait()?;
+        match last {
+            Some(Said::Done(d)) => Ok(d),
+            _ if stopped => Err(io::Error::other("stopped")),
+            Some(Said::Failed(e)) => Err(io::Error::other(e)),
+            _ => {
+                // It fell over, so nobody cleaned up.
+                let _ = fs::remove_file(export::unfinished(&job.out));
+                Err(io::Error::other("the export ended all at once"))
+            }
+        }
+    }
+}
+
+/// `name.mp4`, or `name 2.mp4` when that is there already
+pub fn free_name(folder: &Path, name: &str, ending: &str) -> PathBuf {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c })
+        .take(120)
+        .collect();
+    let name = name.trim().trim_end_matches('.');
+    let name = if name.is_empty() { "Clip" } else { name };
+    let mut names = std::iter::once(format!("{name}.{ending}")).chain((2..).map(|n| format!("{name} {n}.{ending}")));
+    names.find_map(|n| Some(folder.join(n)).filter(|p| !p.exists())).unwrap_or_default()
+}
+
+/// Turns the ids of clips and the names of stickers from the page into files.
+pub fn resolve(library: &Library, job: &mut Job) -> io::Result<()> {
+    for p in &mut job.parts {
+        p.path = library.path(&p.path.to_string_lossy())?;
+        for s in &mut p.stickers {
+            s.path = sticker(&s.path.to_string_lossy())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn made(done: Done) -> Made {
+    Made {
+        id: id(&done.path),
+        name: done.path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        folder: done.path.parent().unwrap_or(Path::new("")).display().to_string(),
+        done,
+    }
+}
+
+/// Saves a picture of a video. `rows` are red, green, blue and alpha.
+pub fn snapshot(folder: &Path, name: &str, size: (u32, u32), rows: &[u8]) -> io::Result<(PathBuf, Vec<u8>)> {
+    let png = apart(|| picture::png(size, rows))?;
+    fs::create_dir_all(folder)?;
+    let path = free_name(folder, name, "png");
+    fs::write(&path, &png)?;
+    Ok((path, png))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_free_and_fit_for_windows() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-names-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_name(&dir, "a: b?", "mp4"), dir.join("a  b.mp4"));
+        assert_eq!(free_name(&dir, "...", "mp4"), dir.join("Clip.mp4"));
+        fs::write(dir.join("clip.mp4"), "").unwrap();
+        fs::write(dir.join("clip 2.mp4"), "").unwrap();
+        assert_eq!(free_name(&dir, "clip", "mp4"), dir.join("clip 3.mp4"));
+        let a = snapshot(&dir, "x", (1, 1), &[1, 2, 3, 255]).unwrap().0;
+        let b = snapshot(&dir, "x", (1, 1), &[1, 2, 3, 255]).unwrap().0;
+        assert_eq!((a, b), (dir.join("x.png"), dir.join("x 2.png")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stickers_cannot_name_other_files() {
+        for bad in ["../a.png", "a/b.png", "a.exe", ".png", "a.png.exe", "C:\\a.png"] {
+            assert!(sticker(bad).is_err(), "{bad}");
+        }
+        assert!(sticker("0123abc.gif").is_ok());
+    }
+}

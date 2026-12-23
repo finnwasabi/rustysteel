@@ -2414,6 +2414,7 @@ name = "rustysteel-capture"
 version = "0.1.0"
 dependencies = [
  "rustysteel-common",
+ "rustysteel-media",
  "windows",
  "windows-core",
  "winresource",
@@ -2439,10 +2440,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustysteel-media"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "rustysteel-ui"
 version = "0.1.0"
 dependencies = [
  "rustysteel-common",
+ "rustysteel-media",
  "serde",
  "serde_json",
  "tauri",

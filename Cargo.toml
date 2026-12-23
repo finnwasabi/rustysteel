@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/common", "crates/dsp", "crates/audio", "apps/rustysteel", "apps/rustysteel-capture", "apps/rustysteel-ui"]
+members = ["crates/common", "crates/dsp", "crates/audio", "crates/media", "apps/rustysteel", "apps/rustysteel-capture", "apps/rustysteel-ui"]
 exclude = ["spikes"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ publish = false
 rustysteel-common = { path = "crates/common" }
 rustysteel-dsp = { path = "crates/dsp" }
 rustysteel-audio = { path = "crates/audio" }
+rustysteel-media = { path = "crates/media" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"

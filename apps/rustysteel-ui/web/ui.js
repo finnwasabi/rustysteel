@@ -17,7 +17,7 @@ export const text = (className, ...t) => make('span', { className }, ...t);
 /// A button that is only an icon, so it needs a name for people who cannot see it.
 export const square = (name, label, onclick, className = 'square plain') => make('button', { icon: name, ariaLabel: label, title: label, onclick, className });
 
-export const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+export const invoke = (command, args, options) => window.__TAURI__.core.invoke(command, args, options);
 export async function ask(request) {
   const r = await invoke('ask', { request });
   if (r.type === 'error') throw r.message;
@@ -76,10 +76,11 @@ export function latest(send) {
 
 // Messages
 
-export function toast(title, detail = '', bad = false) {
+/// `action` is [label, function] for a button below the text.
+export function toast(title, detail = '', bad = false, action) {
   const box = $('toasts');
   const t = make('div', { className: `toast${bad ? ' bad' : ''}`, icon: bad ? 'alert' : 'check' },
-    make('div', {}, make('h3', { textContent: title }), detail && make('p', { className: 'dim', textContent: detail })),
+    make('div', {}, make('h3', { textContent: title }), detail && make('p', { className: 'dim', textContent: detail }), action && make('button', { className: 'act', textContent: action[0], onclick: () => { close(); action[1](); } })),
     square('close', 'Dismiss', () => close(), 'plain'));
   const close = () => { t.remove(); if (!box.children.length && box.matches(':popover-open')) box.hidePopover(); };
   while (box.children.length > 3) box.firstChild.remove();

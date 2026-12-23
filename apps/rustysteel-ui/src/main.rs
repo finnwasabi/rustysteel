@@ -1,8 +1,11 @@
 //! The window. It holds no state: everything is asked from the main process, and closing it ends this process.
 #![windows_subsystem = "windows"]
+mod editor;
 mod library;
+mod share;
 
-use library::{Details, Library, Listing};
+use editor::{Exports, Made, Purpose};
+use library::{Details, Library, Listing, Patch};
 use rustysteel_common::{
     data_dir, instance,
     ipc::{connect, pipe_name, Conn, Request, Response, Role},
@@ -13,7 +16,8 @@ use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, State, WebviewWindow};
 use windows::{
     core::w,
-    Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE},
+    Win32::Foundation::HWND,
+    Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNOACTIVATE},
 };
 
 struct Link(Mutex<Option<Conn>>);
@@ -58,8 +62,8 @@ fn clip_details(library: State<Library>, id: &str) -> Result<Details, String> {
 }
 
 #[tauri::command(async)]
-fn edit_clip(library: State<Library>, id: &str, title: Option<String>, starred: Option<bool>) -> Result<(), String> {
-    text(library.edit(id, title, starred))
+fn edit_clip(library: State<Library>, id: &str, what: Patch) -> Result<(), String> {
+    text(library.edit(id, what))
 }
 
 #[tauri::command(async)]
@@ -82,15 +86,144 @@ fn program_icon(path: &str) -> Result<tauri::ipc::Response, String> {
     text(library::icon(path)).map(tauri::ipc::Response::new)
 }
 
+#[tauri::command(async)]
+fn clip_tracks(library: State<Library>, id: &str) -> Result<editor::Tracks, String> {
+    text(library.path(id).and_then(|p| editor::tracks(&p)))
+}
+
+/// The body is the file, the header `kind` its ending.
+#[tauri::command(async)]
+fn add_sticker(request: tauri::ipc::Request) -> Result<String, String> {
+    text(editor::add_sticker(header(&request, "kind"), body(&request)?))
+}
+
+fn header<'a>(request: &'a tauri::ipc::Request, name: &str) -> &'a str {
+    request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default()
+}
+
+fn body<'a>(request: &'a tauri::ipc::Request) -> Result<&'a [u8], String> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => Ok(b),
+        _ => Err("no data".into()),
+    }
+}
+
+/// Saves a picture of a clip and puts it on the clipboard. The body are its rows, the headers `width`, `height` and `clip`.
+#[tauri::command(async)]
+fn snapshot(window: WebviewWindow, library: State<Library>, request: tauri::ipc::Request) -> Result<String, String> {
+    let number = |n| header(&request, n).parse().unwrap_or_default();
+    let (size, rows) = ((number("width"), number("height")), body(&request)?);
+    let clip = text(library.path(header(&request, "clip")))?;
+    let name = clip.file_stem().unwrap_or_default().to_string_lossy();
+    let (path, png) = text(share::pictures().and_then(|p| editor::snapshot(&p, &name, size, rows)))?;
+    let owner = window.hwnd().map_err(|e| e.to_string())?;
+    share::copy_picture(owner, &png, size, rows).map_err(|e| e.to_string())?;
+    library.add(&path);
+    Ok(library::id(&path))
+}
+
+/// Makes a new file out of clips. `progress` hears how far it is, from 0 to 1.
+#[tauri::command(async)]
+fn export_clip(
+    app: tauri::AppHandle,
+    mut job: rustysteel_media::export::Job,
+    purpose: Purpose,
+    name: &str,
+    progress: tauri::ipc::Channel<f64>,
+) -> Result<Option<Made>, String> {
+    let library = app.state::<Library>();
+    text(editor::resolve(&library, &mut job))?;
+    let videos = app.path().video_dir().map_err(|e| e.to_string())?;
+    let config = match ask(app.state(), Request::GetConfig)? {
+        Response::Config { config } => config,
+        other => return Err(format!("unexpected answer: {other:?}")),
+    };
+    let folder = library::folder(&videos, &config.capture);
+    job.out = match purpose {
+        Purpose::Trim | Purpose::Montage => editor::free_name(&folder, name, "mp4"),
+        Purpose::Share => editor::free_name(&folder.join("Shared"), name, "mp4"),
+        Purpose::Export => {
+            let owner = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).unwrap_or_default();
+            match text(library::save_as(owner, &videos, name))? {
+                Some(path) => path,
+                None => return Ok(None),
+            }
+        }
+    };
+    let done = text(app.state::<Exports>().run(&job, |p| {
+        let _ = progress.send(p);
+    }))?;
+    library.add(&done.path);
+    if purpose == Purpose::Trim {
+        text(library::annotate(&done.path, Patch::trimmed()))?;
+    }
+    Ok(Some(editor::made(done)))
+}
+
+/// Asks for a sound file. Nothing when the user does not want one.
+#[tauri::command(async)]
+fn pick_music(window: WebviewWindow) -> Result<Option<String>, String> {
+    let owner = window.hwnd().map_err(|e| e.to_string())?;
+    text(library::pick_music(owner)).map(|p| p.map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
+fn stop_export(exports: State<Exports>) {
+    exports.stop();
+}
+
+#[tauri::command(async)]
+fn copy_clip(window: WebviewWindow, library: State<Library>, id: &str) -> Result<(), String> {
+    let owner = window.hwnd().map_err(|e| e.to_string())?;
+    share::copy_file(owner, &text(library.path(id))?).map_err(|e| e.to_string())
+}
+
+/// Called while the mouse button is down on a clip. Answers when it was dropped, and whether somebody took it.
+#[tauri::command]
+async fn drag_clip(window: WebviewWindow, library: State<'_, Library>, id: String) -> Result<bool, String> {
+    let path = text(library.path(&id))?;
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
+    let (tell, told) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tell.send(share::drag(HWND(owner as *mut _), &path).map_err(|e| e.to_string()));
+        })
+        .map_err(|e| e.to_string())?;
+    told.recv().map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+fn open_clip(library: State<Library>, id: &str) -> Result<(), String> {
+    text(library.path(id).and_then(|p| share::open(&p.as_os_str().into())))
+}
+
+#[tauri::command(async)]
+fn open_site(site: &str) -> Result<(), String> {
+    text(share::open_site(site))
+}
+
 /// The buttons of our own title bar
 #[tauri::command]
-fn window(window: WebviewWindow, action: &str) -> Result<(), String> {
+fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Result<(), String> {
     let r = match action {
         "minimize" => window.minimize(),
         "maximize" if window.is_maximized().unwrap_or_default() => window.unmaximize(),
         "maximize" => window.maximize(),
         "close" => window.close(),
+        // The user was asked, and does not want to wait for the export.
+        "leave" => {
+            exports.stop();
+            window.close()
+        }
         // The page is painted, so there is no white flash.
+        // Tests run while someone works at this PC: out of sight and without taking the keyboard.
+        "show" if std::env::var_os("RUSTYSTEEL_UNSEEN").is_some() => window
+            .set_position(tauri::PhysicalPosition::new(-20_000, 0))
+            .and_then(|()| window.hwnd())
+            // SAFETY: the window is ours and alive.
+            .map(|h| {
+                let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
+            }),
         "show" => window.show().and_then(|()| window.set_focus()),
         "drag" => window.start_dragging(),
         _ => return Err(format!("unknown action {action}")),
@@ -99,6 +232,9 @@ fn window(window: WebviewWindow, action: &str) -> Result<(), String> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--export") {
+        return rustysteel_media::export::serve(std::io::stdin(), std::io::stdout());
+    }
     let _ = logging::init(&data_dir(), "ui");
     let guard = Single::acquire(&format!("RustySteelGG-ui{}", instance()));
     if let Ok(None) = guard {
@@ -111,9 +247,21 @@ fn main() {
         }
         return;
     }
+    std::thread::spawn(editor::tidy);
     let r = tauri::Builder::default()
         .manage(Link(Mutex::new(None)))
         .manage(Library::default())
+        .manage(Exports::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<Exports>().busy() {
+                    api.prevent_close();
+                    if let Some(w) = window.get_webview_window(window.label()) {
+                        let _ = w.eval("dispatchEvent(new Event('leave'))");
+                    }
+                }
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("clip", |context, request, responder| {
             let app = context.app_handle().clone();
             std::thread::spawn(move || responder.respond(app.state::<Library>().serve(&request)));
@@ -127,6 +275,16 @@ fn main() {
             reveal_clip,
             open_folder,
             program_icon,
+            clip_tracks,
+            add_sticker,
+            snapshot,
+            export_clip,
+            pick_music,
+            stop_export,
+            copy_clip,
+            drag_clip,
+            open_clip,
+            open_site,
             window
         ])
         .run(tauri::generate_context!());

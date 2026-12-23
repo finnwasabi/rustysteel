@@ -1,5 +1,6 @@
 //! Media Foundation helpers and the MP4 writer. Packets are copied into the file, never encoded again.
 use crate::{clock, ring::Packet};
+use rustysteel_media::mf::sample;
 use std::{path::Path, sync::Arc};
 use windows::{
     core::{Result, HSTRING},
@@ -11,34 +12,6 @@ pub struct Type(pub IMFMediaType);
 unsafe impl Send for Type {}
 // SAFETY: as above.
 unsafe impl Sync for Type {}
-
-pub fn sample(data: &[u8], time: i64, duration: i64) -> Result<IMFSample> {
-    // SAFETY: the buffer is created with the length that is copied into it.
-    unsafe {
-        let b = MFCreateMemoryBuffer(data.len() as u32)?;
-        let mut p = std::ptr::null_mut();
-        b.Lock(&mut p, None, None)?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-        b.Unlock()?;
-        b.SetCurrentLength(data.len() as u32)?;
-        let s = MFCreateSample()?;
-        s.AddBuffer(&b)?;
-        s.SetSampleTime(time)?;
-        s.SetSampleDuration(duration)?;
-        Ok(s)
-    }
-}
-
-pub fn bytes(b: &IMFMediaBuffer) -> Result<Arc<[u8]>> {
-    let (mut p, mut n) = (std::ptr::null_mut(), 0);
-    // SAFETY: the buffer stays locked while it is copied.
-    unsafe {
-        b.Lock(&mut p, None, Some(&mut n))?;
-        let data = std::slice::from_raw_parts(p, n as usize).into();
-        b.Unlock()?;
-        Ok(data)
-    }
-}
 
 /// The first track is the video and sets where the clip starts. Returns the length in seconds.
 pub fn write_mp4(path: &Path, tracks: &[(Arc<Type>, Vec<Packet>)]) -> Result<f64> {
