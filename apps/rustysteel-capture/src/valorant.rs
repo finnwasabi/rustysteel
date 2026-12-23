@@ -96,7 +96,9 @@ impl View<'_> {
             let (a, b) = self.frame(x, y);
             is(a) && is(b)
         };
-        let edge = (right - 100..right - 80).rev().find(|x| both(*x, red) && both(*x - 1, red) && both(*x - 2, red));
+        let edge = (right - 100..right - 80)
+            .rev()
+            .find(|x| both(*x, red) && both(*x - 1, red) && both(*x - 2, red));
         let mut edge = edge?;
         while both(edge, red) {
             edge -= 1;
@@ -148,7 +150,10 @@ impl View<'_> {
             let hole: usize = (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b))).map(|(a, b)| is(c + a, b)).sum();
             // Above and below the flat spokes there is nothing, but a gun would go on there.
             let gaps: usize = (5..=11).map(|r| is(c - r, -3) + is(c + r, -3) + is(c - r, 3) + is(c + r, 3)).sum();
-            let ring = [(-1, -1), (1, -1), (-1, 1), (1, 1)].iter().filter(|(a, b)| (5..=7).any(|r| is(c + a * r, b * r) == 1)).count();
+            let ring = [(-1, -1), (1, -1), (-1, 1), (1, 1)]
+                .iter()
+                .filter(|(a, b)| (5..=7).any(|r| is(c + a * r, b * r) == 1))
+                .count();
             spokes.iter().all(|s| *s >= 3) && hole <= 4 && gaps <= 3 && ring >= 3
         })
     }

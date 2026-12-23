@@ -230,7 +230,13 @@ mod tests {
 
     #[test]
     fn names() {
-        let r = rules(&["valorant_clutch", "valorant_three_kills", "league_multikill", "league_steal", "league_kill"]);
+        let r = rules(&[
+            "valorant_clutch",
+            "valorant_three_kills",
+            "league_multikill",
+            "league_steal",
+            "league_kill",
+        ]);
         let mut d = Director::new(Title::Valorant, 60 * S);
         d.add(&Event::since(Kind::Kills(4), S, 9 * S), &r);
         d.add(&Event::new(Kind::Clutch, 10 * S), &r);

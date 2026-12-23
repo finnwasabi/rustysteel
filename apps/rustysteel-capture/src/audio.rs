@@ -34,13 +34,21 @@ const TOLERANCE: i64 = RATE * 30 / 1000;
 /// Packets may arrive this late, so silence is only added for time older than this.
 const LATENESS: i64 = RATE * 200 / 1000;
 
+/// Between two looks for new sound. Windows keeps 200 ms, and waking up more often only costs power.
+const PAUSE: Duration = Duration::from_millis(40);
+
 #[derive(Clone)]
 pub enum Source {
     Process(u32),
     /// The first running process with one of these names.
     Named(Vec<String>),
     Microphone,
+    /// Everything that is heard, without the first running process with one of these names
+    Rest(Vec<String>),
 }
+
+/// Records silence instead of the microphone.
+pub static MIC_OFF: AtomicBool = AtomicBool::new(false);
 
 /// Lines samples up with the clock: `Fill` adds silence, `Skip` drops samples that overlap.
 #[derive(Debug, PartialEq)]
@@ -96,6 +104,7 @@ fn run(name: &str, source: Source, enc: &mut Aac, ring: &Mutex<Ring>, stop: &Ato
     let mut input: Option<Input> = None;
     let mut retry = Instant::now();
     let mut said = String::new();
+    let mic = matches!(source, Source::Microphone);
     while !stop.load(Relaxed) {
         if input.is_none() && Instant::now() >= retry {
             retry = Instant::now() + Duration::from_secs(2);
@@ -125,7 +134,7 @@ fn run(name: &str, source: Source, enc: &mut Aac, ring: &Mutex<Ring>, stop: &Ato
                     Step::Skip(n) => skip = (n as usize).min(frames),
                     Step::Go => {}
                 }
-                if silent {
+                if silent || (mic && MIC_OFF.load(Relaxed)) {
                     pcm.resize(pcm.len() + frames - skip, [0; 2]);
                 } else {
                     pcm.extend_from_slice(&samples[skip..]);
@@ -154,7 +163,7 @@ fn run(name: &str, source: Source, enc: &mut Aac, ring: &Mutex<Ring>, stop: &Ato
             written += BLOCK as i64;
         }
         pcm.drain(..whole);
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(PAUSE);
     }
     Ok(())
 }
@@ -176,7 +185,13 @@ impl Input {
                 Some(p) => Some(p),
                 None => return Ok(None),
             },
+            Source::Rest(names) => Some(root_process(names)?.unwrap_or_else(std::process::id)),
             Source::Microphone => None,
+        };
+        let mode = if matches!(source, Source::Rest(_)) {
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+        } else {
+            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
         };
         // SAFETY: COM is up on this thread and the format outlives Initialize.
         unsafe {
@@ -191,7 +206,7 @@ impl Input {
             };
             let convert = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
             let (client, flags) = match process {
-                Some(p) => (process_client(p)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert),
+                Some(p) => (process_client(p, mode)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert),
                 None => {
                     let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
                     (all.GetDefaultAudioEndpoint(eCapture, eConsole)?.Activate(CLSCTX_ALL, None)?, convert)
@@ -285,13 +300,14 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl {
     }
 }
 
-fn process_client(pid: u32) -> Result<IAudioClient> {
+/// The sound of one process with its children, or with `EXCLUDE` that of all others
+fn process_client(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient> {
     let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
                 TargetProcessId: pid,
-                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                ProcessLoopbackMode: mode,
             },
         },
     };

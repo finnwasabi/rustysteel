@@ -1,0 +1,391 @@
+//! Where the picture comes from: Windows Graphics Capture, or desktop duplication when that stays silent, which happens with
+//! games in exclusive full screen and when Windows' capture service is stuck.
+use crate::clock::{self, SECOND};
+use rustysteel_common::{config::Capture, log};
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Relaxed},
+    Arc,
+};
+use windows::{
+    core::{factory, Interface, Result},
+    Foundation::{TimeSpan, TypedEventHandler},
+    Graphics::{
+        Capture::*,
+        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+        SizeInt32,
+    },
+    Win32::{
+        Foundation::{E_FAIL, E_NOTIMPL, HWND, POINT, RECT},
+        Graphics::{
+            Direct3D11::*,
+            Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
+            Dxgi::{Common::*, *},
+            Gdi::{ClientToScreen, HMONITOR},
+        },
+        System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
+        UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, IsWindow},
+    },
+};
+
+const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+/// A window in front that sends nothing for this long is asked for in the other way.
+const SILENCE: i64 = 3 * SECOND / 2;
+
+pub enum Target {
+    Window(HWND),
+    Screen(HMONITOR),
+}
+// SAFETY: both are only numbers to Windows, and valid on every thread.
+unsafe impl Send for Target {}
+
+impl Target {
+    /// `Closed` can come late or never, so the window itself is asked.
+    pub fn gone(&self) -> bool {
+        // SAFETY: a stale handle is fine here.
+        matches!(self, Self::Window(w) if !unsafe { IsWindow(Some(*w)) }.as_bool())
+    }
+
+    fn in_front(&self) -> bool {
+        // SAFETY: no preconditions.
+        matches!(self, Self::Window(w) if unsafe { GetForegroundWindow() } == *w)
+    }
+}
+
+/// A new picture, and which part of the texture it is
+pub struct Image {
+    pub texture: ID3D11Texture2D,
+    pub part: RECT,
+}
+
+enum Way {
+    Graphics(Graphics),
+    Duplicate(Duplicate),
+}
+
+pub struct Source {
+    way: Way,
+    dev: ID3D11Device,
+    target: Target,
+    cursor: bool,
+    fps: u32,
+    /// Last new picture
+    heard: i64,
+    /// When the other way may be tried
+    patience: i64,
+    /// New pictures since the last change
+    count: u32,
+}
+
+/// The inside of a window on the screen, without title bar and borders
+unsafe fn inside(w: HWND) -> Result<RECT> {
+    let (mut r, mut p) = (RECT::default(), POINT::default());
+    GetClientRect(w, &mut r)?;
+    ClientToScreen(w, &mut p).ok()?;
+    Ok(RECT {
+        left: p.x,
+        top: p.y,
+        right: p.x + r.right,
+        bottom: p.y + r.bottom,
+    })
+}
+
+fn cut(a: RECT, b: RECT) -> RECT {
+    RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    }
+}
+
+fn moved(r: RECT, x: i32, y: i32) -> RECT {
+    RECT {
+        left: r.left - x,
+        top: r.top - y,
+        right: r.right - x,
+        bottom: r.bottom - y,
+    }
+}
+
+fn usable(r: RECT) -> bool {
+    r.right - r.left >= 16 && r.bottom - r.top >= 16
+}
+
+impl Source {
+    pub fn open(dev: &ID3D11Device, target: &Target, cfg: &Capture) -> Result<Self> {
+        let target = match target {
+            Target::Window(w) => Target::Window(*w),
+            Target::Screen(m) => Target::Screen(*m),
+        };
+        // SAFETY: the device is alive, and used on this thread.
+        let way = match unsafe { Graphics::open(dev, &target, cfg.cursor, cfg.fps) } {
+            Ok(g) => Way::Graphics(g),
+            Err(e) => {
+                log!("Windows Graphics Capture failed: {e}");
+                // SAFETY: as above.
+                Way::Duplicate(unsafe { Duplicate::open(dev, &target)? })
+            }
+        };
+        Ok(Self {
+            way,
+            dev: dev.clone(),
+            target,
+            cursor: cfg.cursor,
+            fps: cfg.fps,
+            heard: clock::now(),
+            patience: SILENCE,
+            count: 0,
+        })
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        let r = match &self.way {
+            Way::Graphics(g) => g.part,
+            Way::Duplicate(d) => d.part(&self.target).unwrap_or(d.area),
+        };
+        (r.right - r.left, r.bottom - r.top)
+    }
+
+    /// The newest picture, when there is a new one
+    pub fn next(&mut self) -> Result<Option<Image>> {
+        // SAFETY: used on the thread that made it.
+        let got = unsafe {
+            match &mut self.way {
+                Way::Graphics(g) => g.next(&self.target)?,
+                Way::Duplicate(d) => match d.next(&self.target) {
+                    Ok(i) => i,
+                    Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
+                        // The screen changed its mode, or a protected window is shown. It can take a while until it is back.
+                        if let Ok(new) = Duplicate::open(&self.dev, &self.target) {
+                            *d = new;
+                        }
+                        None
+                    }
+                    Err(e) => return Err(e),
+                },
+            }
+        };
+        let now = clock::now();
+        if got.is_some() {
+            self.heard = now;
+            self.count += 1;
+        } else if now - self.heard > self.patience {
+            self.change(now);
+        }
+        Ok(got)
+    }
+
+    fn change(&mut self, now: i64) {
+        self.heard = now;
+        let whole = matches!(self.target, Target::Screen(_));
+        if !whole && !self.target.in_front() {
+            return; // the other way would show what is before it
+        }
+        // Nothing moves in some menus, so a silent way is not always a broken one. Ask less and less often.
+        self.patience = (self.patience * 2).min(60 * SECOND);
+        // SAFETY: as in `open`.
+        let new = unsafe {
+            match &self.way {
+                Way::Graphics(_) => Duplicate::open(&self.dev, &self.target).map(Way::Duplicate),
+                Way::Duplicate(_) => Graphics::open(&self.dev, &self.target, self.cursor, self.fps).map(Way::Graphics),
+            }
+        };
+        match new {
+            Ok(w) => {
+                let name = if matches!(w, Way::Graphics(_)) {
+                    "Windows Graphics Capture"
+                } else {
+                    "desktop duplication"
+                };
+                log!("no new picture after {}, going on with {name}", self.count);
+                self.close();
+                self.way = w;
+                self.count = 0;
+            }
+            Err(e) => log!("the other way to capture failed: {e}"),
+        }
+    }
+
+    pub fn close(&self) {
+        if let Way::Graphics(g) = &self.way {
+            let _ = g.session.Close();
+            let _ = g.pool.Close();
+        }
+    }
+}
+
+struct Graphics {
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    rt: IDirect3DDevice,
+    _item: GraphicsCaptureItem,
+    closed: Arc<AtomicBool>,
+    /// Kept until the next one, because its texture is in use
+    frame: Option<Direct3D11CaptureFrame>,
+    size: SizeInt32,
+    part: RECT,
+}
+
+impl Graphics {
+    unsafe fn open(dev: &ID3D11Device, target: &Target, cursor: bool, fps: u32) -> Result<Self> {
+        let rt: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dev.cast::<IDXGIDevice>()?)?.cast()?;
+        let make = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let item: GraphicsCaptureItem = match target {
+            Target::Window(w) => make.CreateForWindow(*w)?,
+            Target::Screen(m) => make.CreateForMonitor(*m)?,
+        };
+        let size = item.Size()?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&rt, FORMAT, 2, size)?;
+        let session = pool.CreateCaptureSession(&item)?;
+        let _ = session.SetIsBorderRequired(false);
+        let _ = session.SetIsCursorCaptureEnabled(cursor);
+        // On a fast screen, every frame would be copied, and most of them thrown away. Twice as many as are recorded is enough to
+        // always have a fresh one, without beating against the rate of the screen.
+        let _ = session.SetMinUpdateInterval(TimeSpan {
+            Duration: SECOND / (2 * fps as i64),
+        });
+        let closed = Arc::new(AtomicBool::new(false));
+        let on_close = closed.clone();
+        item.Closed(&TypedEventHandler::new(move |_, _| {
+            on_close.store(true, Relaxed);
+            Ok(())
+        }))?;
+        session.StartCapture()?;
+        let part = Self::part(target, size);
+        Ok(Self {
+            pool,
+            session,
+            rt,
+            _item: item,
+            closed,
+            frame: None,
+            size,
+            part,
+        })
+    }
+
+    /// The inside of the window in its picture, which has the size of the window with title bar and borders
+    unsafe fn part(target: &Target, size: SizeInt32) -> RECT {
+        let all = RECT {
+            left: 0,
+            top: 0,
+            right: size.Width,
+            bottom: size.Height,
+        };
+        let Target::Window(w) = target else { return all };
+        let mut frame = RECT::default();
+        let got = DwmGetWindowAttribute(*w, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut frame).cast(), size_of::<RECT>() as u32);
+        let Ok(inner) = got.and_then(|()| inside(*w)) else { return all };
+        let r = cut(moved(inner, frame.left, frame.top), all);
+        if usable(r) && frame.right - frame.left == size.Width && frame.bottom - frame.top == size.Height {
+            r
+        } else {
+            all
+        }
+    }
+
+    unsafe fn next(&mut self, target: &Target) -> Result<Option<Image>> {
+        let mut new = false;
+        while let Ok(f) = self.pool.TryGetNextFrame() {
+            if let Some(old) = self.frame.replace(f) {
+                let _ = old.Close();
+            }
+            new = true;
+        }
+        let Some(f) = self.frame.as_ref().filter(|_| new && !self.closed.load(Relaxed)) else {
+            return Ok(None);
+        };
+        let now = f.ContentSize()?;
+        if now != self.size && now.Width > 0 && now.Height > 0 {
+            self.size = now;
+            self.part = Self::part(target, now);
+            self.pool.Recreate(&self.rt, FORMAT, 2, now)?;
+            return Ok(None); // this one still has the old size
+        }
+        let texture = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+        Ok(Some(Image { texture, part: self.part }))
+    }
+}
+
+struct Duplicate {
+    copy: IDXGIOutputDuplication,
+    /// The screen's place on the desktop
+    area: RECT,
+    held: bool,
+}
+
+impl Duplicate {
+    unsafe fn open(dev: &ID3D11Device, target: &Target) -> Result<Self> {
+        let adapter = dev.cast::<IDXGIDevice>()?.GetAdapter()?;
+        let mut best = None;
+        for i in 0.. {
+            let Ok(o) = adapter.EnumOutputs(i) else { break };
+            let d = o.GetDesc()?;
+            let fits = match target {
+                Target::Screen(m) => (d.Monitor == *m) as i64,
+                Target::Window(w) => {
+                    let r = cut(inside(*w)?, d.DesktopCoordinates);
+                    (r.right - r.left).max(0) as i64 * (r.bottom - r.top).max(0) as i64
+                }
+            };
+            if fits > best.as_ref().map_or(0, |b: &(i64, _, _)| b.0) {
+                best = Some((fits, o, d));
+            }
+        }
+        let (_, o, d) = best.ok_or(DXGI_ERROR_NOT_FOUND)?;
+        if d.Rotation != DXGI_MODE_ROTATION_IDENTITY && d.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
+            return Err(E_NOTIMPL.into()); // its picture comes lying on its side
+        }
+        Ok(Self {
+            copy: o.cast::<IDXGIOutput1>()?.DuplicateOutput(dev)?,
+            area: d.DesktopCoordinates,
+            held: false,
+        })
+    }
+
+    fn part(&self, target: &Target) -> Option<RECT> {
+        let r = match target {
+            Target::Screen(_) => self.area,
+            // SAFETY: a stale handle only fails.
+            Target::Window(w) => cut(unsafe { inside(*w) }.ok()?, self.area),
+        };
+        usable(r).then(|| moved(r, self.area.left, self.area.top))
+    }
+
+    unsafe fn next(&mut self, target: &Target) -> Result<Option<Image>> {
+        if self.held {
+            self.held = false;
+            self.copy.ReleaseFrame()?;
+        }
+        // Never show what else is on the screen.
+        if matches!(target, Target::Window(_)) && !target.in_front() {
+            return Ok(None);
+        }
+        let (mut info, mut frame) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
+        match self.copy.AcquireNextFrame(0, &mut info, &mut frame) {
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+            r => r?,
+        }
+        self.held = true;
+        let part = self.part(target);
+        // Without a time only the mouse pointer has moved.
+        let (Some(part), true) = (part, info.LastPresentTime != 0) else {
+            return Ok(None);
+        };
+        let texture = frame.ok_or(E_FAIL)?.cast()?;
+        Ok(Some(Image { texture, part }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_part_on_the_screen() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let screen = r(2560, 0, 3640, 1920);
+        assert_eq!(moved(cut(r(2000, 100, 3000, 700), screen), 2560, 0), r(0, 100, 440, 700));
+        assert!(!usable(cut(r(0, 0, 100, 100), screen)));
+    }
+}

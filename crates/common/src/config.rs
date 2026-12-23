@@ -43,6 +43,53 @@ pub struct Capture {
     /// Executables to record besides the games that are recognised by their folder.
     pub extra_games: Vec<String>,
     pub ignored_games: Vec<String>,
+    /// `h264`, `hevc` or `av1`
+    pub codec: String,
+    /// Show the mouse pointer in clips
+    pub cursor: bool,
+    /// Record the screen while no game runs
+    pub desktop: bool,
+    /// Turns `desktop` on and off
+    pub desktop_hotkey: String,
+    /// Windows' name of the screen for `desktop`, empty for the main one
+    pub screen: String,
+    /// Turns the recording as a whole on and off
+    pub hotkey: String,
+    /// Turns the microphone in the recording on and off
+    pub mic_hotkey: String,
+    /// Loudness of the sound for a saved clip, from 0 to 1
+    pub notify_volume: f32,
+    pub auto: AutoClip,
+}
+
+/// Clips that are saved when something happens in a game
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoClip {
+    pub enabled: bool,
+    /// Names of the rules that are on, see `events.rs` of the capture process
+    pub rules: Vec<String>,
+    /// Automatic clips without a star that are kept. Older ones go to the recycle bin. 0 keeps them all.
+    pub keep: u32,
+}
+
+impl Default for AutoClip {
+    fn default() -> Self {
+        let rules = [
+            "valorant_ace",
+            "valorant_clutch",
+            "valorant_three_kills",
+            "valorant_headshot",
+            "league_multikill",
+            "league_steal",
+            "league_low_health",
+        ];
+        Self {
+            enabled: false,
+            rules: rules.map(String::from).into(),
+            keep: 0,
+        }
+    }
 }
 
 /// The sound path. Off by default: while Sonar runs, everything would be heard twice.
@@ -161,6 +208,15 @@ impl Default for Capture {
             chat_apps: vec!["Discord.exe".into()],
             extra_games: vec![],
             ignored_games: vec!["wallpaper32.exe".into(), "wallpaper64.exe".into()],
+            codec: "h264".into(),
+            cursor: true,
+            desktop: false,
+            desktop_hotkey: String::new(),
+            screen: String::new(),
+            hotkey: String::new(),
+            mic_hotkey: String::new(),
+            notify_volume: 1.0,
+            auto: AutoClip::default(),
         }
     }
 }

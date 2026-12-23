@@ -1,7 +1,10 @@
-//! Records one window: Windows Graphics Capture, scaling on the GPU, hardware H.264. Frames never leave the GPU.
+//! Records one window or screen: scaling and encoding on the GPU. Frames never leave it.
 use crate::{
-    clock, media,
+    clock,
+    eye::{Eye, Look},
+    media,
     ring::{Packet, Ring},
+    source::{Source, Target},
 };
 use rustysteel_common::{config::Capture, log};
 use std::{
@@ -13,27 +16,16 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::{factory, Interface, Result, BOOL, GUID},
-    Foundation::TypedEventHandler,
-    Graphics::{
-        Capture::*,
-        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
-        SizeInt32,
-    },
+    core::{Interface, Result, BOOL, GUID},
     Win32::{
-        Foundation::{E_FAIL, HMODULE, HWND, RECT},
+        Foundation::{E_FAIL, HMODULE, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
             Dxgi::{Common::*, IDXGIDevice},
         },
         Media::MediaFoundation::*,
-        System::{
-            Com::CoTaskMemFree,
-            Variant::VARIANT,
-            WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
-        },
-        UI::WindowsAndMessaging::IsWindow,
+        System::{Com::CoTaskMemFree, Variant::VARIANT},
     },
 };
 
@@ -49,7 +41,8 @@ pub fn output_size(w: i32, h: i32, height: u32) -> (u32, u32) {
 }
 
 /// Where a source of another shape goes after the window changed size: centred, with black bars.
-fn fit(sw: i32, sh: i32, (ow, oh): (u32, u32)) -> RECT {
+fn fit(from: RECT, (ow, oh): (u32, u32)) -> RECT {
+    let (sw, sh) = (from.right - from.left, from.bottom - from.top);
     let scale = f64::min(ow as f64 / sw as f64, oh as f64 / sh as f64);
     let (w, h) = ((sw as f64 * scale).round() as i32, (sh as f64 * scale).round() as i32);
     let (x, y) = ((ow as i32 - w) / 2, (oh as i32 - h) / 2);
@@ -61,9 +54,22 @@ fn fit(sw: i32, sh: i32, (ow, oh): (u32, u32)) -> RECT {
     }
 }
 
+/// What a recording needs besides the picture
+pub struct Job {
+    pub target: Target,
+    pub cfg: Capture,
+    pub ring: Arc<Mutex<Ring>>,
+    pub stop: Arc<AtomicBool>,
+    /// Gets the encoder's output type once it is known.
+    pub ready: mpsc::Sender<media::Type>,
+    /// Gets the part of the picture that shows what happened, a few times a second.
+    pub look: Option<mpsc::SyncSender<Look>>,
+}
+
 #[allow(non_upper_case_globals)] // Windows names in the match below
-/// Records until `stop` is set or the window closes. Sends the encoder's output type once it is known.
-pub fn record(window: HWND, cfg: &Capture, ring: &Mutex<Ring>, stop: &AtomicBool, ready: &mpsc::Sender<media::Type>) -> Result<()> {
+/// Records until `stop` is set or the window closes.
+pub fn record(job: &Job) -> Result<()> {
+    let (cfg, stop) = (&job.cfg, &job.stop);
     // SAFETY: every object is created and used on this thread, except the frame pool, which is free threaded.
     unsafe {
         let (mut dev, mut ctx) = (None, None);
@@ -81,44 +87,30 @@ pub fn record(window: HWND, cfg: &Capture, ring: &Mutex<Ring>, stop: &AtomicBool
         )?;
         let (dev, ctx) = (dev.ok_or(E_FAIL)?, ctx.ok_or(E_FAIL)?);
         let _ = dev.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
-        let dxgi: IDXGIDevice = dev.cast()?;
-        let _ = dxgi.SetGPUThreadPriority(-3); // the game goes first
-        let rt: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
+        let _ = dev.cast::<IDXGIDevice>()?.SetGPUThreadPriority(-3); // the game goes first
 
-        let item: GraphicsCaptureItem = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)?;
-        let mut size = item.Size()?;
-        let out = output_size(size.Width, size.Height, cfg.height);
-        log!("window {}x{}, recording {}x{} at {} fps", size.Width, size.Height, out.0, out.1, cfg.fps);
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&rt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
-        let session = pool.CreateCaptureSession(&item)?;
-        let _ = session.SetIsBorderRequired(false);
-        let closed = Arc::new(AtomicBool::new(false));
-        let on_close = closed.clone();
-        item.Closed(&TypedEventHandler::new(move |_, _| {
-            on_close.store(true, Relaxed);
-            Ok(())
-        }))?;
+        let mut source = Source::open(&dev, &job.target, cfg)?;
+        let (w, h) = source.size();
+        let out = output_size(w, h, cfg.height);
+        log!("source {w}x{h}, recording {}x{} at {} fps, {}", out.0, out.1, cfg.fps, cfg.codec);
 
         let enc = encoder(&dev, out, cfg)?;
         let events: IMFMediaEventGenerator = enc.cast()?;
         let scaler = Scaler {
             dev: dev.cast()?,
             ctx: ctx.cast()?,
-            out,
             fps: cfg.fps,
         };
-        let mut path = scaler.path(size)?;
+        let mut path: Option<Path> = None;
+        let mut eye = job.look.clone().map(|to| Eye::new(&dev, &ctx, to));
         let surfaces = (0..SURFACES).map(|_| surface(&dev, out)).collect::<Result<Vec<_>>>()?;
 
-        session.StartCapture()?;
         enc.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
         enc.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
         let origin = clock::now();
         let due = |tick: i64| origin + tick * clock::SECOND / cfg.fps as i64;
-        let (mut tick, mut used, mut late, mut sent) = (0i64, 0usize, 0i64, false);
-        let mut frame: Option<Direct3D11CaptureFrame> = None;
-        let ended = || stop.load(Relaxed) || closed.load(Relaxed) || !IsWindow(Some(window)).as_bool(); // Closed can come late or never
-        while !ended() {
+        let (mut tick, mut used, mut late, mut still, mut sent) = (0i64, 0usize, 0i64, 0i64, false);
+        while !stop.load(Relaxed) && !job.target.gone() {
             let event = events.GetEvent(MF_EVENT_FLAG_NONE)?;
             event.GetStatus()?.ok()?;
             match MF_EVENT_TYPE(event.GetType()? as i32) {
@@ -132,30 +124,29 @@ pub fn record(window: HWND, cfg: &Capture, ring: &Mutex<Ring>, stop: &AtomicBool
                         tick += missed;
                         late += missed;
                     }
-                    loop {
-                        while let Ok(f) = pool.TryGetNextFrame() {
-                            if let Some(old) = frame.replace(f) {
-                                let _ = old.Close();
-                            }
-                        }
-                        if frame.is_some() || ended() {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(2)); // a still window sends its first frame late
+                    let mut image = source.next()?;
+                    while image.is_none() && used == 0 && !stop.load(Relaxed) && !job.target.gone() {
+                        std::thread::sleep(Duration::from_millis(5)); // a still window sends its first frame late
+                        image = source.next()?;
                         tick = tick.max((clock::now() - origin) * cfg.fps as i64 / clock::SECOND);
                     }
-                    let Some(f) = &frame else { break };
-                    let now = f.ContentSize()?;
-                    if now != size && now.Width > 0 && now.Height > 0 {
-                        size = now;
-                        pool.Recreate(&rt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
-                        path = scaler.path(size)?;
+                    if let Some(i) = &image {
+                        if path.as_ref().is_none_or(|p| p.from != i.part) {
+                            path = Some(scaler.path(i.part, fit(i.part, out), out, false)?);
+                        }
+                        used += 1;
+                        if let Some(p) = &path {
+                            scaler.run(p, &i.texture, &surfaces[used % SURFACES])?;
+                        }
+                        if let Some(e) = &mut eye {
+                            e.look(&scaler, i)?;
+                        }
+                    } else if used == 0 {
+                        break;
+                    } else {
+                        still += 1; // nothing new, so the last picture goes in once more
                     }
-                    let image: ID3D11Texture2D = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-                    let target = &surfaces[used % SURFACES];
-                    used += 1;
-                    scaler.run(&path, &image, target)?;
-                    let b = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, target, 0, false)?;
+                    let b = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &surfaces[used % SURFACES], 0, false)?;
                     b.SetCurrentLength(b.cast::<IMF2DBuffer>()?.GetContiguousLength()?)?;
                     let s = MFCreateSample()?;
                     s.AddBuffer(&b)?;
@@ -168,17 +159,18 @@ pub fn record(window: HWND, cfg: &Capture, ring: &Mutex<Ring>, stop: &AtomicBool
                     let Some(p) = output(&enc)? else { continue };
                     if !sent {
                         sent = true;
-                        let _ = ready.send(media::Type(enc.GetOutputCurrentType(0)?));
+                        let _ = job.ready.send(media::Type(enc.GetOutputCurrentType(0)?));
                     }
-                    ring.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+                    job.ring.lock().unwrap_or_else(|e| e.into_inner()).push(p);
                 }
                 _ => {}
             }
         }
-        log!("recorded {tick} frames, left out {late}");
+        log!("recorded {tick} frames, left out {late}, repeated {still}");
         // This process ends after each recording. Releasing these can hang in the driver when the window is gone,
-        // so they are left for Windows to clean up.
-        std::mem::forget((session, pool, frame, item, enc, events, scaler, path, surfaces, dxgi, rt, dev, ctx));
+        // so they are left for Windows to clean up. Only the capture is ended by hand, for the sake of Windows' own service.
+        source.close();
+        std::mem::forget((source, enc, events, scaler, path, eye, surfaces, dev, ctx));
         Ok(())
     }
 }
@@ -208,9 +200,14 @@ unsafe fn output(enc: &IMFTransform) -> Result<Option<Packet>> {
 }
 
 unsafe fn encoder(dev: &ID3D11Device, (w, h): (u32, u32), cfg: &Capture) -> Result<IMFTransform> {
+    let codec = match cfg.codec.as_str() {
+        "hevc" => MFVideoFormat_HEVC,
+        "av1" => MFVideoFormat_AV1,
+        _ => MFVideoFormat_H264,
+    };
     let wanted = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_H264,
+        guidSubtype: codec,
     };
     let (mut list, mut n) = (std::ptr::null_mut(), 0);
     MFTEnumEx(
@@ -227,7 +224,7 @@ unsafe fn encoder(dev: &ID3D11Device, (w, h): (u32, u32), cfg: &Capture) -> Resu
         .collect();
     CoTaskMemFree(Some(list.cast()));
     if found.is_empty() {
-        log!("no hardware H.264 encoder");
+        log!("no hardware encoder for {}", cfg.codec);
         return Err(MF_E_NOT_FOUND.into());
     }
     let enc: IMFTransform = found.remove(0).ActivateObject()?;
@@ -264,9 +261,11 @@ unsafe fn encoder(dev: &ID3D11Device, (w, h): (u32, u32), cfg: &Capture) -> Resu
         t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
         Ok(t)
     };
-    let output = ty(&MFVideoFormat_H264)?;
+    let output = ty(&codec)?;
     output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-    output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+    if codec == MFVideoFormat_H264 {
+        output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+    }
     enc.SetOutputType(0, &output, 0)?;
     enc.SetInputType(0, &ty(&MFVideoFormat_NV12)?, 0)?;
     Ok(enc)
@@ -289,18 +288,26 @@ unsafe fn surface(dev: &ID3D11Device, (w, h): (u32, u32)) -> Result<ID3D11Textur
     t.ok_or_else(|| E_FAIL.into())
 }
 
-/// Scales and converts to NV12 with the GPU's video processor.
-struct Scaler {
+/// Scales and converts with the GPU's video processor.
+pub struct Scaler {
     dev: ID3D11VideoDevice,
     ctx: ID3D11VideoContext1,
-    out: (u32, u32),
     fps: u32,
 }
 
-type Path = (ID3D11VideoProcessorEnumerator, ID3D11VideoProcessor);
+/// The way from one part of a picture to a picture of another size
+pub struct Path {
+    all: ID3D11VideoProcessorEnumerator,
+    one: ID3D11VideoProcessor,
+    pub from: RECT,
+}
 
 impl Scaler {
-    unsafe fn path(&self, src: SizeInt32) -> Result<Path> {
+    /// To `to` inside a picture of the size `out`, as NV12 for the encoder or as RGB.
+    ///
+    /// # Safety
+    /// Only on the thread that owns the device context.
+    pub unsafe fn path(&self, from: RECT, to: RECT, out: (u32, u32), rgb: bool) -> Result<Path> {
         let rate = DXGI_RATIONAL {
             Numerator: self.fps,
             Denominator: 1,
@@ -308,24 +315,32 @@ impl Scaler {
         let d = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: rate,
-            InputWidth: src.Width as u32,
-            InputHeight: src.Height as u32,
+            InputWidth: (from.right - from.left) as u32,
+            InputHeight: (from.bottom - from.top) as u32,
             OutputFrameRate: rate,
-            OutputWidth: self.out.0,
-            OutputHeight: self.out.1,
+            OutputWidth: out.0,
+            OutputHeight: out.1,
             Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
         };
         let e = self.dev.CreateVideoProcessorEnumerator(&d)?;
         let p = self.dev.CreateVideoProcessor(&e, 0)?;
         let c = &self.ctx;
+        let space = if rgb {
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+        } else {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+        };
         c.VideoProcessorSetStreamColorSpace1(&p, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-        c.VideoProcessorSetOutputColorSpace1(&p, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+        c.VideoProcessorSetOutputColorSpace1(&p, space);
         c.VideoProcessorSetStreamAutoProcessingMode(&p, 0, false); // no driver "enhancements"
-        c.VideoProcessorSetStreamDestRect(&p, 0, true, Some(&fit(src.Width, src.Height, self.out)));
-        Ok((e, p))
+        c.VideoProcessorSetStreamSourceRect(&p, 0, true, Some(&from));
+        c.VideoProcessorSetStreamDestRect(&p, 0, true, Some(&to));
+        Ok(Path { all: e, one: p, from })
     }
 
-    unsafe fn run(&self, path: &Path, from: &ID3D11Texture2D, to: &ID3D11Texture2D) -> Result<()> {
+    /// # Safety
+    /// As for `path`.
+    pub unsafe fn run(&self, path: &Path, from: &ID3D11Texture2D, to: &ID3D11Texture2D) -> Result<()> {
         let (mut iv, mut ov) = (None, None);
         let id = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -335,15 +350,15 @@ impl Scaler {
             ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
             ..Default::default()
         };
-        self.dev.CreateVideoProcessorInputView(from, &path.0, &id, Some(&mut iv))?;
-        self.dev.CreateVideoProcessorOutputView(to, &path.0, &od, Some(&mut ov))?;
+        self.dev.CreateVideoProcessorInputView(from, &path.all, &id, Some(&mut iv))?;
+        self.dev.CreateVideoProcessorOutputView(to, &path.all, &od, Some(&mut ov))?;
         let ov = ov.ok_or(E_FAIL)?;
         let mut s = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: BOOL(1),
             pInputSurface: ManuallyDrop::new(iv),
             ..Default::default()
         };
-        let r = self.ctx.VideoProcessorBlt(&path.1, &ov, 0, std::slice::from_ref(&s));
+        let r = self.ctx.VideoProcessorBlt(&path.one, &ov, 0, std::slice::from_ref(&s));
         ManuallyDrop::drop(&mut s.pInputSurface);
         r
     }
@@ -364,7 +379,13 @@ mod tests {
 
     #[test]
     fn another_shape_is_centred() {
-        let r = fit(1440, 1080, (1920, 1080));
+        let from = RECT {
+            left: 9,
+            top: 9,
+            right: 1449,
+            bottom: 1089,
+        };
+        let r = fit(from, (1920, 1080));
         assert_eq!((r.left, r.top, r.right, r.bottom), (240, 0, 1680, 1080));
     }
 }

@@ -8,13 +8,14 @@ use crate::{
     tray,
 };
 use rustysteel_common::{
+    clips,
     config::{self, Config},
     hotkey,
     ipc::{Conn, Request, Response, Role, Server, Status},
     log,
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Child,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
@@ -424,13 +425,20 @@ impl App {
                     *lock(&self.game) = game;
                     Response::Ok
                 }
-                Request::ClipSaved { result } => {
+                Request::ClipSaved { result, title } => {
                     log!("clip: {result:?}");
                     let config = self.config();
                     if config.capture.notify {
                         tray::tell_clip(&result, &config.general.theme);
                     }
+                    if let (Ok(path), Some(title)) = (&result, title) {
+                        self.keep_automatic(path, title, config.capture.auto.keep);
+                    }
                     *lock(&self.last_clip) = Some(result);
+                    Response::Ok
+                }
+                Request::Tell { title, detail } => {
+                    overlay::show(Note::Clip { title, detail, good: true }, &self.config().general.theme);
                     Response::Ok
                 }
                 Request::Mixer => {
@@ -461,6 +469,30 @@ impl App {
                 break;
             }
         }
+    }
+
+    /// Writes down why a clip was made, and sends the oldest automatic ones away when there are more than `keep`.
+    fn keep_automatic(&self, path: &str, title: String, keep: u32) {
+        let noted = clips::edit(&self.dir, Path::new(path), |n| {
+            n.title = title;
+            n.auto = true;
+        });
+        if let Err(e) = noted {
+            return log!("clip title not saved: {e}");
+        }
+        if keep == 0 {
+            return;
+        }
+        let old = clips::too_many(&self.dir, keep as usize);
+        // On its own thread, because the shell can take its time.
+        std::thread::spawn(move || {
+            for clip in old {
+                match clips::recycle(&clip) {
+                    Ok(()) => log!("old automatic clip moved to the recycle bin: {}", clip.display()),
+                    Err(e) => log!("{}: {e}", clip.display()),
+                }
+            }
+        });
     }
 
     fn capture_should_stop(&self, role: Option<Role>) -> bool {

@@ -1,6 +1,6 @@
 //! The clips on disk. Titles and stars are kept in `clips.json` beside the settings, the clips themselves are not changed.
-use rustysteel_common::{config::Capture, data_dir, log};
-use serde::{Deserialize, Serialize};
+use rustysteel_common::{clips, config::Capture, data_dir, log};
+use serde::Serialize;
 use std::{
     collections::HashMap,
     fs,
@@ -21,12 +21,11 @@ use windows::{
             DIB_RGB_COLORS, HBITMAP,
         },
         Storage::{EnhancedStorage::*, FileSystem::GetDiskFreeSpaceExW},
-        System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::Shell::{
-            FileOperation, IFileOperation, IShellItem, IShellItemImageFactory,
+            IShellItemImageFactory,
             PropertiesSystem::{IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT},
-            SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SIIGBF,
-            SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+            SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
         },
         UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO},
     },
@@ -34,15 +33,6 @@ use windows::{
 
 /// Most that one answer of the player carries
 const PIECE: u64 = 4 << 20;
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-struct Note {
-    #[serde(skip_serializing_if = "String::is_empty")]
-    title: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    starred: bool,
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Clip {
@@ -52,6 +42,8 @@ pub struct Clip {
     name: String,
     title: String,
     starred: bool,
+    /// Saved by auto clipping
+    auto: bool,
     /// Milliseconds since 1970
     time: u64,
     size: u64,
@@ -96,20 +88,6 @@ impl Drop for Com {
     }
 }
 
-fn notes_file() -> PathBuf {
-    data_dir().join("clips.json")
-}
-
-fn notes() -> HashMap<String, Note> {
-    match fs::read(notes_file()) {
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-            log!("clips.json: {e}");
-            HashMap::new()
-        }),
-        Err(_) => HashMap::new(),
-    }
-}
-
 fn id(path: &Path) -> String {
     let mut h = std::hash::DefaultHasher::new();
     path.hash(&mut h);
@@ -137,8 +115,8 @@ impl Library {
             PathBuf::from(&config.clip_dir)
         };
         let gg = videos.join("SteelSeries Moments");
-        let notes = notes();
-        let mut clips = vec![];
+        let notes = clips::notes(&data_dir());
+        let mut found = vec![];
         let mut known = HashMap::new();
         for (folder, is_gg) in [(&own, false), (&gg, true)] {
             if is_gg && (!config.show_gg_clips || gg == own) {
@@ -155,12 +133,13 @@ impl Library {
                 let id = id(&path);
                 let note = notes.get(&path.display().to_string()).cloned().unwrap_or_default();
                 let time = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
-                clips.push(Clip {
+                found.push(Clip {
                     id: id.clone(),
                     path: path.display().to_string(),
                     name,
                     title: note.title,
                     starred: note.starred,
+                    auto: note.auto,
                     time: time.as_millis() as u64,
                     size: meta.len(),
                     gg: is_gg,
@@ -169,14 +148,14 @@ impl Library {
             }
         }
         *self.known() = known;
-        clips.sort_by_key(|c| std::cmp::Reverse(c.time));
+        found.sort_by_key(|c| std::cmp::Reverse(c.time));
         let there = own.ancestors().find(|p| p.exists()).unwrap_or(&own);
         let (mut free, mut total) = (0, 0);
         // SAFETY: the path ends with a zero and the numbers live through the call.
         let _ = unsafe { GetDiskFreeSpaceExW(PCWSTR(wide(there).as_ptr()), Some(&mut free), Some(&mut total), None) };
         Listing {
             folder: own.display().to_string(),
-            clips,
+            clips: found,
             free,
             total,
         }
@@ -197,37 +176,17 @@ impl Library {
     }
 
     pub fn edit(&self, id: &str, title: Option<String>, starred: Option<bool>) -> io::Result<()> {
-        let path = self.path(id)?.display().to_string();
-        let mut all = notes();
-        let note = all.entry(path.clone()).or_default();
-        if let Some(t) = title {
-            note.title = t.trim().to_string();
-        }
-        note.starred = starred.unwrap_or(note.starred);
-        if *note == Note::default() {
-            all.remove(&path);
-        }
-        // Another file first, so a crash cannot leave half of it.
-        let part = notes_file().with_extension("part");
-        fs::write(&part, serde_json::to_vec_pretty(&all)?)?;
-        fs::rename(part, notes_file())
+        clips::edit(&data_dir(), &self.path(id)?, |note| {
+            if let Some(t) = title {
+                note.title = t.trim().to_string();
+            }
+            note.starred = starred.unwrap_or(note.starred);
+        })
     }
 
     /// Moves a clip to the recycle bin. Fails, instead of deleting for good, where there is no bin.
     pub fn delete(&self, id: &str) -> io::Result<()> {
-        let path = self.path(id)?;
-        let _com = Com::new()?;
-        // SAFETY: plain COM calls on objects that live through this block, the path ends with a zero.
-        unsafe {
-            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-            op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE)?;
-            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(&path).as_ptr()), None)?;
-            op.DeleteItem(&item, None)?;
-            op.PerformOperations()?;
-            if op.GetAnyOperationsAborted()?.as_bool() || path.exists() {
-                return Err(io::Error::other("Windows did not move the clip to the recycle bin"));
-            }
-        }
+        clips::recycle(&self.path(id)?)?;
         self.known().remove(id);
         Ok(())
     }

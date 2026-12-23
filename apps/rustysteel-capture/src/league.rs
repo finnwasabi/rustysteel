@@ -124,7 +124,7 @@ fn fresh<'a>(all: &'a Value, seen: &mut i64) -> Vec<&'a Value> {
 }
 
 /// Asks once a second until the match is over. Between matches and while loading nobody answers.
-pub fn watch(stop: &AtomicBool, on: &AtomicBool, tell: &Sender<Event>) {
+pub fn watch(stop: &AtomicBool, tell: &Sender<Event>) {
     let api = match Api::new() {
         Ok(a) => a,
         Err(e) => return log!("League of Legends cannot be asked: {e}"),
@@ -133,16 +133,16 @@ pub fn watch(stop: &AtomicBool, on: &AtomicBool, tell: &Sender<Event>) {
     let mut me = String::new();
     while !stop.load(Relaxed) {
         std::thread::sleep(Duration::from_secs(1));
-        if !on.load(Relaxed) {
-            seen = None;
-            continue;
-        }
         let Ok(all) = api.get("eventdata") else { continue };
         if !all["Events"].is_array() {
             continue;
         }
         if me.is_empty() {
-            me = api.get("activeplayername").ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            me = api
+                .get("activeplayername")
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
         }
         let Some(seen) = &mut seen else {
             // What happened before we looked is not in the recording.

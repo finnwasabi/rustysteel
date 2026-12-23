@@ -2414,6 +2414,7 @@ name = "rustysteel-capture"
 version = "0.1.0"
 dependencies = [
  "rustysteel-common",
+ "serde_json",
  "windows",
  "windows-core",
  "winresource",

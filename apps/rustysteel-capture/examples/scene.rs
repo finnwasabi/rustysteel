@@ -77,7 +77,12 @@ fn main() -> Result<()> {
         let place = if behind { HWND_BOTTOM } else { HWND_TOP };
         SetWindowPos(window, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
         let desc = DXGI_SWAP_CHAIN_DESC {
-            BufferDesc: DXGI_MODE_DESC { Width: width, Height: height, Format: DXGI_FORMAT_B8G8R8A8_UNORM, ..Default::default() },
+            BufferDesc: DXGI_MODE_DESC {
+                Width: width,
+                Height: height,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                ..Default::default()
+            },
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
             BufferCount: 3,
@@ -88,14 +93,27 @@ fn main() -> Result<()> {
         };
         let (mut chain, mut dev, mut ctx) = (None, None, None);
         D3D11CreateDeviceAndSwapChain(
-            None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), Default::default(), None, D3D11_SDK_VERSION,
-            Some(&desc), Some(&mut chain), Some(&mut dev), None, Some(&mut ctx),
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            Default::default(),
+            None,
+            D3D11_SDK_VERSION,
+            Some(&desc),
+            Some(&mut chain),
+            Some(&mut dev),
+            None,
+            Some(&mut ctx),
         )?;
         let (chain, dev, ctx): (IDXGISwapChain, ID3D11Device, ID3D11DeviceContext) = (chain.unwrap(), dev.unwrap(), ctx.unwrap());
         let (mut vs, mut ps, mut cb) = (None, None, None);
         dev.CreateVertexShader(&compile(s!("vs"), s!("vs_5_0"))?, None, Some(&mut vs))?;
         dev.CreatePixelShader(&compile(s!("ps"), s!("ps_5_0"))?, None, Some(&mut ps))?;
-        let bd = D3D11_BUFFER_DESC { ByteWidth: 16, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+        let bd = D3D11_BUFFER_DESC {
+            ByteWidth: 16,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
         dev.CreateBuffer(&bd, None, Some(&mut cb))?;
         let start = clock::now();
         let mut n = 0u32;
@@ -121,7 +139,12 @@ fn main() -> Result<()> {
             let mut view = None;
             dev.CreateRenderTargetView(&back, None, Some(&mut view))?;
             ctx.OMSetRenderTargets(Some(&[view]), None);
-            let port = D3D11_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() };
+            let port = D3D11_VIEWPORT {
+                Width: width as f32,
+                Height: height as f32,
+                MaxDepth: 1.0,
+                ..Default::default()
+            };
             ctx.RSSetViewports(Some(&[port]));
             ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(vs.as_ref(), None);

@@ -87,16 +87,27 @@ fn main() {
         let mut looks = 0;
         println!("clip {i} {}", clip.file_stem().unwrap().to_string_lossy());
         for (n, rgb) in all.chunks_exact(width * HEIGHT as usize * 3).enumerate() {
-            let picture: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 0]).collect();
+            let picture: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 0]).collect();
             let time = n as i64 * SECOND / RATE;
-            let view = View { data: &picture, stride: width * 4, width };
+            let view = View {
+                data: &picture,
+                stride: width * 4,
+                width,
+            };
             let start = std::time::Instant::now();
             let seen = view.read();
             let events = watch.look(time, &seen);
             spent += start.elapsed();
             looks += 1;
             if verbose {
-                println!("  {:.2} {:?} died {} allies {:?} scores {:?}", n as f64 / RATE as f64, seen.kills, seen.died, seen.allies, seen.scores.each_ref().map(|s| s.is_some()));
+                println!(
+                    "  {:.2} {:?} died {} allies {:?} scores {:?}",
+                    n as f64 / RATE as f64,
+                    seen.kills,
+                    seen.died,
+                    seen.allies,
+                    seen.scores.each_ref().map(|s| s.is_some())
+                );
             }
             for e in events {
                 println!("  {:.2} {:?}", time as f64 / SECOND as f64, e.kind);

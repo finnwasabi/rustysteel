@@ -54,6 +54,14 @@ pub enum Request {
     /// Sent by the capture process after a save.
     ClipSaved {
         result: Result<String, String>,
+        /// What happened, for clips that were saved automatically
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Sent by the capture process: a short message for the screen
+    Tell {
+        title: String,
+        detail: String,
     },
     /// Volumes and meters for the mixer
     Mixer,

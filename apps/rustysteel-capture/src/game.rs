@@ -3,7 +3,8 @@ use rustysteel_common::{config::Capture, games::Game as Profile};
 use windows::{
     core::{BOOL, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE},
+        Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, TRUE},
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY},
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible},
     },
@@ -13,6 +14,8 @@ pub struct Game {
     pub window: HWND,
     pub pid: u32,
     pub name: String,
+    /// File name of the program
+    pub exe: String,
 }
 
 /// Folders where stores install games, in lower case.
@@ -100,6 +103,7 @@ fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> O
     is_game(&path, in_front, cfg, profiles).then(|| Game {
         window,
         pid,
+        exe: file_name(&path).to_string(),
         name: profiles.iter().find(|p| p.owns(&path)).map_or_else(|| title(&path), |p| p.name.clone()),
     })
 }
@@ -121,6 +125,26 @@ pub fn find(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
     // SAFETY: the callback only runs during this call.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
     all.into_iter().find_map(|h| check(h, false, cfg, profiles))
+}
+
+/// The screen with this name, else the main one
+pub fn screen(name: &str) -> HMONITOR {
+    extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the vector below, alive for the whole enumeration.
+        unsafe { (*(l.0 as *mut Vec<HMONITOR>)).push(m) };
+        TRUE
+    }
+    let mut all: Vec<HMONITOR> = vec![];
+    // SAFETY: the callback only runs during the first call, and each struct has its size set.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut all as isize));
+        let named = all.into_iter().find(|m| {
+            let mut i = MONITORINFOEXW::default();
+            i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            GetMonitorInfoW(*m, (&raw mut i).cast()).as_bool() && String::from_utf16_lossy(&i.szDevice).trim_end_matches('\0') == name
+        });
+        named.unwrap_or_else(|| MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY))
+    }
 }
 
 #[cfg(test)]

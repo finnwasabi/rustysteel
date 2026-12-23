@@ -25,7 +25,7 @@ pub struct Note {
     pub title: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub starred: bool,
-    /// Made by auto clipping, and nobody has given it another title since
+    /// Made by auto clipping
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
 }
@@ -118,7 +118,13 @@ mod tests {
             ..Note::default()
         };
         let old = clip(1, auto.clone());
-        clip(2, Note { starred: true, ..auto.clone() });
+        clip(
+            2,
+            Note {
+                starred: true,
+                ..auto.clone()
+            },
+        );
         clip(3, Note { auto: false, ..auto.clone() });
         let gone = clip(4, auto.clone());
         fs::remove_file(gone).unwrap();
