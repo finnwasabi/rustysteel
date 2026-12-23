@@ -12,6 +12,8 @@ const SHAPES = {
   chat: '<path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7.5L7 20.8V17H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 9.3v2.4M12 7.7v5.6M16 9.3v2.4"/>',
   media: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path class="f" d="M10.2 8.7v6.6l5.3-3.3z"/>',
   aux: '<path d="M12 2.8v2.4M9.8 5.2h4.4v5H9.8zM8.3 10.2h7.4v5.6a2 2 0 0 1-2 2h-3.4a2 2 0 0 1-2-2zM12 17.8v3.4"/>',
+  mic: '<path d="M12 3a3 3 0 0 1 3 3v5.5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.8 11.2a6.2 6.2 0 0 0 12.4 0M12 17.4v3.4M8.8 20.8h6.4"/>',
+  stop: '<rect class="f" x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
   sound: '<path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>',
   muted: '<path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM16 9.5l5 5M21 9.5l-5 5"/>',
   device: '<rect x="6" y="3" width="12" height="18" rx="2.5"/><circle cx="12" cy="14.5" r="3.2"/><circle class="f" cx="12" cy="7.3" r="1"/>',

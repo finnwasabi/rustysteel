@@ -10,7 +10,7 @@ use crate::{
 use rustysteel_common::{
     config::{self, Config},
     hotkey,
-    ipc::{Conn, Request, Response, Role, Server, Status},
+    ipc::{Conn, MicAction, Request, Response, Role, Server, Status},
     log,
 };
 use std::{
@@ -465,6 +465,10 @@ impl App {
             if conn.send(&answer).is_err() {
                 break;
             }
+        }
+        if role == Some(Role::Ui) {
+            // The switch for this is in the window that has just closed.
+            let _ = lock(&self.sound).mic(MicAction::Deafen);
         }
     }
 

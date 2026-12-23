@@ -3,6 +3,7 @@ import { $, ask, change, decibels, empty, fail, hotkey, keycaps, latest, make, m
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, origin, pick, presets, remove, rename, reset, star, svg, tile, use } from './presets.js';
 import { devices, importSonar, sound } from './settings.js';
+import { check, voice } from './voice.js';
 
 let page = 0; // 0 is the mixer
 const key = number => channel(number)[2];
@@ -106,7 +107,7 @@ async function labels() {
   for (const [n, x] of strips) {
     if (!n) continue;
     const mine = apps.filter(a => a.channel === n);
-    x.apps.replaceChildren(make('h3', { textContent: 'Apps' }), mine.length ? make('ul', {}, ...mine.map(a => make('li', { className: a.active ? 'on' : '', title: a.active ? 'Playing now' : 'Quiet' }, text('cut', a.name)))) : make('p', { className: 'dim', textContent: 'Nothing plays here' }));
+    x.apps.replaceChildren(make('h3', { textContent: 'Apps' }), mine.length ? make('ul', {}, ...mine.map(a => make('li', { className: a.active ? 'on' : '', title: a.active ? n === 2 ? 'Recording now' : 'Playing now' : 'Quiet' }, text('cut', a.name)))) : make('p', { className: 'dim', textContent: n === 2 ? 'Nothing records' : 'Nothing plays here' }));
   }
 }
 
@@ -185,6 +186,7 @@ const more = (anchor, p) => menu(anchor, [
   ['Delete', 'bin', () => act(remove, p), { bad: true, off: p.built_in }]]);
 const starred = p => { const b = square('star', p.favourite ? `Remove ${p.name} from favourites` : `Add ${p.name} to favourites`, () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
 
+let mic; // the microphone test, which must survive a new drawing
 let current; // the picture and the small line of the preset in use
 function draw() {
   const now = list.find(p => p.id === id), favourites = list.filter(p => p.favourite), at = $('sonar').scrollTop;
@@ -195,7 +197,7 @@ function draw() {
   const slots = Array.from({ length: 9 }, (_, i) => favourites[i]);
   const top = make('div', { className: 'presetbar' }, card, browse, make('div', { className: 'box favourites', role: 'group', ariaLabel: 'Favourites' },
     ...slots.map(p => p ? make('button', { ariaPressed: p.id === id, title: p.name, onclick: () => choose(p) }, tile(p, 100, 50), make('span', { textContent: p.name })) : make('div', { title: 'Star a preset to put it here' }))));
-  $('channel').replaceChildren(top, ...browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
+  $('channel').replaceChildren(top, ...page === 2 ? [mic = mic?.isConnected ? mic : check()] : [], ...browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), 'No preset on this channel', 'The sound goes through as it is. Pick a preset to shape it.', make('button', { className: 'main', textContent: 'Browse presets', onclick: () => { browsing = true; draw(); } })))]
       : editor());
   status();
@@ -376,7 +378,7 @@ function space() {
 }
 
 function editor() {
-  if (!data.bassBoostState) return [equaliser(), make('p', { className: 'dim', textContent: 'Noise reduction for Chat is not built yet. Of this preset, only the equaliser is heard.' })];
+  if (!data.bassBoostState) return [equaliser(), ...voice(data, page === 2, panel, edited)];
   const smart = panel('Smart volume', toggle('Smart volume', data.smartVolume.enabled, v => { data.smartVolume.enabled = v; smart.classList.toggle('off', !v); edited(); }),
     make('p', { className: 'dim', textContent: 'Brings quiet and loud sounds closer together.' }),
     segments('Loudness', [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['loud', 'Loud']], data.smartVolume.loudness, v => { data.smartVolume.loudness = v; edited(); }));
