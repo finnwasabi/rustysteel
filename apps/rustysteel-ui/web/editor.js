@@ -132,7 +132,7 @@ export async function play(c) {
     words.hidden = !i;
     if (!i) return paint();
     const isText = i.text !== undefined, input = isText && make('textarea', { value: i.text, rows: 2, ariaLabel: 'Text', maxLength: 200, spellcheck: false });
-    if (input) input.oninput = () => { i.text = input.value; place(i); const l = lanes.querySelector(`[data-id="${i.id}"] span`); if (l) l.textContent = itemName(i); changed(); };
+    if (input) input.oninput = () => { i.text = input.value; place(i); for (const l of timeline.querySelectorAll(`[data-id="${i.id}"] span`)) l.textContent = itemName(i); changed(); };
     words.lastChild.replaceChildren(...[input, isText && choose('Style', Object.entries(STYLES).map(([k, s]) => [k, s.name]), i.style, v => { i.style = v; place(i); changed(); }),
       make('div', { className: 'buttons' }, make('button', { icon: 'copy', onclick: () => add({ ...i, x: limit(i.x + 0.05, 0, 1), y: limit(i.y + 0.05, 0, 1) }) }, 'Duplicate'), make('button', { icon: 'bin', onclick: () => remove(i) }, 'Remove'))].filter(Boolean));
     paint();
@@ -307,7 +307,7 @@ export async function play(c) {
   const onShared = ev => { if (ev.detail === c.id) drawShares(); };
   addEventListener('shared', onShared);
   const words = make('div', { className: 'words', hidden: true }, make('h3', { textContent: 'Selected' }), make('div', { className: 'stack' }));
-  const aside = make('aside', {}, words, section('Canvas size', true, segments('Canvas size', [['', 'Original', 'wide'], ['1', '9:16', 'tall']], e.tall ? '1' : '', v => { e.tall = !!v; shape(); e.items.forEach(place); changed(); })),
+  const aside = make('aside', {}, words, section('Canvas size', true, segments('Canvas size', [['', 'Original'], ['1', '9:16']], e.tall ? '1' : '', v => { e.tall = !!v; shape(); e.items.forEach(place); changed(); })),
     section('Clip details', true, make('label', { className: 'stack' }, text('dim', 'Title'), title), make('label', { className: 'stack' }, text('dim', 'Tags'), make('div', { className: 'keep' }, star(c), tags)), make('label', { className: 'stack' }, text('dim', 'Description'), about)),
     section('Share activity', !!c.shared?.length, shares));
   drawShares();

@@ -178,7 +178,9 @@ export function fill() {
     const group = view.sort === 'big' ? '' : `${day(c.date)}, ${c.game}`, first = group !== last;
     last = group;
     const img = make('img', { loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
-    img.onerror = () => img.classList.add('none');
+    // Windows needs a moment before it has a picture of a new clip.
+    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return; setTimeout(() => { img.src += '?'; }, 1500); };
+    img.onload = () => img.classList.remove('none');
     const more = square('more', `More for ${c.label}`, () => menu(more, [['Share to...', 'share', () => details(c.id).then(d => share(c, d.seconds)).then(fill)], ['Export', 'bring', () => details(c.id).then(d => exportClip(c, d.seconds))], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', () => retitle(c)], ['Open file location', 'folder', () => reveal(c)], null, ['Delete', 'bin', () => discard(c), { bad: true }]]));
     const box = make('article', { className: 'clip', data: { id: c.id } }, make('div', { className: 'day cut', textContent: first ? group : '' }), make('div', { className: 'shot' }, img, make('span', { className: 'badge' }), make('time')),
       make('button', { className: 'open', ariaLabel: `Open ${c.label}`, draggable: true, onclick: () => picking || picked.size ? pick(c, box) : play(c), ondragstart: grab(c.id) }), make('button', { className: 'tick', icon: 'check', ariaLabel: `Select ${c.label}`, title: 'Select', onclick: () => pick(c, box) }),

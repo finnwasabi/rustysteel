@@ -48,8 +48,6 @@ const SHAPES = {
   share: '<circle cx="6.5" cy="12" r="2.6"/><circle cx="17" cy="6" r="2.6"/><circle cx="17" cy="18" r="2.6"/><path d="M8.8 10.7l5.9-3.4M8.8 13.3l5.9 3.4"/>',
   text: '<path d="M5 7.5V5h14v2.5M12 5v14M9.5 19h5"/>',
   picture: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle class="f" cx="8.7" cy="9.5" r="1.6"/><path d="M4 17l5-4.5 3.5 3 3-2.7 4.5 4"/>',
-  wide: '<rect x="3" y="6.5" width="18" height="11" rx="1.5"/>',
-  tall: '<rect x="7" y="3" width="10" height="18" rx="1.5"/>',
   step: '<path d="M7 5.5v13"/><path class="f" d="M10.5 6v12l8-6z"/>',
   stepback: '<path d="M17 5.5v13"/><path class="f" d="M13.5 6v12l-8-6z"/>',
   leave: '<path d="M13.5 4.5h6v6M19.5 4.5l-8.5 8.5M17.5 14v3.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2H10"/>',

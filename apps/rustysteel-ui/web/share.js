@@ -62,8 +62,8 @@ export async function part(c, e = c.edit || {}, clean = false) {
 export const isEdited = (e = {}) => !!(e.from || e.to || e.tall || e.items?.length || e.gains?.some((g, i) => g !== 1 || e.muted?.[i]) || e.muted?.some(Boolean));
 
 let running;
-/// Runs a job and shows how far it is. Answers what was made, or nothing when it was stopped.
-export async function run(label, job, purpose, name) {
+/// Runs the job that `build` gives and shows how far it is. Answers what was made, or nothing when it was stopped.
+export async function run(label, build, purpose, name) {
   if (running) { toast('Still busy', `${running} is not done yet.`, true); return; }
   running = label;
   const bar = make('progress', { max: 1, value: 0, ariaLabel: label }), share = make('output', { textContent: '0%' });
@@ -72,7 +72,7 @@ export async function run(label, job, purpose, name) {
   const progress = new window.__TAURI__.core.Channel();
   progress.onmessage = v => { bar.value = v; share.textContent = `${Math.round(v * 100)}%`; };
   try {
-    return await invoke('export_clip', { job, purpose, name, progress }) || undefined;
+    return await invoke('export_clip', { job: await build(), purpose, name, progress }) || undefined;
   } catch (e) {
     if (e !== 'stopped') fail(`${label} did not work`)(e);
   } finally {
@@ -94,7 +94,7 @@ const guess = (c, seconds) => { const e = c.edit || {}, long = (e.to || seconds)
 /// A new clip with only the trimmed part. The texts and the sound settings move along, so they can still be changed.
 export async function saveTrim(c) {
   const e = c.edit || {};
-  const made = await run('Saving the trim', { parts: [await part(c, e, true)], separate: true }, 'trim', `${c.name} trim`);
+  const made = await run('Saving the trim', async () => ({ parts: [await part(c, e, true)], separate: true }), 'trim', `${c.name} trim`);
   if (!made) return;
   const from = e.from || 0, items = (e.items || []).map(i => ({ ...i, from: Math.max(0, i.from - from), to: Math.min(i.to - from, made.seconds) })).filter(i => i.to > i.from);
   const next = { ...e, items, from: 0, to: 0 };
@@ -114,7 +114,7 @@ export function exportClip(c, seconds) {
       make('div', { className: 'buttons' }, make('button', { textContent: 'Cancel', onclick: () => close() }), make('button', { className: 'main', textContent: 'Export', onclick: () => close(size) }))];
   }).then(async size => {
     if (size === undefined) return;
-    const made = await run('Exporting', { parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB }, 'export', wantedName(c));
+    const made = await run('Exporting', async () => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB }), 'export', wantedName(c));
     if (made) toast('Clip exported', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id })]);
   });
 }
@@ -159,7 +159,7 @@ export function share(c, seconds) {
           site !== 'discord' && make('button', { className: 'main', icon: 'leave', onclick: () => { invoke('reveal_clip', { id: file.id }); invoke('open_site', { site }).then(given, fail('Page not opened')); } }, `Open ${name}`),
         ].filter(Boolean) : [make('button', { className: 'main', textContent: 'Prepare file', onclick: async e => {
           e.target.disabled = true;
-          const made = await run('Preparing the clip', { parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB }, 'share', wantedName(c));
+          const made = await run('Preparing the clip', async () => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB }), 'share', wantedName(c));
           if (made) ready[size] = made;
           paint();
         } })]));
@@ -210,7 +210,7 @@ export function montage(chosen) {
     if (!yes) return;
     const d = new Date(), two = n => String(n).padStart(2, '0');
     const name = `Montage ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`;
-    const made = await run('Creating the montage', { ...job, parts: await Promise.all(list.map(c => part(c))) }, 'montage', name);
+    const made = await run('Creating the montage', async () => ({ ...job, parts: await Promise.all(list.map(c => part(c))) }), 'montage', name);
     if (!made) return;
     toast('Montage created', `${clock(made.seconds)}, ${megabytes(made.bytes)}`);
     await show();

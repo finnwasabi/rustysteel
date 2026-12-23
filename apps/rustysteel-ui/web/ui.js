@@ -17,7 +17,7 @@ export const text = (className, ...t) => make('span', { className }, ...t);
 /// A button that is only an icon, so it needs a name for people who cannot see it.
 export const square = (name, label, onclick, className = 'square plain') => make('button', { icon: name, ariaLabel: label, title: label, onclick, className });
 
-export const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+export const invoke = (command, args, options) => window.__TAURI__.core.invoke(command, args, options);
 export async function ask(request) {
   const r = await invoke('ask', { request });
   if (r.type === 'error') throw r.message;
