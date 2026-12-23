@@ -1,5 +1,5 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, fail, hotkey, invoke, make, onRefresh, question, refresh, segments, slider, state, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, fail, hotkey, invoke, make, onRefresh, question, refresh, segments, slider, state, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
 let heads, outputs, filled;
@@ -18,6 +18,17 @@ export async function importSonar() {
     dispatchEvent(new Event('presets'));
   } catch (e) { fail('Not imported')(e); }
 }
+/// Shown once, on the first start.
+export const welcome = () => dialog('welcome', close => {
+  const bring = make('button', { textContent: 'Import', onclick: async () => { bring.disabled = true; await importSonar(); bring.textContent = 'Done'; } });
+  return [make('h2', { textContent: 'Welcome to RustySteel' }), make('p', { textContent: 'Your channels work as in Sonar. Three things to set up, and all of them are in Settings later.' }),
+    make('div', { className: 'rows' },
+      row('Presets and game profiles', 'Copies yours from SteelSeries GG. Its own stay as they are.', bring),
+      row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], state.config.general.theme, v => change(c => { c.general.theme = v; }))),
+      row('Start with Windows', 'So the volume knob and clips always work.', toggle('Start with Windows', state.config.general.start_with_windows, v => change(c => { c.general.start_with_windows = v; })))),
+    make('p', { textContent: `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves the last ${state.config.capture.clip_seconds} seconds of your game. Your sound stays with Sonar until you switch it over on the Sonar page.` }),
+    make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Get started', onclick: () => close() }))];
+}).then(() => change(c => { c.general.welcomed = true; }));
 export async function sound(on) {
   // Both at once would be heard as an echo.
   while (on) {
@@ -30,7 +41,7 @@ export async function sound(on) {
   await change(c => { c.sound.enabled = on; });
 }
 
-const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);
+export const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);
 const group = (title, ...rows) => make('div', { className: 'group' }, make('h2', { textContent: title }), make('div', { className: 'box' }, ...rows));
 
 function draw() {
@@ -61,7 +72,8 @@ function draw() {
       row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from Sonar', icon: 'bring', onclick: importSonar }))),
     group('Volume knob',
       key('Master up', 'master_up'), key('Master down', 'master_down'), key('Mute master', 'master_mute'),
-      row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay')))),
+      row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay'))),
+      row('Place on screen', 'For the volume and for saved clips.', choose('Place on screen', [['top-left', 'Top left'], ['top', 'Top'], ['top-right', 'Top right'], ['bottom-left', 'Bottom left'], ['bottom', 'Bottom'], ['bottom-right', 'Bottom right']], general.panel || 'bottom', set('general', 'panel')))),
     group('Moments',
       row('Record games', 'Keeps the last moments in memory. Nothing is written until you save a clip.', toggle('Record games', capture.enabled, set('capture', 'enabled'))),
       row('Record the microphone', 'On its own sound track.', toggle('Record the microphone', capture.microphone, set('capture', 'microphone'))),

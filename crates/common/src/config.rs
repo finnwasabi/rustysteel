@@ -19,6 +19,10 @@ pub struct General {
     pub start_with_windows: bool,
     /// `light`, `dark`, or anything else to follow Windows
     pub theme: String,
+    /// Where the small panel shows up: `top` or `bottom`, or a corner such as `top-left`. Anything else is `bottom`.
+    pub panel: String,
+    /// The first run guide was seen
+    pub welcomed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -3,7 +3,7 @@ use crate::{
     app::App,
     overlay::{self, Note},
 };
-use rustysteel_common::{hotkey, log};
+use rustysteel_common::{config::General, hotkey, log};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -65,7 +65,7 @@ pub fn quit() {
 }
 
 /// Says that a clip was saved, or why not. Safe to call from any thread.
-pub fn tell_clip(result: &std::result::Result<String, String>, theme: &str) {
+pub fn tell_clip(result: &std::result::Result<String, String>, look: &General) {
     let note = match result {
         Ok(path) => Note::Clip {
             title: "Clip saved".into(),
@@ -78,7 +78,7 @@ pub fn tell_clip(result: &std::result::Result<String, String>, theme: &str) {
             good: false,
         },
     };
-    overlay::show(note, theme);
+    overlay::show(note, look);
     // Heard in exclusive full screen too, where no other window can be seen.
     let sound = if result.is_ok() { w!("SystemAsterisk") } else { w!("SystemHand") };
     // SAFETY: the sound name is static.

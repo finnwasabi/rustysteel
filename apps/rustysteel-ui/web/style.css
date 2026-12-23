@@ -116,6 +116,10 @@ input[type=range]:disabled { opacity: .4; }
 .pop > button .icon:last-child:not(:first-child) { margin-left: auto; }
 .pop > hr { margin: 6px 4px; border: 0; border-top: 1px solid var(--line); }
 dialog { width: 440px; padding: 24px; margin: auto; }
+dialog.welcome { width: 560px; }
+.welcome .rows { margin-top: 16px; }
+.welcome .row { padding: 12px 0; }
+dialog .row p { margin: 0; }
 dialog::backdrop { background: light-dark(#0006, #000a); }
 dialog p { margin-top: 8px; color: var(--dim); text-wrap: pretty; }
 dialog input[type=text] { width: 100%; margin-top: 16px; }

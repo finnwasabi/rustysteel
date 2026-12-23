@@ -336,6 +336,12 @@ impl Sound {
         })
     }
 
+    pub fn add(&self, name: &str, channel: u32, data: serde_json::Value) -> io::Result<Response> {
+        Ok(Response::Copied {
+            id: presets::add(&self.presets, name, channel, data)?,
+        })
+    }
+
     pub fn delete(&self, id: &str) -> io::Result<()> {
         presets::delete(&self.presets, id)
     }

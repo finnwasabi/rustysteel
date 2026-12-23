@@ -93,6 +93,12 @@ pub enum Request {
         id: String,
         name: String,
     },
+    /// A preset from a file
+    AddPreset {
+        name: String,
+        channel: u32,
+        data: serde_json::Value,
+    },
     /// Only presets that the user made. Channels that use it are left without one.
     DeletePreset {
         id: String,

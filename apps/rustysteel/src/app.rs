@@ -188,7 +188,7 @@ impl App {
         let config = self.config();
         if config.sound.overlay {
             let (volume, muted) = self.volume(channel);
-            overlay::show(Note::Volume { channel, volume, muted }, &config.general.theme);
+            overlay::show(Note::Volume { channel, volume, muted }, &config.general);
         }
     }
 
@@ -257,7 +257,7 @@ impl App {
             return Ok(());
         };
         s.game.preset = preset.clone();
-        let (show, theme) = (tell && s.overlay && s.enabled, config.general.theme.clone());
+        let (show, general) = (tell && s.overlay && s.enabled, config.general.clone());
         self.set_config(config)?;
         if show {
             let detail = lock(&self.sound).name(&preset);
@@ -267,7 +267,7 @@ impl App {
                     detail,
                     good: true,
                 },
-                &theme,
+                &general,
             );
         }
         Ok(())
@@ -429,7 +429,7 @@ impl App {
                     log!("clip: {result:?}");
                     let config = self.config();
                     if config.capture.notify {
-                        tray::tell_clip(&result, &config.general.theme);
+                        tray::tell_clip(&result, &config.general);
                     }
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
@@ -447,6 +447,7 @@ impl App {
                 Request::ResetPreset { id } => tell(self.edit_preset(&id, |s| s.reset_preset(&id))),
                 Request::EditPreset { id, name, favourite } => done(lock(&self.sound).edit(&id, name, favourite)),
                 Request::CopyPreset { id, name } => tell(lock(&self.sound).copy(&id, &name)),
+                Request::AddPreset { name, channel, data } => tell(lock(&self.sound).add(&name, channel, data)),
                 Request::DeletePreset { id } => done(self.delete_preset(&id)),
                 Request::Apps => tell(crate::sound::apps()),
                 Request::ImportSonar => tell(self.import_sonar()),

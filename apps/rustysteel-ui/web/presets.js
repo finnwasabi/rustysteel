@@ -1,5 +1,5 @@
 // Presets as pictures, and the dialog that picks one.
-import { ask, change, dialog, fail, make, question, search, square, state, text } from './ui.js';
+import { ask, change, dialog, fail, make, question, search, square, state, text, toast } from './ui.js';
 
 export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 'media'], [5, 'Aux', 'aux']];
 export const channel = number => CHANNELS.find(c => c[0] === number);
@@ -47,6 +47,30 @@ export async function reset(p) {
   if (await question({ title: `Reset ${p.name}?`, detail: 'Your changes to this preset are lost. It goes back to how it was when it came here.', action: 'Reset preset', bad: true })) {
     await ask({ type: 'reset_preset', id: p.id }).catch(fail('Not reset'));
   }
+}
+
+const KIND = { description: 'RustySteel preset', accept: { 'application/json': ['.json'] } };
+const cancelled = e => e.name === 'AbortError';
+export async function toFile(p) {
+  try {
+    const file = await showSaveFilePicker({ suggestedName: `${p.name.replace(/[<>:"/\\|?*]/g, '')}.json`, types: [KIND] });
+    const { data } = await ask({ type: 'get_preset', id: p.id });
+    const out = await file.createWritable();
+    await out.write(JSON.stringify({ rustysteel: 1, name: p.name, data }, null, 2));
+    await out.close();
+    toast('Preset saved to a file', file.name);
+  } catch (e) { cancelled(e) || fail('Not saved to a file')(e); }
+}
+/// Answers the id of the last preset that came in.
+export async function fromFile(number) {
+  try {
+    let id;
+    for (const f of await showOpenFilePicker({ multiple: true, types: [KIND] })) {
+      const r = JSON.parse(await (await f.getFile()).text());
+      id = (await ask({ type: 'add_preset', name: r.name || f.name.replace(/\.json$/i, ''), channel: number, data: r.data || r })).id;
+    }
+    return id;
+  } catch (e) { cancelled(e) || fail('This is not a preset file')(e); }
 }
 
 /// Answers the id that was picked, '' for none, or nothing.

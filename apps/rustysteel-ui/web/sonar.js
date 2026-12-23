@@ -1,7 +1,7 @@
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
 import { $, ask, change, decibels, empty, fail, hotkey, keycaps, latest, make, menu, onRefresh, popover, refresh, search, segments, slider, square, state, text, toggle } from './ui.js';
 import { icon } from './icons.js';
-import { CHANNELS, channel, copy, forget, origin, pick, presets, remove, rename, reset, star, svg, tile, use } from './presets.js';
+import { CHANNELS, channel, copy, forget, origin, pick, presets, remove, rename, reset, star, svg, tile, use, fromFile, toFile } from './presets.js';
 import { devices, importSonar, sound } from './settings.js';
 
 let page = 0; // 0 is the mixer
@@ -177,8 +177,10 @@ async function load(fresh = false) {
 const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail('Not changed'));
 const choose = p => use(page, p.id).then(() => load());
 const create = async p => { const made = await copy(p); if (!made) return; await use(page, made); browsing = false; load(true); };
+const bringFile = async () => { const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
 const more = (anchor, p) => menu(anchor, [
   ['Save as a new preset', 'copy', () => create(p)],
+  ['Save to a file', 'folder', () => toFile(p)],
   ['Rename', 'rename', () => act(rename, p), { off: p.built_in }],
   ['Reset to original', 'reset', () => act(reset, p), { off: !(p.id === id ? changed : p.changed) }],
   null,
@@ -224,7 +226,7 @@ function sheet() {
   const tabs = [['all', 'All'], ['steelseries', 'SteelSeries'], ['favourites', 'Favourites'], ['mine', 'My presets']].map(([f, label]) => make('button', { ariaPressed: f === filter, onclick: e => { filter = f; for (const b of tabs) b.ariaPressed = b === e.currentTarget; fill(); } }, label, text('', list.filter(own[f]).length)));
   fill();
   const now = list.find(p => p.id === id);
-  return make('div', { className: 'box', id: 'browse' }, make('header', {}, make('h2', { textContent: `${named(page)} presets` }), now && make('button', { icon: 'plus', textContent: '', onclick: () => create(now) }, 'New preset')),
+  return make('div', { className: 'box', id: 'browse' }, make('header', {}, make('h2', { textContent: `${named(page)} presets` }), make('div', { className: 'side' }, make('button', { icon: 'bring', textContent: '', onclick: bringFile }, 'From a file'), now && make('button', { icon: 'plus', textContent: '', onclick: () => create(now) }, 'New preset'))),
     make('div', { className: 'filters' }, ...tabs, field), cards);
 }
 

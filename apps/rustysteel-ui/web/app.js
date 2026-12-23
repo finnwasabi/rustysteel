@@ -54,5 +54,5 @@ addEventListener('error', e => toast('Something went wrong in the window', e.mes
 addEventListener('unhandledrejection', e => toast('Something went wrong in the window', String(e.reason), true));
 
 go(localStorage.page in pages ? localStorage.page : 'sonar');
-refresh().finally(() => invoke('window', { action: 'show' }));
+refresh().finally(() => invoke('window', { action: 'show' })).then(() => state.config && !state.config.general.welcomed && settings.welcome());
 setInterval(() => document.hidden || refresh(), 2000);
