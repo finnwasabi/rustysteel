@@ -66,6 +66,9 @@ fn white([r, g, b]: Rgb) -> bool {
 
 impl View<'_> {
     fn at(&self, x: i32, y: i32) -> Rgb {
+        if x < 0 || y < 0 || x as usize >= self.width {
+            return [0; 3];
+        }
         let i = y as usize * self.stride + x as usize * 4;
         self.data.get(i..i + 3).map_or([0; 3], |p| [p[2] as i32, p[1] as i32, p[0] as i32])
     }
@@ -357,5 +360,133 @@ impl Watch {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: usize = 1480;
+    const YELLOW: Rgb = [228, 234, 120];
+    const TEAL: Rgb = [100, 194, 170];
+    const RED: Rgb = [237, 91, 88];
+
+    /// A made up screen, drawn from the measures of the real one
+    struct Screen(Vec<u8>);
+
+    impl Screen {
+        fn new(behind: Rgb) -> Self {
+            let mut s = Self(vec![0; W * HEIGHT as usize * 4]);
+            s.fill(0..W as i32, 0..HEIGHT as i32, behind);
+            s
+        }
+
+        fn fill(&mut self, x: std::ops::Range<i32>, y: std::ops::Range<i32>, [r, g, b]: Rgb) {
+            for y in y {
+                for x in x.clone() {
+                    let i = (y as usize * W + x as usize) * 4;
+                    self.0[i..i + 3].copy_from_slice(&[b as u8, g as u8, r as u8]);
+                }
+            }
+        }
+
+        /// The killer at the left, the victim at the right. Lines of the player have a frame, and yellow behind the portrait.
+        fn line(&mut self, n: i32, left: i32, edge: i32, own: bool, headshot: bool) {
+            let (y, right) = (96 + 39 * n, W as i32 - 20);
+            self.fill(left..edge, y..y + 34, [70, 150, 130]);
+            if own {
+                for x in left..edge {
+                    let c = if x < left + 60 { YELLOW } else { TEAL };
+                    self.fill(x..x + 1, y..y + 2, c);
+                    self.fill(x..x + 1, y + 32..y + 34, c);
+                }
+                self.fill(left..left + 50, y + 2..y + 32, YELLOW);
+            }
+            self.fill(edge..right, y..y + 34, RED);
+            if headshot {
+                let c = edge - 17;
+                for r in 4..12 {
+                    for (a, b) in [(-r, 0), (r - 1, 0), (0, -r), (0, r - 1)] {
+                        self.fill(c + a..c + a + 1 + (a == 0) as i32, y + 16 + b..y + 17 + b + (b == 0) as i32, [255; 3]);
+                    }
+                }
+                for (a, b) in [(-8, -7), (6, -7), (-8, 6), (6, 6)] {
+                    self.fill(c + a..c + a + 3, y + 16 + b..y + 18 + b, [255; 3]);
+                }
+            }
+        }
+
+        fn read(&self) -> Seen {
+            View {
+                data: &self.0,
+                stride: W * 4,
+                width: W,
+            }
+            .read()
+        }
+    }
+
+    #[test]
+    fn only_lines_of_the_player_count() {
+        for behind in [[20, 24, 30], [150, 120, 90], [90, 130, 200], [250, 250, 250]] {
+            let mut s = Screen::new(behind);
+            s.line(0, 1040, 1300, true, true);
+            s.line(1, 1040, 1300, false, true); // a team mate
+            s.line(2, 1000, 1290, true, false);
+            let seen = s.read();
+            let found: Vec<_> = seen.kills.iter().map(|l| l.headshot).collect();
+            assert_eq!(found, [true, false], "before {behind:?}");
+        }
+        assert!(Screen::new(YELLOW).read().kills.is_empty());
+        assert!(Screen::new(RED).read().kills.is_empty());
+    }
+
+    #[test]
+    fn a_picture_that_is_too_small_is_left_alone() {
+        let v = View {
+            data: &[0; 100],
+            stride: W * 4,
+            width: W,
+        };
+        assert!(v.read().kills.is_empty());
+    }
+
+    fn seen(lines: &[i32]) -> Seen {
+        Seen {
+            kills: lines
+                .iter()
+                .map(|l| Line {
+                    left: 1000 - 20 * l,
+                    edge: 1300 - 10 * l,
+                    headshot: false,
+                })
+                .collect(),
+            ..Seen::default()
+        }
+    }
+
+    #[test]
+    fn five_kills_in_a_round_are_an_ace() {
+        let mut w = Watch::default();
+        let mut all = vec![];
+        for look in 0..60i64 {
+            // A new line every two seconds, each stays for five
+            let lines: Vec<i32> = (0..5).filter(|n| (n * 8..n * 8 + 20).contains(&(look as i32))).collect();
+            all.extend(w.look(look * SECOND / RATE, &seen(&lines)));
+        }
+        let kinds: Vec<_> = all.iter().map(|e| e.kind).filter(|k| *k != Kind::Kill).collect();
+        assert_eq!(kinds, [Kind::Kills(3), Kind::Kills(4), Kind::Ace]);
+        assert_eq!(all.iter().filter(|e| e.kind == Kind::Kill).count(), 5);
+        let ace = all.last().unwrap();
+        assert_eq!((ace.start, ace.time), (SECOND / RATE, 33 * SECOND / RATE));
+    }
+
+    #[test]
+    fn a_line_seen_only_once_is_not_believed() {
+        let mut w = Watch::default();
+        assert!(w.look(0, &seen(&[1])).is_empty());
+        assert!(w.look(SECOND, &seen(&[])).is_empty());
+        assert!(w.look(2 * SECOND, &seen(&[1])).is_empty());
     }
 }

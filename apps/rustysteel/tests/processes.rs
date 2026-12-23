@@ -100,6 +100,28 @@ fn main_survives_a_killed_capture_and_starts_it_again() {
 }
 
 #[test]
+fn an_automatic_clip_gets_its_reason_as_title() {
+    let run = Run::new("auto");
+    let mut c = run.connect();
+    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+        panic!()
+    };
+    config.capture.notify = false; // a test must not be heard
+    c.ask(&Request::SetConfig { config }).unwrap();
+    let clip = run.dir.join("x.mp4").display().to_string();
+    let saved = |title: Option<&str>| Request::ClipSaved {
+        result: Ok(clip.clone()),
+        title: title.map(String::from),
+    };
+    c.ask(&saved(None)).unwrap();
+    assert!(rustysteel_common::clips::notes(&run.dir).is_empty());
+    c.ask(&saved(Some("Ace"))).unwrap();
+    let notes = rustysteel_common::clips::notes(&run.dir);
+    assert!(notes[&clip].auto && notes[&clip].title == "Ace");
+    assert_eq!(status(&mut c).last_clip, Some(Ok(clip)));
+}
+
+#[test]
 fn capture_does_not_outlive_a_killed_main() {
     let mut run = Run::new("orphan");
     let pid = capture_pid(&mut run.connect(), 0);

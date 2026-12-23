@@ -161,8 +161,12 @@ impl Source {
                     Ok(i) => i,
                     Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
                         // The screen changed its mode, or a protected window is shown. It can take a while until it is back.
-                        if let Ok(new) = Duplicate::open(&self.dev, &self.target, self.fps) {
-                            *d = new;
+                        match Duplicate::open(&self.dev, &self.target, self.fps) {
+                            Ok(new) => {
+                                log!("the screen was lost and is back: {e}");
+                                *d = new;
+                            }
+                            Err(_) => std::thread::sleep(Duration::from_millis(5)),
                         }
                         None
                     }
@@ -352,6 +356,8 @@ struct Duplicate {
     held: bool,
     /// Milliseconds to wait for a picture that is about to come
     wait: u32,
+    /// Another window is in front
+    covered: bool,
 }
 
 impl Duplicate {
@@ -381,6 +387,7 @@ impl Duplicate {
             area: d.DesktopCoordinates,
             held: false,
             wait: 500 / fps,
+            covered: false,
         })
     }
 
@@ -402,7 +409,19 @@ impl Duplicate {
 
     unsafe fn next(&mut self, target: &Target) -> Result<Option<Image>> {
         // Never show what else is on the screen.
-        if matches!(target, Target::Window(_)) && !target.in_front() {
+        let covered = matches!(target, Target::Window(_)) && !target.in_front();
+        if covered != self.covered {
+            self.covered = covered;
+            log!(
+                "{}",
+                if covered {
+                    "another window is in front, the picture stands still"
+                } else {
+                    "in front again"
+                }
+            );
+        }
+        if covered {
             return Ok(None);
         }
         let (mut info, mut frame) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
