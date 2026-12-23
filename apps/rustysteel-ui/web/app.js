@@ -1,101 +1,58 @@
-const $ = id => document.getElementById(id);
-let config;
+// The frame: title bar, pages and theme.
+import { icon } from './icons.js';
+import { $, change, invoke, menu, onRefresh, refresh, state, toast } from './ui.js';
+import * as home from './home.js';
+import * as sonar from './sonar.js';
+import * as moments from './moments.js';
+import * as settings from './settings.js';
 
-function problem(text) {
-  $('problem').hidden = !text;
-  $('problem').textContent = text || '';
+const pages = { home, sonar, moments, settings };
+
+export function go(name) {
+  for (const p in pages) $(p).hidden = p !== name;
+  for (const b of document.querySelectorAll('#rail [data-page]')) b.ariaCurrent = b.dataset.page === name ? 'page' : null;
+  localStorage.page = name;
+  pages[name].show?.();
 }
+for (const b of document.querySelectorAll('#rail [data-page]')) b.onclick = () => go(b.dataset.page);
+addEventListener('go', e => { go(e.detail.page); e.detail.then?.(); });
 
-async function ask(request) {
-  const r = await window.__TAURI__.core.invoke('ask', { request });
-  if (r.type === 'error') throw r.message;
-  return r;
+const THEMES = [['', 'Follow Windows', 'system'], ['light', 'Light', 'light'], ['dark', 'Dark', 'dark']];
+function theme(name) {
+  const [value, label, picture] = THEMES.find(t => t[0] === name) || THEMES[0];
+  if ($('theme').dataset.now === picture) return;
+  document.documentElement.dataset.theme = localStorage.theme = value;
+  $('theme').dataset.now = picture;
+  $('theme').replaceChildren(icon(picture), 'Theme');
+  $('theme').ariaLabel = `Theme: ${label}`;
 }
+theme(localStorage.theme || '');
+$('theme').onclick = () => menu($('theme'), THEMES.map(([v, label, picture]) => [label, picture, () => { theme(v); change(c => { c.general.theme = v; }); }, { checked: v === document.documentElement.dataset.theme }]), 'right');
 
-async function refresh() {
-  try {
-    config = (await ask({ type: 'get_config' })).config;
-    const s = (await ask({ type: 'status' })).status;
-    $('autostart').checked = config.general.start_with_windows;
-    $('capture').checked = config.capture.enabled;
-    $('version').textContent = s.version;
-    $('pid').textContent = s.capture_pid ? `running, pid ${s.capture_pid}` : 'not running';
-    $('restarts').textContent = s.capture_restarts;
-    $('game').textContent = s.game || 'no game running';
-    $('clip').textContent = s.last_clip ? s.last_clip.Ok || `failed: ${s.last_clip.Err}` : 'none yet';
-    $('save').disabled = !s.game;
-    fill();
-    window.sonarStatus?.(s.sound);
-    problem(s.sound?.problem && `Sonar's own effect is still on: ${s.sound.problem}`);
-  } catch (e) {
-    problem(`Cannot reach the background process: ${e}`);
-  }
-}
+for (const b of document.querySelectorAll('[data-window]')) b.onclick = () => invoke('window', { action: b.dataset.window });
+$('bar').onmousedown = e => {
+  if (e.button || e.target.closest('button')) return;
+  invoke('window', { action: e.detail === 2 ? 'maximize' : 'drag' });
+};
 
-// One change after the other, or two quick ones would overwrite each other.
-let queue = Promise.resolve();
-const change = edit => queue = queue.then(() => apply(edit));
-async function apply(edit) {
-  try {
-    // Ask again first: the volume knob may have changed the settings since the last look.
-    const next = (await ask({ type: 'get_config' })).config;
-    edit(next);
-    await ask({ type: 'set_config', config: next });
-    await refresh();
-  } catch (e) {
-    await refresh();
-    problem(`Setting not saved: ${e}`);
-  }
-}
-
-$('autostart').onchange = e => change(c => { c.general.start_with_windows = e.target.checked; });
-$('capture').onchange = e => change(c => { c.capture.enabled = e.target.checked; });
-
-// Recording settings and hotkeys
-const captureInputs = document.querySelectorAll('[data-capture]'), keyInputs = document.querySelectorAll('[data-key]');
-function fill() {
-  for (const i of captureInputs) {
-    if (i === document.activeElement) continue;
-    const v = config.capture[i.dataset.capture];
-    if (i.type === 'checkbox') i.checked = v; else i.value = i.dataset.scale ? v / i.dataset.scale : v;
-  }
-  for (const i of keyInputs) if (i !== document.activeElement) { const [a, b] = i.dataset.key.split('.'); i.value = config[a][b] || 'None'; }
-  const c = config.capture;
-  // Picture plus three sound tracks of 192 kbit/s
-  $('clipsize').textContent = `A clip takes about ${Math.round((c.bitrate_kbps + 576) * c.clip_seconds / 8000)} MB.`;
-}
-for (const i of captureInputs) i.onchange = () => change(c => {
-  const k = i.dataset.capture;
-  if (i.type === 'checkbox') c.capture[k] = i.checked;
-  else if (i.type === 'text') c.capture[k] = i.value.trim();
-  else if (i.value !== '') c.capture[k] = Math.round(Math.max(i.min || 0, Math.min(i.max || Infinity, i.value)) * (i.dataset.scale || 1));
+onRefresh(() => {
+  theme(['light', 'dark'].includes(state.config.general.theme) ? state.config.general.theme : '');
+  const game = state.status.game;
+  $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), `Recording ${game}`] : []);
 });
-const NAMES = { Insert: 1, Delete: 1, Home: 1, End: 1, PageUp: 1, PageDown: 1, Pause: 1, PrintScreen: 1 };
-for (const i of keyInputs) {
-  const set = v => { const [a, b] = i.dataset.key.split('.'); i.blur(); change(c => { c[a][b] = v; }); };
-  i.title = 'Click, then press the keys. Backspace clears it.';
-  i.onfocus = () => { i.value = 'Press keys'; };
-  i.onblur = () => config && fill();
-  i.onkeydown = e => {
-    if (e.key === 'Tab') return;
-    e.preventDefault();
-    if (e.key === 'Escape') return i.blur();
-    if (e.key === 'Backspace') return set('');
-    const key = e.code.replace(/^(Key|Digit)/, '');
-    if (!/^([A-Z0-9]|F\d+)$/.test(key) && !NAMES[key]) return;
-    set([e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win', key].filter(Boolean).join('+'));
-  };
-}
+let clip;
+onRefresh(() => {
+  const now = JSON.stringify(state.status.last_clip);
+  if (clip !== undefined && now !== clip && state.status.last_clip) {
+    const { Ok: path, Err: e } = state.status.last_clip;
+    path ? toast('Clip saved', path) : toast('Clip not saved', e, true);
+    moments.show();
+  }
+  clip = now;
+});
+addEventListener('error', e => toast('Something went wrong in the window', e.message, true));
+addEventListener('unhandledrejection', e => toast('Something went wrong in the window', String(e.reason), true));
 
-$('save').onclick = () => ask({ type: 'save_clip' }).then(refresh, e => problem(`Clip not saved: ${e}`));
-
-for (const b of document.querySelectorAll('nav button')) {
-  b.onclick = () => {
-    document.querySelector('nav [aria-current]').removeAttribute('aria-current');
-    b.setAttribute('aria-current', 'page');
-    for (const s of document.querySelectorAll('main section')) s.hidden = s.id !== b.dataset.page;
-  };
-}
-
-refresh();
-setInterval(refresh, 2000);
+go(localStorage.page in pages ? localStorage.page : 'sonar');
+refresh().finally(() => invoke('window', { action: 'show' }));
+setInterval(() => document.hidden || refresh(), 2000);

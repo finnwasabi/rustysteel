@@ -1,6 +1,10 @@
 // Our own icon set on a 24 by 24 grid: one line weight, round ends, class f for the filled parts.
 const SHAPES = {
-  sonar: '<circle class="f" cx="6.5" cy="17.5" r="2.2"/><path d="M6.5 10.8a6.7 6.7 0 0 1 6.7 6.7M6.5 4.5a13 13 0 0 1 13 13"/>',
+  down: '<path d="M6.5 9.5L12 15l5.5-5.5"/>',
+  home: '<path d="M3.5 11.2L12 4l8.5 7.2M6 9.5V19a1.2 1.2 0 0 0 1.2 1.2h9.6A1.2 1.2 0 0 0 18 19V9.5M9.8 20v-5.5h4.4V20"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  filter: '<path d="M4 7h16M7 12h10M10 17h4"/>',
+  sonar: '<circle class="f" cx="12" cy="12" r="2.2"/><path d="M7.9 7.9a5.8 5.8 0 0 0 0 8.2M16.1 7.9a5.8 5.8 0 0 1 0 8.2M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/>',
   moments: '<path d="M12 2.9l7.9 4.55v9.1L12 21.1l-7.9-4.55v-9.1z"/><path class="f" d="M10.2 8.7v6.6l5.3-3.3z"/>',
   settings: '<path d="M10.1 5.2L10.4 2.7L13.6 2.7L13.9 5.2L15.5 5.8L17.4 4.3L19.7 6.6L18.2 8.5L18.8 10.1L21.3 10.4L21.3 13.6L18.8 13.9L18.2 15.5L19.7 17.4L17.4 19.7L15.5 18.2L13.9 18.8L13.6 21.3L10.4 21.3L10.1 18.8L8.5 18.2L6.6 19.7L4.3 17.4L5.8 15.5L5.2 13.9L2.7 13.6L2.7 10.4L5.2 10.1L5.8 8.5L4.3 6.6L6.6 4.3L8.5 5.8z"/><circle cx="12" cy="12" r="2.9"/>',
   master: '<path d="M5 3.5v5M5 14.5v6M12 3.5v8.5M12 18v2.5M19 3.5v2M19 11.5v9M2.7 11.5h4.6M9.7 15h4.6M16.7 8.5h4.6"/>',
@@ -48,6 +52,7 @@ export function icon(name) {
   s.setAttribute('viewBox', '0 0 24 24');
   s.setAttribute('class', 'icon');
   s.setAttribute('aria-hidden', 'true');
+  if (!SHAPES[name]) throw new Error(`no icon ${name}`);
   s.innerHTML = SHAPES[name];
   return s;
 }

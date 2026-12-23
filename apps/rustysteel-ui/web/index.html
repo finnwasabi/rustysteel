@@ -10,7 +10,7 @@
 </head>
 <body>
 <header id="bar">
-  <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.400 5.800A9.700 9.700 0 1 0 21.700 12H17M15.200 9.300A4.200 4.200 0 1 0 16.200 12h-4"/></svg>
+  <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 5.8A9.7 9.7 0 1 0 21.7 12H17M15.2 9.3A4.2 4.2 0 1 0 16.2 12h-4"/></svg>
   <strong>RustySteel</strong>
   <span id="live"></span>
   <button class="plain" data-window="minimize" data-icon="minimize" aria-label="Minimise"></button>
@@ -18,12 +18,14 @@
   <button class="plain" data-window="close" data-icon="close" aria-label="Close"></button>
 </header>
 <nav id="rail" aria-label="Main">
-  <button data-page="sonar" data-icon="sonar" aria-current="page">Sonar</button>
+  <button data-page="home" data-icon="home">Home</button>
+  <button data-page="sonar" data-icon="sonar">Sonar</button>
   <button data-page="moments" data-icon="moments">Moments</button>
   <button id="theme" aria-label="Theme"></button>
   <button data-page="settings" data-icon="settings">Settings</button>
 </nav>
 <main>
+  <section id="home" hidden></section>
   <section id="sonar">
     <div class="head"><h1>Sonar</h1></div>
     <div class="tabrow"><div id="tabs" role="tablist" aria-label="Channels"></div><button class="square" id="sonarmenu" data-icon="menu" aria-label="Sonar menu"></button></div>

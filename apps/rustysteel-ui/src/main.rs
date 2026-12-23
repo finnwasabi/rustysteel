@@ -77,6 +77,11 @@ fn open_folder(folder: &str) -> Result<(), String> {
     text(library::open_folder(folder))
 }
 
+#[tauri::command(async)]
+fn program_icon(path: &str) -> Result<tauri::ipc::Response, String> {
+    text(library::icon(path)).map(tauri::ipc::Response::new)
+}
+
 /// The buttons of our own title bar
 #[tauri::command]
 fn window(window: WebviewWindow, action: &str) -> Result<(), String> {
@@ -121,6 +126,7 @@ fn main() {
             delete_clip,
             reveal_clip,
             open_folder,
+            program_icon,
             window
         ])
         .run(tauri::generate_context!());

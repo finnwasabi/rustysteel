@@ -16,15 +16,19 @@ use windows::{
     core::{Interface, HSTRING, PCWSTR},
     Win32::{
         Foundation::{PROPERTYKEY, SIZE},
-        Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS},
+        Graphics::Gdi::{
+            DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BITMAPV4HEADER, BI_BITFIELDS,
+            DIB_RGB_COLORS, HBITMAP,
+        },
         Storage::{EnhancedStorage::*, FileSystem::GetDiskFreeSpaceExW},
         System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
         UI::Shell::{
             FileOperation, IFileOperation, IShellItem, IShellItemImageFactory,
             PropertiesSystem::{IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT},
-            SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SIIGBF_BIGGERSIZEOK,
-            SIIGBF_THUMBNAILONLY,
+            SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SIIGBF,
+            SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
         },
+        UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO},
     },
 };
 
@@ -301,15 +305,51 @@ fn video(path: &Path, range: Option<&str>) -> io::Result<tauri::http::Result<Res
 
 /// The picture that Explorer shows, which Windows keeps in its own cache, as a BMP file
 fn thumb(path: &Path) -> io::Result<Vec<u8>> {
+    picture(path, SIZE { cx: 640, cy: 360 }, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)
+}
+
+/// The icon of a program, as a BMP file that can be seen through
+pub fn icon(path: &str) -> io::Result<Vec<u8>> {
+    let path = Path::new(path);
+    if !path.is_absolute() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return Err(io::Error::other("not a program"));
+    }
+    // Asked for one size, Windows takes the best picture inside the program and scales it.
+    let mut icons = [HICON::default()];
+    let mut name = [0u16; 260];
+    let path = wide(path);
+    name.get_mut(..path.len())
+        .ok_or_else(|| io::Error::other("path too long"))?
+        .copy_from_slice(&path);
+    // SAFETY: the name ends with a zero. The icon and both of its bitmaps are released here.
+    unsafe {
+        if PrivateExtractIconsW(&name, 0, 96, 96, Some(&mut icons), None, 0) != 1 || icons[0].is_invalid() {
+            return Err(io::Error::other("no icon"));
+        }
+        let mut parts = ICONINFO::default();
+        let got = GetIconInfo(icons[0], &mut parts);
+        let _ = DestroyIcon(icons[0]);
+        got?;
+        let _ = DeleteObject(parts.hbmMask.into());
+        to_bmp(parts.hbmColor, true)
+    }
+}
+
+fn picture(path: &Path, size: SIZE, how: SIIGBF) -> io::Result<Vec<u8>> {
     let _com = Com::new()?;
     // SAFETY: the path ends with a zero. The bitmap and the screen DC are released below, and the buffer has the size that the
     // header promises.
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None)?;
-        let size = SIZE { cx: 640, cy: 360 };
-        let picture = item
-            .cast::<IShellItemImageFactory>()?
-            .GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)?;
+        let picture = item.cast::<IShellItemImageFactory>()?.GetImage(size, how)?;
+        to_bmp(picture, false)
+    }
+}
+
+/// Writes a BMP file into memory and releases the bitmap. With `clear` it can be seen through.
+fn to_bmp(picture: HBITMAP, clear: bool) -> io::Result<Vec<u8>> {
+    // SAFETY: the buffer has the size that the header promises, and the screen DC is released.
+    unsafe {
         let mut b = BITMAP::default();
         GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some((&raw mut b).cast()));
         let bytes = b.bmWidth as usize * b.bmHeight as usize * 4;
@@ -325,7 +365,7 @@ fn thumb(path: &Path) -> io::Result<Vec<u8>> {
             },
             ..Default::default()
         };
-        let start = 14 + size_of::<BITMAPINFOHEADER>();
+        let start = 14 + size_of::<BITMAPV4HEADER>();
         let mut out = vec![0u8; start + bytes];
         let screen = GetDC(None);
         let lines = GetDIBits(
@@ -346,8 +386,22 @@ fn thumb(path: &Path) -> io::Result<Vec<u8>> {
         let total = out.len() as u32;
         out[2..6].copy_from_slice(&total.to_le_bytes());
         out[10..14].copy_from_slice(&(start as u32).to_le_bytes());
-        info.bmiHeader.biClrUsed = 0;
-        let header = std::slice::from_raw_parts((&raw const info.bmiHeader).cast::<u8>(), size_of::<BITMAPINFOHEADER>());
+        let header = BITMAPV4HEADER {
+            bV4Size: size_of::<BITMAPV4HEADER>() as u32,
+            bV4Width: b.bmWidth,
+            bV4Height: b.bmHeight,
+            bV4Planes: 1,
+            bV4BitCount: 32,
+            bV4V4Compression: BI_BITFIELDS,
+            bV4SizeImage: bytes as u32,
+            bV4RedMask: 0xff_0000,
+            bV4GreenMask: 0xff00,
+            bV4BlueMask: 0xff,
+            bV4AlphaMask: if clear { 0xff00_0000 } else { 0 },
+            bV4CSType: 0x7352_4742, // sRGB
+            ..Default::default()
+        };
+        let header = std::slice::from_raw_parts((&raw const header).cast::<u8>(), size_of::<BITMAPV4HEADER>());
         out[14..start].copy_from_slice(header);
         Ok(out)
     }
