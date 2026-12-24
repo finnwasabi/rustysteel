@@ -6,6 +6,13 @@ pub const BINS: usize = TAPS / 2 + 1;
 const STEP: usize = 5;
 const RING: usize = 360 / STEP;
 const RATE: f64 = 48_000.0;
+const LONG: usize = TAPS * 8;
+/// Hz between which an aligned head loses the delay between the ears
+const TIMED: (f64, f64) = (1050.0, 3000.0);
+/// Samples by which the treble of an aligned head comes later than on average at the near ear. What the far ear gets
+/// ahead of time needs that room.
+const LATER: f64 = 5.0;
+const REPAIRS: usize = 2;
 static DATA: &[u8] = include_bytes!("../../../assets/hrtf/sadie2.bin");
 
 const NAME: usize = 8;
@@ -24,6 +31,8 @@ struct Ear {
 #[derive(Clone)]
 pub struct Head {
     ring: Vec<[Ear; 2]>,
+    /// The delay in the treble for both ears and all directions, and how far ahead of time a filter may begin
+    common: Option<(f64, f64)>,
 }
 
 /// What a sound from one direction becomes at one ear: a delay in samples, then a minimum phase filter.
@@ -67,7 +76,25 @@ impl Head {
                 .iter()
                 .map(|d| [ear(&d[..EAR]), ear(&d[EAR..])])
                 .collect(),
+            common: None,
         })
+    }
+
+    /// Moves the ears apart, or together below 1: the time between them grows as with a larger head, levels stay.
+    pub fn resize(&mut self, scale: f64) {
+        // Exactly as measured at 1, without rounding.
+        for ears in self.ring.iter_mut().filter(|_| scale != 1.0) {
+            let middle = (ears[0].delay + ears[1].delay) / 2.0;
+            ears.iter_mut().for_each(|e| e.delay = middle + (e.delay - middle) * scale);
+        }
+    }
+
+    /// From now on `paths` has the measured delays up to `TIMED.0` only. Above, they turn into one that is common to both
+    /// ears and all directions, see `aligned`. `ahead`: whole samples that are free before the sound.
+    pub fn align(&mut self, ahead: f64) {
+        let near = self.ring.iter().map(|e| e[0].delay.min(e[1].delay)).sum::<f64>() / RING as f64;
+        // A whole number, so that nothing rings in the highest treble.
+        self.common = Some((near.round() + LATER, ahead));
     }
 
     /// Makes both sides the mean of what was measured. No head is the same on both sides, and what is in the middle of the
@@ -187,9 +214,15 @@ impl Head {
     }
 
     pub fn paths(&self, angle: f64) -> [Path; 2] {
-        self.at(angle).map(|e| Path {
-            delay: e.delay,
-            filter: minimum_phase(&e.level),
+        self.at(angle).map(|e| match self.common {
+            Some((common, ahead)) => Path {
+                delay: -ahead,
+                filter: aligned(&e, common, ahead),
+            },
+            None => Path {
+                delay: e.delay,
+                filter: minimum_phase(&e.level),
+            },
         })
     }
 }
@@ -212,10 +245,70 @@ fn smooth(level: &[f64; BINS]) -> [f64; BINS] {
     })
 }
 
-/// Filter with these levels (dB) and the shortest possible delay, through the real cepstrum.
-/// Worked out on a longer transform, so that deep notches do not wrap around in time.
+/// Filter with these levels (dB) and the shortest possible delay
 fn minimum_phase(level: &[f64; BINS]) -> Vec<f64> {
-    const LONG: usize = TAPS * 8;
+    shorten(shortest(level), TAPS)
+}
+
+/// Filter for one ear with its measured delay in the bass and the middle, and `common` in the treble. The first sample is
+/// `ahead` before the start of time.
+///
+/// A sound between two virtual speakers reaches each ear twice, and where it comes at different times the two cancel each
+/// other out. In the treble the ear does not follow the wave and judges sides by level, so there the delays can go (as in
+/// Zaunschirm, Schörkhuber and Höldrich, Binaural rendering of Ambisonic signals by HRIR time alignment, 2018). They
+/// leave the delay after that frozen as an angle, which is about half a turn between front left and right and would keep
+/// them apart in all of the treble. Here it goes to the nearest whole turn, so everything adds up again.
+fn aligned(ear: &Ear, common: f64, ahead: f64) -> Vec<f64> {
+    let turn = |bin: usize, delay: f64| std::f64::consts::TAU * bin as f64 / LONG as f64 * delay;
+    let mut more = ear.delay - common;
+    // Counted from an ear that has no delay, or the far one would change its mind too late.
+    let turns = ((more + LATER) * TIMED.0 / RATE + 0.6).floor() * std::f64::consts::TAU;
+    let make = |level: &[f64; BINS], more: f64| {
+        let mut spectrum = shortest(level);
+        for (i, s) in spectrum.iter_mut().enumerate() {
+            let hertz = i as f64 * RATE / LONG as f64;
+            let along = ((hertz / TIMED.0).ln() / (TIMED.1 / TIMED.0).ln()).clamp(0.0, 1.0);
+            let keep = 0.5 + 0.5 * (std::f64::consts::PI * along).cos();
+            *s *= Complex::from_polar(1.0, -turn(i, more * keep + common + ahead) - turns * (1.0 - keep));
+        }
+        let mut h = shorten(spectrum, TAPS * 2);
+        // What would come even earlier is cut off, softly.
+        for (i, h) in h.iter_mut().take(8).enumerate() {
+            *h *= 0.5 - 0.5 * (std::f64::consts::PI * (i as f64 + 0.5) / 8.0).cos();
+        }
+        h
+    };
+    // That costs the far ear some level and moves its bass, so both are put right again.
+    let wanted = shortest(&ear.level);
+    let mut level = ear.level;
+    for _ in 0..REPAIRS {
+        let got = transform(&make(&level, more));
+        let lost = smooth(&std::array::from_fn(|b| ear.level[b] - 20.0 * got[b * 8].norm().max(1e-9).log10()));
+        level.iter_mut().zip(lost).for_each(|(l, x)| *l += x);
+        let (mut early, mut all) = (0.0, 0.0);
+        for i in 13..43 {
+            // 300 to 1000 Hz
+            let c = got[i] * wanted[i].conj() * Complex::from_polar(1.0, turn(i, ear.delay + ahead));
+            early += c.im * turn(i, 1.0);
+            all += c.norm() * turn(i, 1.0).powi(2);
+        }
+        more += early / all;
+    }
+    make(&level, more)
+}
+
+fn transform(h: &[f64]) -> Vec<Complex<f64>> {
+    let to = RealFftPlanner::<f64>::new().plan_fft_forward(LONG);
+    let mut time = vec![0.0; LONG];
+    time[..h.len()].copy_from_slice(h);
+    let mut spectrum = to.make_output_vec();
+    to.process(&mut time, &mut spectrum).expect("sizes match");
+    spectrum
+}
+
+/// Spectrum with these levels and the shortest possible delay, through the real cepstrum.
+/// Worked out on a longer transform, so that deep notches do not wrap around in time.
+fn shortest(level: &[f64; BINS]) -> Vec<Complex<f64>> {
     let mut plan = RealFftPlanner::<f64>::new();
     let (to, from) = (plan.plan_fft_forward(LONG), plan.plan_fft_inverse(LONG));
     let per_db = std::f64::consts::LN_10 / 20.0;
@@ -242,13 +335,21 @@ fn minimum_phase(level: &[f64; BINS]) -> Vec<f64> {
     for s in &mut spectrum {
         *s = s.exp();
     }
+    spectrum
+}
+
+/// The first `taps` samples of what has this spectrum, with a soft end
+fn shorten(mut spectrum: Vec<Complex<f64>>, taps: usize) -> Vec<f64> {
+    let from = RealFftPlanner::<f64>::new().plan_fft_inverse(LONG);
+    let mut time = vec![0.0; LONG];
+    let scale = 1.0 / LONG as f64;
     // Real signals have no imaginary part at the ends, rounding may leave a trace.
     spectrum[0].im = 0.0;
     spectrum[LONG / 2].im = 0.0;
     from.process(&mut spectrum, &mut time).expect("sizes match");
-    time.truncate(TAPS);
+    time.truncate(taps);
     for (i, t) in time.iter_mut().enumerate() {
-        let left = (TAPS - i) as f64 / 32.0;
+        let left = (taps - i) as f64 / 32.0;
         *t *= scale
             * if left < 1.0 {
                 0.5 - 0.5 * (std::f64::consts::PI * left).cos()

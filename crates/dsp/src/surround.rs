@@ -51,7 +51,12 @@ pub struct Settings {
     pub neutral: f64,
     /// For two real speakers in front instead of headphones, see `speakers`.
     pub speakers: bool,
+    /// Size of the listener's head against the measured one, `SIZES`. Only for headphones.
+    pub size: f64,
 }
+
+/// Smallest and largest `Settings::size`
+pub const SIZES: (f64, f64) = (0.9, 1.1);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -63,6 +68,7 @@ impl Default for Settings {
             emphasis: 0.4,
             neutral: 1.0,
             speakers: false,
+            size: 1.0,
         }
     }
 }
@@ -88,7 +94,8 @@ impl Settings {
 type Spectrum = [Complex32; SPECTRUM];
 /// Quieter than this is silence when it comes to telling stereo from surround, -90 dB.
 const FAINT: f32 = 3e-5;
-/// Blocks of silence in all other channels until two channels count as stereo, 3 s. A game has pauses.
+/// Blocks of silence in all channels until surround may turn into stereo again, 3 s. While anything plays, the front would
+/// change its sound for no reason that one can hear.
 const CALM: usize = 563;
 
 /// Everything the audio thread needs, worked out ahead of time on another thread.
@@ -202,19 +209,35 @@ pub(crate) fn energy<'a>(h: impl IntoIterator<Item = &'a Vec<f64>>) -> f64 {
     h.into_iter().flatten().map(|x| x * x).sum()
 }
 
+/// The chosen head, the same on both sides and without colour
+fn listener(s: &Settings) -> Option<Head> {
+    let mut head = Head::load(&s.head)?;
+    head.mirror();
+    if s.size.is_finite() {
+        head.resize(s.size.clamp(SIZES.0, SIZES.1));
+    }
+    head.neutralise(s.emphasis, s.neutral);
+    Some(head)
+}
+
 /// Impulse response from every speaker to both ears, or to both real speakers.
 pub fn responses(s: &Settings) -> Option<Vec<[Vec<f64>; 2]>> {
     if s.speakers {
         return crate::speakers::responses(s);
     }
-    let mut head = Head::load(&s.head)?;
-    head.mirror();
-    head.neutralise(s.emphasis, s.neutral);
+    let head = listener(s)?;
     let mut front = head.clone();
     let angle = (s.angles[0].abs() + s.angles[1].abs()) / 2.0;
-    if angle <= WIDEST && s.neutral > 0.0 {
-        // Flat for unrelated sound is not flat for a voice in the middle. The best that one filter can do lies between.
+    let pair = angle <= WIDEST && s.neutral > 0.0;
+    if pair {
         front.part(angle, 2.9);
+    }
+    // The room keeps all its times. Its sounds are not alike, so nothing cancels out there.
+    let mut direct = head.clone();
+    direct.align(START);
+    front.align(START);
+    if pair {
+        // Flat for unrelated sound is not flat for a voice in the middle. The best that one filter can do lies between.
         front.colour(&front.agreement(angle), -MIDDLE * s.neutral);
     }
     let mut all: Vec<[Vec<f64>; 2]> = vec![];
@@ -226,7 +249,7 @@ pub fn responses(s: &Settings) -> Option<Vec<[Vec<f64>; 2]>> {
                 add_delayed(o, &h, START, std::f64::consts::FRAC_1_SQRT_2);
             }
         } else {
-            let head = if c < 2 { &front } else { &head };
+            let head = if c < 2 { &front } else { &direct };
             for (o, p) in out.iter_mut().zip(head.paths(*angle)) {
                 add_delayed(o, &p.filter, START + p.delay, 1.0);
             }
@@ -266,9 +289,7 @@ pub fn stereo(s: &Settings) -> Option<[[Vec<f64>; 2]; 2]> {
     if s.speakers || s.angles[0].min(-s.angles[1]) < 0.0 || s.angles[0].max(-s.angles[1]) > WIDEST {
         return None;
     }
-    let mut head = Head::load(&s.head)?;
-    head.mirror();
-    head.neutralise(s.emphasis, s.neutral);
+    let head = listener(s)?;
     Some([0, 1].map(|c| {
         let mut out = around(&head, s, c).unwrap_or_else(|| [vec![0.0; LENGTH], vec![0.0; LENGTH]]);
         let late = START + head.paths(s.angles[c])[c].delay;
@@ -375,6 +396,8 @@ pub struct Surround {
     waiting: Option<Arc<Filters>>,
     /// Blocks since there was sound in any other channel than the front left and right
     calm: usize,
+    /// Blocks since there was sound in any channel
+    still: usize,
     /// Last block and the current one, per channel
     input: Vec<[f32; BLOCK * 2]>,
     at: usize,
@@ -401,6 +424,7 @@ impl Surround {
             next: None,
             waiting: None,
             calm: CALM + 1,
+            still: CALM + 1,
             input: vec![[0.0; BLOCK * 2]; CHANNELS],
             at: 0,
             silent: [QUIET; CHANNELS],
@@ -423,6 +447,7 @@ impl Surround {
     pub fn restart(&mut self, filters: Arc<Filters>) {
         self.now = Bank { filters, stereo: true };
         self.calm = CALM + 1;
+        self.still = CALM + 1;
         self.next = None;
         self.waiting = None;
         self.input.fill([0.0; BLOCK * 2]);
@@ -440,8 +465,9 @@ impl Surround {
     /// Instead of `process` for silence while `at_rest`
     pub fn wait(&mut self, frames: usize) {
         self.calm += frames.div_ceil(BLOCK);
+        self.still += frames.div_ceil(BLOCK);
         // Nobody hears it change now.
-        self.now.stereo |= self.calm > CALM;
+        self.now.stereo |= self.still > CALM;
     }
 
     /// `input` and `output` have the same number of frames, any number.
@@ -459,8 +485,11 @@ impl Surround {
                 if peak > 0.0 {
                     self.silent[c] = 0;
                 }
-                if peak > FAINT && c >= 2 {
-                    self.calm = 0;
+                if peak > FAINT {
+                    self.still = 0;
+                    if c >= 2 {
+                        self.calm = 0;
+                    }
                 }
             }
             if self.vector {
@@ -535,13 +564,14 @@ impl Surround {
     fn turn<const F: bool>(&mut self) {
         // Fades start and end here only. Their lengths are whole numbers of blocks.
         self.calm += 1;
+        self.still += 1;
         if let Some(f) = self.next.take_if(|f| f.at >= f.length) {
             self.now = f.to;
         }
         if self.next.is_none() {
             let other = self.waiting.take().filter(|f| !Arc::ptr_eq(f, &self.now.filters));
             // The other channels sound the same in both, so nothing of them is lost while the front still changes.
-            let stereo = self.calm > CALM;
+            let stereo = if self.now.stereo { self.calm > CALM } else { self.still > CALM };
             if other.is_some() || stereo != self.now.stereo {
                 let length = if other.is_some() { FADE } else { SLOW };
                 let filters = other.unwrap_or_else(|| self.now.filters.clone());
@@ -656,7 +686,7 @@ fn add_product_fast(sum: &mut Spectrum, x: &Spectrum, h: &Spectrum) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::measure::{colour, decay, delay, loudness, range, sides};
+    use crate::measure::{colour, decay, loudness, range, sides, smooth, spectrum};
 
     fn noise(n: usize) -> Vec<[f32; CHANNELS]> {
         let mut s = 1u32;
@@ -684,6 +714,148 @@ mod tests {
         y
     }
 
+    /// How much later the right ear hears it, in microseconds, from 300 to `top` Hz
+    fn delay(h: &[Vec<f64>; 2], top: f64) -> f64 {
+        use realfft::num_complex::Complex64;
+        let f = h.each_ref().map(|h| spectrum(h));
+        let bins = 2.0 * (f[0].len() - 1) as f64;
+        let bin = |hz: f64| (hz * bins / RATE) as usize;
+        let cross: Vec<(f64, Complex64)> = (bin(300.0)..bin(top))
+            .map(|b| (-std::f64::consts::TAU * b as f64 / bins, f[0][b] * f[1][b].conj()))
+            .collect();
+        let at = |t: f64| cross.iter().map(|(w, c)| (c * Complex64::from_polar(1.0, w * t)).re).sum::<f64>();
+        let best = (-1000..=1000).map(|i| i as f64 / 20.0).max_by(|a, b| at(*a).total_cmp(&at(*b)));
+        best.unwrap() / RATE * 1e6
+    }
+
+    /// The speakers without a room as they were before `Head::align`, with the measured delay at all frequencies
+    fn unaligned(s: &Settings) -> Vec<[Vec<f64>; 2]> {
+        let head = listener(s).unwrap();
+        let mut front = head.clone();
+        front.part(30.0, 2.9);
+        front.colour(&front.agreement(30.0), -MIDDLE);
+        let mut all = responses(&Settings { room: None, ..s.clone() }).unwrap();
+        for (c, h) in all.iter_mut().enumerate().filter(|(c, _)| *c != LFE) {
+            for (o, p) in h.iter_mut().zip(if c < 2 { &front } else { &head }.paths(s.angles[c])) {
+                o.fill(0.0);
+                add_delayed(o, &p.filter, START + p.delay, 1.0);
+            }
+        }
+        all
+    }
+
+    /// Mean of `f` over all heads, for the speakers now and before `Head::align`
+    fn heads<const N: usize>(f: impl Fn(&[[Vec<f64>; 2]], &[[Vec<f64>; 2]]) -> [f64; N]) -> ([f64; N], [f64; N]) {
+        let mut mean = ([0.0; N], [0.0; N]);
+        for head in crate::head::names() {
+            let s = Settings {
+                head,
+                room: None,
+                ..Settings::default()
+            };
+            let (new, old) = (responses(&s).unwrap(), unaligned(&s));
+            mean.0.iter_mut().zip(f(&new, &old)).for_each(|(m, x)| *m += x / 20.0);
+            mean.1.iter_mut().zip(f(&old, &old)).for_each(|(m, x)| *m += x / 20.0);
+        }
+        mean
+    }
+
+    /// Deviation from its own mean in dB, 300 Hz to 12 kHz
+    fn uneven(level: &[f64]) -> f64 {
+        let x = &level[19..84];
+        let mean = x.iter().sum::<f64>() / x.len() as f64;
+        (x.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    }
+
+    /// The same sound on two speakers against unrelated sound on them, in dB for both ears together
+    fn between(h: &[[Vec<f64>; 2]], a: usize, b: usize) -> Vec<f64> {
+        let f = [a, b].map(|c| h[c].each_ref().map(|h| spectrum(h)));
+        let same = smooth(|k| (0..2).map(|e| (f[0][e][k] + f[1][e][k]).norm_sqr()).sum());
+        let other = smooth(|k| f.iter().flatten().map(|f| f[k].norm_sqr()).sum());
+        same.iter().zip(other).map(|(s, o)| s - o).collect()
+    }
+
+    #[test]
+    fn sounds_between_speakers_do_not_cancel_out() {
+        // Front left and centre, front and side, side and back, both fronts, both backs
+        for (what, a, b) in [("15", 0, 2), ("60", 0, 6), ("120", 6, 4), ("front", 0, 1), ("back", 4, 5)] {
+            let (new, old) = heads(|h, _| {
+                let x = between(h, a, b);
+                [uneven(&x), range(&x[19..84]).0]
+            });
+            println!("{what}: {:.2} dB rms, deepest {:.1}; before {:.2}, {:.1}", new[0], new[1], old[0], old[1]);
+            assert!(new[0] < 1.3 && new[1] > -1.5, "{what}: {new:?}");
+            assert!(new[0] < old[0] && new[1] > old[1], "{what}: {new:?} was {old:?}");
+        }
+    }
+
+    #[test]
+    fn single_speakers_keep_their_time_and_level() {
+        for (c, angle) in [(0, 30), (6, 90), (4, 150)] {
+            let (mut late, mut most, mut higher) = (0f64, 0f64, 0f64);
+            for head in crate::head::names() {
+                let s = Settings {
+                    head,
+                    room: None,
+                    ..Settings::default()
+                };
+                let (h, old) = (&responses(&s).unwrap()[c], &unaligned(&s)[c]);
+                let apart = |top: f64| (delay(h, top) - delay(old, top)).abs();
+                late = late.max(apart(1000.0));
+                higher = higher.max(apart(1500.0));
+                let off: Vec<f64> = sides(h).iter().zip(sides(old)).map(|(a, b)| (a - b).abs()).collect();
+                most = most.max(range(&off).1);
+            }
+            println!("{angle} degrees, worst head: {late:.0} us up to 1 kHz, {higher:.0} us up to 1.5 kHz, {most:.2} dB between the ears");
+            assert!(late < 5.0 && higher < 80.0 && most < 0.7, "{angle} degrees");
+        }
+    }
+
+    #[test]
+    fn nothing_rings_ahead_of_the_sound() {
+        // The near ear starts about 6 samples after `START`, so nothing at all can come more than 0.4 ms early.
+        let early = |h: &[[Vec<f64>; 2]]| {
+            let one = |h: &[Vec<f64>; 2]| h.iter().flat_map(|h| &h[..START as usize]).map(|x| x * x).sum::<f64>() / energy(h);
+            10.0 * h.iter().map(one).fold(0.0, f64::max).log10()
+        };
+        let (new, old) = heads(|h, _| [early(h)]);
+        println!("{new:.1?} dB in the first {START} samples, before {old:.1?}");
+        assert!(new[0] < -20.0);
+    }
+
+    #[test]
+    fn a_larger_head_has_more_time_between_the_ears() {
+        let with = |size: f64| {
+            responses(&Settings {
+                size,
+                room: None,
+                ..Settings::default()
+            })
+            .unwrap()
+        };
+        let [small, same, large, huge] = [0.9, 1.0, 1.1, 5.0].map(with);
+        for c in [0, 4, 6] {
+            let [a, b] = [&small, &large].map(|h| delay(&h[c], 1000.0) / delay(&same[c], 1000.0));
+            assert!((0.88..0.95).contains(&a) && (1.05..1.12).contains(&b), "channel {c}: {a} {b}");
+        }
+        assert_eq!(large, huge);
+    }
+
+    #[test]
+    fn aligned_speakers_have_no_more_colour() {
+        let (new, old) = heads(|h, _| {
+            let c = colour(h);
+            [
+                uneven(&c.centre.concat()[..88]),
+                uneven(&c.around),
+                uneven(&c.middle[0]),
+                uneven(&c.wide[0]),
+            ]
+        });
+        println!("centre, around, middle, wide: {new:.2?}, before {old:.2?}");
+        assert!(new[0] < 0.1 && new[1] < old[1] + 0.05 && new[2] < old[2] && new[3] < old[3]);
+    }
+
     /// Every head, with the room as loud as in the presets that come with Sonar
     #[test]
     fn spatial_sound_has_no_colour_and_keeps_its_directions() {
@@ -708,12 +880,12 @@ mod tests {
             // Times and levels between the ears are those of the measured head, but for the room and the first 1.8 kHz.
             let mut raw = Head::load(&head).unwrap();
             raw.mirror();
-            for (c, angle, most) in [(0, 30.0, 25.0), (4, 150.0, 15.0), (6, 90.0, 10.0)] {
+            for (c, angle, most) in [(0, 30.0, 35.0), (4, 150.0, 15.0), (6, 90.0, 10.0)] {
                 let mut want = [vec![0.0; LENGTH], vec![0.0; LENGTH]];
                 for (o, p) in want.iter_mut().zip(raw.paths(angle)) {
                     add_delayed(o, &p.filter, START + p.delay, 1.0);
                 }
-                let (got, real) = (delay(&h[c]), delay(&want));
+                let (got, real) = (delay(&h[c], 1000.0), delay(&want, 1000.0));
                 assert!((got - real).abs() < most, "{head}, {angle} degrees: {got} us, measured {real} us");
                 let off = sides(&h[c]).iter().zip(sides(&want)).map(|(a, b)| (a - b).abs()).sum::<f64>() / 88.0;
                 assert!(off < 2.0, "{head}, {angle} degrees: ears differ by {off} dB more or less than measured");
@@ -757,7 +929,9 @@ mod tests {
         let play = |back: bool| -> Vec<[f32; 2]> {
             let x: Vec<[f32; CHANNELS]> = (0..seconds * 48000)
                 .map(|i| {
-                    let v = (i as f32 * 0.05).sin() * 0.2;
+                    // A pause of 3.5 s
+                    let on = !(144000..312000).contains(&i);
+                    let v = if on { (i as f32 * 0.05).sin() * 0.2 } else { 0.0 };
                     let mut x = [v, v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                     if back && (48000..96000).contains(&i) {
                         // Only just loud enough to count, so that all that changes is the front
@@ -770,12 +944,56 @@ mod tests {
         };
         let (plain, both) = (play(false), play(true));
         let step = |y: &[[f32; 2]]| y.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0f32, f32::max);
-        assert!(step(&both[4800..]) < step(&plain[4800..]) * 1.3, "{} {}", step(&both), step(&plain));
+        let playing = 4800..140000;
+        assert!(
+            step(&both[playing.clone()]) < step(&plain[playing.clone()]) * 1.3,
+            "{} {}",
+            step(&both[playing.clone()]),
+            step(&plain[playing])
+        );
         assert_eq!(plain[..48000], both[..48000]);
         let different = |r: std::ops::Range<usize>| r.map(|i| (plain[i][0] - both[i][0]).abs()).fold(0f32, f32::max);
         assert!(different(60000..70000) > 1e-3, "it never became surround");
-        assert!(different(130000..150000) > 1e-3, "a short pause is no reason to change");
-        assert!(different((seconds - 1) * 48000..seconds * 48000) < 1e-5, "it never became stereo again");
+        assert_eq!(plain[312000..], both[312000..], "a pause makes it stereo again");
+    }
+
+    #[test]
+    fn the_front_keeps_its_sound_when_the_other_channels_pause() {
+        let f = Arc::new(Filters::new(&Settings::default()).unwrap());
+        let mut x = noise(12 * 48000);
+        for (i, x) in x.iter_mut().enumerate() {
+            x[2..].fill(0.0);
+            x[4] = if i % 2 == 0 { 4e-5 } else { -4e-5 };
+        }
+        let always = run(&mut Surround::new(f.clone()), &x, &[480]);
+        // Surround for the first second only, then ten more of the front alone
+        x[48000..].iter_mut().for_each(|x| x[4] = 0.0);
+        let once = run(&mut Surround::new(f), &x, &[480]);
+        let most = always.iter().zip(&once).map(|(a, b)| (a[0] - b[0]).abs()).fold(0f32, f32::max);
+        assert!(most < 1e-4, "the front changed by {most}");
+    }
+
+    #[test]
+    #[ignore = "speed"]
+    fn speed() {
+        let f = Arc::new(Filters::new(&Settings::default()).unwrap());
+        for channels in [2, CHANNELS] {
+            let mut x = noise(480);
+            x.iter_mut().for_each(|x| x[channels..].fill(0.0));
+            let (mut s, mut y) = (Surround::new(f.clone()), vec![[0f32; 2]; 480]);
+            let mut each: Vec<f64> = (0..10000)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    s.process(&x, &mut y);
+                    t.elapsed().as_secs_f64() * 1e6
+                })
+                .collect();
+            each.sort_by(f64::total_cmp);
+            println!("{channels} channels: {:.1} us for 10 ms", each[5000]);
+        }
+        let t = std::time::Instant::now();
+        std::hint::black_box(Filters::new(&Settings::default()));
+        println!("filters: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     }
 
     #[test]
@@ -860,7 +1078,9 @@ mod tests {
         let h = responses(&Settings::default()).unwrap();
         let c = colour(&h);
         for level in c.wide.iter().chain(&c.middle).chain(&c.centre) {
-            assert!(loudness(level).abs() < 0.5, "{} dB louder", loudness(level));
+            // The same sound on both front speakers adds up in the treble as well, which makes it 1.3 dB louder than unrelated
+            // sound. Half of that goes to each side.
+            assert!(loudness(level).abs() < 0.8, "{} dB louder", loudness(level));
         }
         assert!(energy([&h[6][0]]) > energy([&h[6][1]]) * 10.0); // side left is on the left
         assert!(energy([&h[5][1]]) > energy([&h[5][0]]) * 2.0); // back right is on the right
