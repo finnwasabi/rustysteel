@@ -147,6 +147,16 @@ fn pitch(x: &[f32]) -> Vec<Option<f64>> {
         .collect()
 }
 
+/// More of `cut_off` than this in a recording is too much.
+pub const CUT: usize = 5;
+
+/// How often the wave stays at the top for some samples, as one does that is cut off. Only the sound of the microphone itself
+/// shows that, because the limiter after it bends the tops.
+pub fn cut_off(sound: &[f32]) -> usize {
+    let flat = |w: &&[f32]| w.iter().all(|x| x.abs() > 0.985 && x.signum() == w[0].signum());
+    sound.windows(3).filter(flat).count()
+}
+
 /// `sound` is one channel at 48 kHz, before any equaliser that will still run after this one is found.
 pub fn analyse(sound: &[f32]) -> Result<Studio, Problem> {
     if sound.len() < 3 * RATE as usize {
@@ -155,12 +165,7 @@ pub fn analyse(sound: &[f32]) -> Result<Studio, Problem> {
     if sound.iter().any(|x| !x.is_finite()) {
         return Err(Problem::Clipped);
     }
-    // A wave that is cut off stays at the top for some samples.
-    let cut = sound
-        .windows(3)
-        .filter(|w| w.iter().all(|x| x.abs() > 0.985 && x.signum() == w[0].signum()))
-        .count();
-    if cut > 5 {
+    if cut_off(sound) > CUT {
         return Err(Problem::Clipped);
     }
     let (levels, level) = loudness(sound);

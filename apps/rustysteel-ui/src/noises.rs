@@ -28,12 +28,16 @@ impl Brought {
 
 /// Reads any sound or video file that Windows can play, and keeps a copy.
 fn bring(path: &Path) -> io::Result<Noise> {
-    let sound = editor::apart(|| Ok(Music::open(path)?.all(board::LONGEST * RATE as usize)?)).map_err(|e| {
+    let most = board::LONGEST * RATE as usize;
+    let sound = editor::apart(|| Ok(Music::open(path)?.all(most + 1)?)).map_err(|e| {
         log!("{}: {e}", path.display());
         io::Error::other("Windows cannot play this file")
     })?;
     if sound.is_empty() {
         return Err(io::Error::other("there is no sound in it"));
+    }
+    if sound.len() > most {
+        return Err(io::Error::other(format!("it is longer than {} minutes", board::LONGEST / 60)));
     }
     let sound: Vec<[i16; 2]> = sound.into_iter().map(|f| f.map(|v| (v * 32767.0) as i16)).collect();
     let mut h = std::hash::DefaultHasher::new();
@@ -174,6 +178,11 @@ fn key(mods: u32, code: u32) -> String {
     let all = letters.chain((1..=24).map(|n| format!("F{n}"))).chain(NAMED.map(String::from));
     let mut names = all.filter(|n| rustysteel_common::hotkey::parse(n).is_some_and(|k| k.1 == code));
     let Some(name) = names.next() else { return String::new() };
+    // Such a key would be lost for typing in every other program.
+    let types = name.len() == 1 || NAMED[12..].contains(&name.as_str());
+    if types && mods & (1 | 2 | 8) == 0 {
+        return String::new();
+    }
     let mods = [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")]
         .iter()
         .filter(|m| mods & m.0 != 0)
@@ -184,13 +193,21 @@ fn key(mods: u32, code: u32) -> String {
 /// Removes the copies of sounds that are not on the board any more. Young ones may still come back.
 pub fn tidy() {
     let (config, problem) = rustysteel_common::config::Config::load(&data_dir());
-    // Without the settings every sound would look unused.
-    if problem.is_some() {
+    // Without the settings every sound would look unused. The same goes for new ones that took the place of a broken file,
+    // so a sound that is named in any file of settings stays.
+    if problem.is_some() || !data_dir().join("config.toml").exists() {
         return;
     }
+    let all = fs::read_dir(data_dir()).into_iter().flatten().flatten().map(|f| f.path());
+    let kept: Vec<String> = all
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("config.")))
+        .filter_map(|p| fs::read(p).ok())
+        .map(|d| String::from_utf8_lossy(&d).into_owned())
+        .collect();
     for file in fs::read_dir(data_dir().join("sounds")).into_iter().flatten().flatten() {
         let path = file.path();
-        let used = config.board.sounds.iter().any(|n| n.id == stem(&path));
+        let id = stem(&path);
+        let used = config.board.sounds.iter().any(|n| n.id == id) || kept.iter().any(|t| t.contains(&id));
         let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         if !used && age.is_some_and(|a| a.as_secs() > 86_400) {
             let _ = fs::remove_file(path);
@@ -221,5 +238,14 @@ mod tests {
             one(r"D:\c.wav", "c", ""),
         ];
         assert_eq!(listed(list), want);
+    }
+
+    #[test]
+    fn a_key_for_typing_stays_one() {
+        assert_eq!((key(0, 65), key(4, 49), key(0, 190)), Default::default());
+        assert_eq!(
+            (key(2, 65), key(4, 120), key(0, 45)),
+            ("Ctrl+A".into(), "Shift+F9".into(), "Insert".into())
+        );
     }
 }

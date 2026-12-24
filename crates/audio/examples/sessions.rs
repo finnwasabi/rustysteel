@@ -40,6 +40,16 @@ fn play(id: &str) -> Result<()> {
             println!("stop");
             next();
         }
+        // The session ends with its last stream, and comes back with another one.
+        drop((c, out));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let c: IAudioClient = all.GetDevice(&HSTRING::from(id))?.Activate(CLSCTX_ALL, None)?;
+        let f = c.GetMixFormat()?;
+        c.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, f, None)?;
+        CoTaskMemFree(Some(f.cast()));
+        c.Start()?;
+        println!("start with a new stream");
+        next();
     }
     Ok(())
 }
@@ -75,6 +85,18 @@ fn main() -> Result<()> {
         let active = programs.list()?.contains(&(child.id(), true));
         println!("{what}: woken after {woken:?}, active: {active}");
     }
+    // As the microphone does: listed after every wake, and at the latest after three seconds.
+    let (t, mut wakes) = (Instant::now(), 0);
+    let _ = tell.write_all(b"\n");
+    while t.elapsed() < Duration::from_secs(6) && !programs.list()?.contains(&(child.id(), true)) {
+        std::thread::park_timeout(Duration::from_secs(3));
+        wakes += 1;
+    }
+    println!(
+        "{}: seen after {:?} and {wakes} wakes",
+        told.next().and_then(|l| l.ok()).unwrap_or_default(),
+        t.elapsed()
+    );
     drop(tell);
     let _ = child.wait();
     std::thread::sleep(Duration::from_millis(500));

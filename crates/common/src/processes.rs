@@ -18,7 +18,7 @@ use windows::{
 };
 
 /// Windows gives the number of a program that has ended to a new one, so all names are looked up again after this time.
-const TRUST: Duration = Duration::from_secs(60);
+const TRUST: Duration = Duration::from_secs(15);
 
 /// File name and parent of every process, as a snapshot has them. Expensive.
 type Snapshot = HashMap<u32, (String, u32)>;

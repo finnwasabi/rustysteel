@@ -47,7 +47,14 @@ pub enum Request {
     Poll,
     Status,
     GetConfig,
+    /// Lets go of all hotkeys for two seconds, or takes them back, while the user presses a new one.
+    FreeKeys {
+        on: bool,
+    },
+    /// With the revision that they were made from, it is refused with `Old` when they have changed since.
     SetConfig {
+        #[serde(default)]
+        revision: Option<u64>,
         config: Config,
     },
     RestartCapture,
@@ -199,8 +206,12 @@ pub enum MicAction {
 pub enum Response {
     Ok,
     Config {
+        #[serde(default)]
+        revision: u64,
         config: Config,
     },
+    /// The settings have changed since that revision.
+    Old,
     Status {
         status: Status,
     },

@@ -27,7 +27,7 @@ const LEAD: usize = 1920;
 const MOST: usize = 16;
 
 struct Playing {
-    id: String,
+    id: Arc<str>,
     sound: Sound,
     at: usize,
     gain: f32,
@@ -57,31 +57,35 @@ impl Queue {
     }
 
     fn add(&self, id: &str, sound: Sound, gain: f32) {
-        let mut list = lock(&self.list);
-        list.retain(|p| !p.over());
-        if list.len() == MOST {
-            list.remove(0);
-        }
-        list.push(Playing {
+        let new = Playing {
             id: id.into(),
             sound,
             at: 0,
             gain,
             end: None,
-        });
+        };
+        let mut gone = Vec::with_capacity(MOST);
+        let mut list = lock(&self.list);
+        gone.extend(list.extract_if(.., |p| p.over()));
+        if list.len() == MOST {
+            gone.push(list.remove(0));
+        }
+        list.push(new);
         self.busy.store(true, Relaxed);
+        drop(list); // before `gone` is freed, which takes long
     }
 
     /// Lets a sound go, or all of them.
     fn stop(&self, id: Option<&str>) {
-        for p in lock(&self.list).iter_mut().filter(|p| id.is_none_or(|id| p.id == id)) {
+        for p in lock(&self.list).iter_mut().filter(|p| id.is_none_or(|id| *p.id == *id)) {
             p.end.get_or_insert(FADE);
         }
     }
 
     /// Frees what has ended. The sound threads leave that to others.
     pub fn tidy(&self) {
-        lock(&self.list).retain(|p| !p.over());
+        let mut gone = Vec::with_capacity(MOST);
+        gone.extend(lock(&self.list).extract_if(.., |p| p.over()));
     }
 
     pub fn busy(&self) -> bool {
@@ -90,15 +94,21 @@ impl Queue {
 
     /// Forgets everything at once, for a listener that begins.
     pub fn clear(&self) {
-        lock(&self.list).clear();
+        let mut list = lock(&self.list);
+        let gone = std::mem::take(&mut *list);
         self.busy.store(false, Relaxed);
+        drop(list);
+        drop(gone);
     }
 
     /// What plays, with how far it is from 0 to 1
     fn now(&self) -> Vec<(String, f32)> {
+        let mut all: Vec<(Arc<str>, f32)> = Vec::with_capacity(MOST);
         let list = lock(&self.list);
-        let all = list.iter().filter(|p| !p.over() && p.end.is_none());
-        all.map(|p| (p.id.clone(), p.at as f32 / p.sound.len() as f32)).collect()
+        let playing = list.iter().filter(|p| !p.over() && p.end.is_none());
+        all.extend(playing.map(|p| (p.id.clone(), p.at as f32 / p.sound.len() as f32)));
+        drop(list);
+        all.into_iter().map(|(id, at)| (id.to_string(), at)).collect()
     }
 
     /// Adds the next frames to `out`, for one channel or two. True when there was something. Never waits and never frees memory, so it
@@ -107,7 +117,7 @@ impl Queue {
         if !self.busy.load(Relaxed) {
             return false;
         }
-        // Held only while a sound is added or stopped, which moves everything by one packet.
+        // Held only for a moment: nobody frees memory under this lock.
         let Ok(mut list) = self.list.try_lock() else { return true };
         let all = f32::from_bits(self.gain.load(Relaxed)) / 32768.0;
         let mut left = false;
@@ -154,6 +164,8 @@ struct Shared {
     /// What the user hears
     own: Queue,
     outputs: Mutex<Choice>,
+    /// They have changed, so another device may be right now.
+    moved: AtomicBool,
     /// The thread for `own` is there. Only changed under the lock.
     runs: Mutex<bool>,
     stop: AtomicBool,
@@ -166,7 +178,10 @@ pub struct Board {
 
 impl Board {
     pub fn set(&self, outputs: Choice, gain: f32) {
-        *lock(&self.shared.outputs) = outputs;
+        let before = std::mem::replace(&mut *lock(&self.shared.outputs), outputs.clone());
+        if before != outputs {
+            self.shared.moved.store(true, Relaxed);
+        }
         self.shared.own.set_gain(gain);
     }
 
@@ -227,17 +242,37 @@ impl Drop for Board {
     }
 }
 
-/// Plays to the user until nothing is left.
+/// Plays to the user until nothing is left, always on the device that is the right one then.
 fn listen(shared: &Shared) -> Result<()> {
     let _com = Com::new()?;
-    let id = device::pick(&device::list()?, &lock(&shared.outputs)).map(|d| d.id.clone());
-    let Some(id) = id else {
-        let mut runs = lock(&shared.runs);
-        shared.own.clear();
-        *runs = false;
-        return Ok(());
-    };
-    let c = client(&id)?;
+    let mut watch = device::Watch::new()?;
+    let pick = || -> Result<Option<String>> { Ok(device::pick(&device::list()?, &lock(&shared.outputs)).map(|d| d.id.clone())) };
+    shared.moved.store(false, Relaxed);
+    watch.changed();
+    let mut now = pick()?;
+    while let Some(id) = now {
+        let mut next = None;
+        let done = listen_on(shared, &id, || {
+            if !(shared.moved.swap(false, Relaxed) | watch.changed()) {
+                return Ok(false);
+            }
+            next = pick()?;
+            Ok(next.as_ref() != Some(&id))
+        })?;
+        if done {
+            return Ok(());
+        }
+        now = next;
+    }
+    let mut runs = lock(&shared.runs);
+    shared.own.clear();
+    *runs = false;
+    Ok(())
+}
+
+/// The same on one device. False when `moved` said that it has to be another one from now on.
+fn listen_on(shared: &Shared, id: &str, mut moved: impl FnMut() -> Result<bool>) -> Result<bool> {
+    let c = client(id)?;
     // SAFETY: the format lives through the call, the client is initialised once, and each buffer has as many frames as asked for and
     // is not used after its release.
     unsafe {
@@ -272,12 +307,17 @@ fn listen(shared: &Shared) -> Result<()> {
             if shared.stop.load(Relaxed) {
                 break;
             }
+            if moved()? {
+                c.Stop()?;
+                return Ok(false);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         // The last of it is still on its way.
         std::thread::sleep(Duration::from_millis(LEAD as u64 * 1000 / RATE as u64));
-        c.Stop()
+        c.Stop()?;
     }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -337,6 +377,18 @@ mod tests {
             q.mix(&mut [[0.0; 2]; 240]);
         }
         assert!(!q.busy.load(Relaxed));
+    }
+
+    #[test]
+    fn what_is_added_after_a_clear_plays() {
+        let q = queue(&[("a", 9000)]);
+        q.clear();
+        assert!(!q.mix(&mut [[0.0; 2]; 4]));
+        q.add("b", Arc::new(vec![[1, 1]; 9]), 1.0);
+        assert!(q.mix(&mut [[0.0; 2]; 4]));
+        q.mix(&mut [[0.0; 2]; 9]);
+        q.tidy();
+        assert!(lock(&q.list).is_empty());
     }
 
     #[test]

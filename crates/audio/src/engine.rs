@@ -932,9 +932,13 @@ impl Lead {
     }
 
     /// For when the device starts anew
-    fn rest(&mut self) {
-        self.now = self.least;
-        self.lowered = None;
+    fn rest(&mut self, now: Instant) {
+        // A PC that needed more a short time ago, or again and again, would only have a gap after every pause.
+        if self.now > self.least && self.patience == Self::CALM && now - self.since >= Self::CALM {
+            self.now = self.least;
+            self.since = now;
+            self.lowered = Some(now);
+        }
     }
 }
 
@@ -1093,7 +1097,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 if stop.load(Relaxed) {
                     break;
                 }
-                lead.rest();
+                lead.rest(Instant::now());
                 begin(lead.now)?;
                 rounds = 0;
             }
@@ -1166,9 +1170,15 @@ mod tests {
         q.look(true, at(420));
         q.look(false, at(480));
         assert_eq!(q.now, LEAD + 2 * Lead::STEP);
-        q.rest();
-        q.look(false, at(9999));
+        // A pause does not make it forget what was needed a moment ago, only what was long ago.
+        q.rest(at(490));
+        assert_eq!(q.now, LEAD + 2 * Lead::STEP);
+        q.rest(at(600));
         assert_eq!(q.now, LEAD);
+        // Too early after all, so the next pause changes nothing.
+        q.look(true, at(610));
+        q.rest(at(700));
+        assert_eq!(q.now, LEAD + Lead::STEP);
     }
 
     #[test]

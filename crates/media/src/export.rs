@@ -568,7 +568,9 @@ fn voices(job: &Job, pieces: &[Piece], kbps: u32) -> io::Result<Vec<(Voice, NewT
             .collect();
         if job.separate || heard.len() <= 1 {
             let voice = |(n, t): (usize, &Track)| {
-                if p.gain(n) == 1.0 && kbps == MIX_KBPS && t.scale as i64 == RATE && sound::even(t) {
+                // Packets cannot be copied to a place before their first one, so the mixer adds silence there.
+                let begun = frames(p.from) + t.start >= 0;
+                if begun && p.gain(n) == 1.0 && kbps == MIX_KBPS && t.scale as i64 == RATE && sound::even(t) {
                     Ok(Voice::copy(&p.clip, t, p.from, p.length))
                 } else {
                     Voice::mix(Mixer::new(pieces, job.join, None, Some(n))?, kbps, &t.name)

@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::Child,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
         Arc, Mutex, MutexGuard,
     },
     thread::JoinHandle,
@@ -47,6 +47,10 @@ pub struct App {
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
     save_clip: AtomicBool,
+    /// Goes up with every change of the settings, under their lock. The volume of everything does not count.
+    revision: AtomicU64,
+    /// Until when the hotkeys are let go
+    free_keys: Mutex<Option<Instant>>,
     game: Mutex<Option<String>>,
     /// Process id of the game that was last said to be recorded
     announced: AtomicU32,
@@ -129,6 +133,8 @@ impl App {
             capture_pid: AtomicU32::new(0),
             capture_restarts: AtomicU32::new(0),
             save_clip: AtomicBool::new(false),
+            revision: AtomicU64::new(1),
+            free_keys: Mutex::default(),
             game: Mutex::new(None),
             announced: AtomicU32::new(0),
             last_clip: Mutex::new(None),
@@ -137,17 +143,26 @@ impl App {
         }
     }
 
+    /// Whether the hotkeys are let go now, so that the window can hear one of them
+    pub fn keys_are_free(&self) -> bool {
+        lock(&self.free_keys).is_some_and(|t| Instant::now() < t)
+    }
+
     pub fn config(&self) -> Config {
         lock(&self.config).clone()
     }
 
     /// Settings from the window. The volume of everything has a request of its own, so the one in here can only be old.
-    pub fn set_config(&self, new: Config) -> std::io::Result<()> {
+    /// False when they have changed since `revision`, which is the one that the new ones were made from.
+    pub fn set_config(&self, new: Config, revision: Option<u64>) -> std::io::Result<bool> {
         self.update(|c| {
+            if revision.is_some_and(|r| r != self.revision.load(SeqCst)) {
+                return Ok(false);
+            }
             let now = (c.sound.master, c.sound.master_muted, c.capture.gg_notes);
             *c = new;
             (c.sound.master, c.sound.master_muted, c.capture.gg_notes) = now;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -176,7 +191,9 @@ impl App {
         }
         let (sound, board) = (new.sound != cur.sound, new.board != cur.board);
         *cur = new;
+        self.revision.fetch_add(1, SeqCst);
         drop(cur);
+        crate::tray::look_at_keys();
         if sound {
             self.apply_sound();
         } else if board {
@@ -204,15 +221,16 @@ impl App {
         lock(&self.sound).play(noise, &board, quiet)
     }
 
-    /// 0 stops all sounds, the others are the sounds in their order.
-    pub fn sound_key(self: &Arc<Self>, number: usize) {
+    /// For a key of the soundboard, as it is written in the settings
+    pub fn sound_key(self: &Arc<Self>, key: String) {
         let app = self.clone();
         // Away from the message loop: the disk may have to wake up.
         rustysteel_common::named("chore", move || {
-            if number == 0 {
+            let board = lock(&app.config).board.clone();
+            if board.stop_key == key {
                 return lock(&app.sound).stop_sounds();
             }
-            let id = lock(&app.config).board.sounds.get(number - 1).map(|n| n.id.clone());
+            let id = board.sounds.iter().find(|n| n.key == key).map(|n| n.id.clone());
             if let Some(Err(e)) = id.map(|id| app.play_sound(&id, false)) {
                 log!("soundboard: {e}");
             }
@@ -811,13 +829,22 @@ impl App {
                 Request::Poll => news(&lock(&self.config).capture, &mut told).unwrap_or(Response::Ok),
                 Request::Status => Response::Status { status: self.status() },
                 Request::GetConfig => {
-                    let config = self.config();
+                    let cur = lock(&self.config);
+                    let (config, revision) = (cur.clone(), self.revision.load(SeqCst));
+                    drop(cur);
                     if role == Some(Role::Capture) {
                         told = Some((config.capture.auto.clone(), config.capture.review));
                     }
-                    Response::Config { config }
+                    Response::Config { config, revision }
                 }
-                Request::SetConfig { config } => done(self.set_config(config)),
+                Request::SetConfig { config, revision } => {
+                    tell(self.set_config(config, revision).map(|ok| if ok { Response::Ok } else { Response::Old }))
+                }
+                Request::FreeKeys { on } => {
+                    *lock(&self.free_keys) = on.then(|| Instant::now() + Duration::from_secs(2));
+                    crate::tray::look_at_keys();
+                    Response::Ok
+                }
                 Request::RestartCapture => {
                     self.restart_capture();
                     Response::Ok

@@ -75,7 +75,10 @@ fn main() -> io::Result<()> {
         let mut c = server.accept()?;
         while let Some(r) = c.receive::<Request>()? {
             let answer = match r {
-                Request::GetConfig => Response::Config { config: config.clone() },
+                Request::GetConfig => Response::Config {
+                    config: config.clone(),
+                    revision: 0,
+                },
                 Request::Poll if shared.0.swap(false, Relaxed) => Response::SaveClip,
                 Request::Poll if shared.1.load(Relaxed) => Response::Stop,
                 Request::Poll | Request::Hello { .. } => Response::Ok,

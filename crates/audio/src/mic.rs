@@ -11,7 +11,10 @@ use crate::{
     line::Line,
 };
 use rustysteel_common::{log, named};
-use rustysteel_dsp::voice::{Mic as Chain, Plan};
+use rustysteel_dsp::{
+    studio,
+    voice::{Mic as Chain, Plan},
+};
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
@@ -93,6 +96,8 @@ struct Shared {
     /// The test recording. Only ever in memory.
     tape: Mutex<Vec<f32>>,
     taped: AtomicUsize,
+    /// How often the microphone itself was too loud in it, see `studio::cut_off`
+    cut_off: AtomicUsize,
     input: Mutex<Option<String>>,
     problem: Mutex<Option<String>>,
     gaps: AtomicU32,
@@ -171,6 +176,7 @@ impl Mic {
                 let mut tape = lock(&s.tape);
                 *tape = Vec::with_capacity(TAPE * RATE as usize);
                 s.taped.store(0, Relaxed);
+                s.cut_off.store(0, Relaxed);
                 s.recording.store(true, Relaxed);
                 self.wake();
             }
@@ -185,6 +191,11 @@ impl Mic {
                 });
             }
         }
+    }
+
+    /// Whether the microphone was too loud for its own electronics in the last recording
+    pub fn cut_off(&self) -> bool {
+        self.shared.cut_off.load(Relaxed) > studio::CUT
     }
 
     /// The last recording
@@ -343,6 +354,7 @@ fn supervise(shared: &Arc<Shared>) {
             }
         }
         if ended || session.as_ref().map(|(s, _)| s) != wanted.as_ref() {
+            let again = session.is_some();
             if let Some((_, t)) = session.take() {
                 shared.reopen.store(true, Relaxed);
                 match t.join() {
@@ -360,6 +372,10 @@ fn supervise(shared: &Arc<Shared>) {
             shared.reopen.store(false, Relaxed);
             if let Some(setup) = wanted.filter(|_| problem.is_none() && Instant::now() >= wait) {
                 log!("microphone: {} ({})", setup.input.name, setup.input.adapter);
+                if !again {
+                    // Nobody listened to what is still in there. A sound that plays goes on when only the settings are new.
+                    shared.board.clear();
+                }
                 *lock(&shared.input) = Some(setup.input.id.clone());
                 let (s, now) = (shared.clone(), setup.clone());
                 session = Some((setup, named("microphone voice", move || run(&s, &now))));
@@ -403,6 +419,8 @@ struct Capture {
     packets: IAudioCaptureClient,
     channels: usize,
     mono: Vec<[f32; 1]>,
+    /// Counts `studio::cut_off` in what comes in, when there is a recording
+    cut_off: Option<usize>,
 }
 
 impl Capture {
@@ -451,6 +469,7 @@ impl Capture {
             packets,
             channels,
             mono: Vec::with_capacity(4800),
+            cut_off: None,
         })
     }
 
@@ -473,6 +492,9 @@ impl Capture {
                     self.mono.extend(x.chunks_exact(self.channels).map(|x| [x[0]]));
                 }
                 self.packets.ReleaseBuffer(frames)?;
+                if let Some(n) = &mut self.cut_off {
+                    *n += studio::cut_off(self.mono.as_flattened());
+                }
                 chain.process(&self.mono, |y| out(y.as_flattened()));
             }
         }
@@ -491,7 +513,8 @@ struct Player {
 impl Player {
     fn new(id: &str, flags: u32) -> Result<Self> {
         let mut c = client(id)?;
-        let alone = device::sessions(id).is_ok_and(|s| s.iter().all(|s| !s.1));
+        // One that is silent now counts too: a stream with a short period next to it would freeze the volume of the device.
+        let alone = device::sessions(id).is_ok_and(|s| s.is_empty());
         let fits = |f: &WAVEFORMATEX| alone && f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
         let channels = match quick(&c, flags, fits) {
             Ok(Some(n)) => n,
@@ -559,8 +582,9 @@ struct Out<'a> {
 }
 
 impl Out<'_> {
-    /// Takes the voice, and adds the soundboard to it.
+    /// Takes the voice, and adds the soundboard to it. The recording is of the voice alone.
     fn put(&mut self, x: &[f32]) {
+        self.tape(x);
         if !self.shared.board.busy() {
             return self.pass(x);
         }
@@ -582,6 +606,9 @@ impl Out<'_> {
         if let Some((_, line)) = &mut self.monitor {
             line.put(x);
         }
+    }
+
+    fn tape(&self, x: &[f32]) {
         if self.shared.recording.load(Relaxed) {
             // Only starting a new recording holds this lock, and that throws the old sound away anyway.
             if let Ok(mut tape) = self.shared.tape.try_lock() {
@@ -602,12 +629,11 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let mut task = 0;
     // SAFETY: `task` lives through the call. Without the priority sound still works, just less safely.
     let _priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
-    let plan = lock(&shared.plan).clone();
+    // In this order, so that a plan that comes in between counts as fresh.
     shared.fresh.store(false, Relaxed);
+    let plan = lock(&shared.plan).clone();
     let Some(plan) = plan else { return Ok(()) };
     let mut chain = Chain::new(&plan);
-    // Nobody listened to what is still in there.
-    shared.board.clear();
     let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref())?;
     // SAFETY: plain call. The event is declared before the player and so goes after it.
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
@@ -658,6 +684,7 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
                 }
             }
         }
+        capture.cut_off = shared.recording.load(Relaxed).then_some(0);
         capture.read(&mut chain, |x| out.put(x))?;
         let last = (woke + period).checked_sub(margin).unwrap_or(woke);
         std::thread::sleep(last.checked_sub(CLOSE).unwrap_or(woke).saturating_duration_since(Instant::now()));
@@ -665,6 +692,9 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         std::thread::sleep(last.saturating_duration_since(Instant::now()));
         out.new = 0;
         capture.read(&mut chain, |x| out.put(x))?;
+        if let Some(n) = capture.cut_off.filter(|n| *n > 0) {
+            shared.cut_off.fetch_add(n, Relaxed);
+        }
         let free = size.saturating_sub(wire.queued()?);
         out.line.take(&mut piece[..free], out.new);
         wire.write(&piece[..free])?;

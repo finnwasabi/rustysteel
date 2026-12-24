@@ -60,10 +60,14 @@ let queue = Promise.resolve();
 export const change = edit => queue = queue.then(async () => {
   let saved = true;
   try {
-    // Ask again first: the volume knob may have changed the settings since the last look.
-    const next = (await ask({ type: 'get_config' })).config;
-    edit(next);
-    await ask({ type: 'set_config', config: next });
+    // Ask again first, because a key or the tray may have changed the settings since the last look. When that happens in between,
+    // the answer is that these are old, and the edit is made once more. So `edit` may run several times.
+    for (let tries = 0, done; !done; tries++) {
+      const { config, revision } = await ask({ type: 'get_config' });
+      edit(config);
+      done = (await ask({ type: 'set_config', config, revision })).type !== 'old';
+      if (!done && tries > 20) throw 'Something else keeps changing the settings.';
+    }
   } catch (e) {
     saved = false;
     toast('Setting not saved', e, true);
@@ -311,8 +315,11 @@ function taken(keys, set) {
 export function hotkey(label, get, set) {
   const i = make('input', { type: 'text', readOnly: true, className: 'keys', ariaLabel: label, title: 'Click, then press the keys. Backspace clears it.' });
   i.show = () => { if (i !== document.activeElement) i.value = readable(get()).join('+') || 'None'; };
-  i.onfocus = () => { i.value = 'Press the keys'; };
-  i.onblur = i.show;
+  // Keys that RustySteel has already would act instead of coming here, so it lets go of them for that time.
+  let timer;
+  const free = on => { ask({ type: 'free_keys', on }).catch(() => {}); clearInterval(timer); timer = on && setInterval(() => i.isConnected ? free(true) : free(false), 1000); };
+  i.onfocus = () => { i.value = 'Press the keys'; free(true); };
+  i.onblur = () => { free(false); i.show(); };
   i.onkeydown = e => {
     if (e.key === 'Tab') return;
     e.preventDefault();
@@ -326,9 +333,7 @@ export function hotkey(label, get, set) {
     if (all && !(e.ctrlKey || e.altKey || e.metaKey) && (/^[A-Z0-9]$/.test(key) || SIGNS[key]?.length === 1)) return toast('This key needs another one with it', `No program could type ${readable(key)} any more. Hold Ctrl, Alt or Win too.`, true);
     const owner = taken(all, set);
     if (owner) return toast(`${readable(all).join('+')} is taken`, `It is the key for ${owner}. Press another one, or clear it there first.`, true);
-    i.onblur = null;
     i.blur();
-    i.onblur = i.show;
     i.value = readable(all).join('+') || 'None';
     change(c => set(c, all)).then(i.show);
   };

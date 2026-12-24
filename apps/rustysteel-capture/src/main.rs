@@ -95,8 +95,14 @@ fn run() -> io::Result<()> {
         role: Role::Capture,
         pid: std::process::id(),
     })?;
-    let (mut cfg, profiles) = match main.ask(&Request::GetConfig)? {
-        Response::Config { config } => (config.capture.checked(), config.sound.profiles.games),
+    let (mut cfg, profiles, heard) = match main.ask(&Request::GetConfig)? {
+        Response::Config { config, .. } => {
+            let heard = Heard {
+                routes: config.sound.routes,
+                enabled: config.sound.enabled,
+            };
+            (config.capture.checked(), config.sound.profiles.games, heard)
+        }
         r => return Err(io::Error::other(format!("no settings: {r:?}"))),
     };
     // SAFETY: process wide setup, done once before anything else.
@@ -111,10 +117,10 @@ fn run() -> io::Result<()> {
             _ => {}
         }
         if let Some(g) = game::find(&cfg, &profiles) {
-            return record(&mut main, &cfg, &profiles, Some(g));
+            return record(&mut main, &cfg, &profiles, &heard, Some(g));
         }
         if cfg.desktop {
-            return record(&mut main, &cfg, &profiles, None);
+            return record(&mut main, &cfg, &profiles, &heard, None);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -126,8 +132,53 @@ fn played(exe: &str) -> String {
     std::env::var("RUSTYSTEEL_PLAYS").ok().filter(|_| test).unwrap_or_else(|| exe.into())
 }
 
+/// How sound gets to the user, which decides what has to be recorded so that nothing is in a clip twice.
+struct Heard {
+    /// Channel by file name in small letters
+    routes: std::collections::BTreeMap<String, u32>,
+    /// All of it goes through RustySteel.
+    enabled: bool,
+}
+
+const MEDIA: u32 = 4;
+const AUX: u32 = 5;
+const SONAR: &str = "SteelSeriesSonar.exe";
+
+impl Heard {
+    fn on(&self, exe: &str) -> Option<u32> {
+        let file = exe.rsplit('\\').next().unwrap_or_default();
+        self.routes.get(&file.to_lowercase()).copied()
+    }
+
+    /// The tracks of a clip beside the microphone. `game` is the number and the file of the program that is played.
+    fn tracks(&self, cfg: &Capture, game: Option<(u32, &str)>, sonar: bool) -> Vec<(&'static str, audio::Source)> {
+        let Some((pid, exe)) = game else {
+            // The programs play into the channels, and the mixer plays that again. Only one program can be left out, so it is
+            // the mixer, and then the chat is in the first track already.
+            return match (self.enabled, sonar) {
+                (true, _) => vec![("Game", audio::Source::Rest(vec!["rustysteel.exe".into()]))],
+                (_, true) => vec![("Game", audio::Source::Rest(vec![SONAR.into()]))],
+                _ => vec![
+                    ("Game", audio::Source::Rest(cfg.chat_apps.clone())),
+                    ("Chat", audio::Source::Named(cfg.chat_apps.clone())),
+                ],
+            };
+        };
+        // A chat program on one of the other two channels is recorded there. A game is not, so then its channel is left out.
+        let other = |exe: &str| self.on(exe).filter(|c| cfg.media && [MEDIA, AUX].contains(c));
+        let chat = cfg.chat_apps.iter().filter(|c| other(c).is_none()).cloned().collect();
+        let mut all = vec![("Game", audio::Source::Process(pid)), ("Chat", audio::Source::Named(chat))];
+        if cfg.media {
+            let channels = [(MEDIA, "Media", "SteelSeries Sonar - Media"), (AUX, "Aux", "SteelSeries Sonar - Aux")];
+            let free = channels.into_iter().filter(|c| other(exe) != Some(c.0));
+            all.extend(free.map(|(_, name, device)| (name, audio::Source::Channel(device))));
+        }
+        all
+    }
+}
+
 /// Records a game, or the screen until a game starts.
-fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<game::Game>) -> io::Result<()> {
+fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], heard: &Heard, game: Option<game::Game>) -> io::Result<()> {
     let name = game.as_ref().map_or("Desktop", |g| &g.name).to_string();
     log!("recording {name}, pid {}", game.as_ref().map_or(0, |g| g.pid));
     // SAFETY: called once, before any other Media Foundation call.
@@ -142,23 +193,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     // Sound is kept longer: a clip starts up to one key frame interval early, and is copied a moment after the request.
     let new_ring = |extra: i64| Arc::new(Mutex::new(Ring::new(keep + longer + extra * clock::SECOND)));
 
-    let mut sources = vec![
-        (
-            "Game",
-            match &game {
-                Some(g) => audio::Source::Process(g.pid),
-                None => audio::Source::Rest(cfg.chat_apps.clone()),
-            },
-        ),
-        ("Chat", audio::Source::Named(cfg.chat_apps.clone())),
-    ];
+    let sonar = rustysteel_common::processes::root(&[SONAR.into()]).is_some();
+    let mut sources = heard.tracks(cfg, game.as_ref().map(|g| (g.pid, g.exe.as_str())), sonar);
     if cfg.microphone {
         sources.push(("Mic", audio::Source::Microphone));
-    }
-    // Without a game the first track already has everything that is heard.
-    if cfg.media && game.is_some() {
-        sources.push(("Media", audio::Source::Channel("SteelSeries Sonar - Media")));
-        sources.push(("Aux", audio::Source::Channel("SteelSeries Sonar - Aux")));
     }
     let mut sound = vec![];
     for (name, source) in sources {
@@ -557,6 +595,32 @@ fn clip_folder(cfg: &Capture) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_sound_is_on_two_tracks() {
+        use audio::Source::{Named, Process, Rest};
+        let cfg = Capture {
+            chat_apps: vec!["Discord.exe".into(), "ts3.exe".into()],
+            media: true,
+            ..Capture::default()
+        };
+        let heard = |routes: &[(&str, u32)], enabled| Heard {
+            routes: routes.iter().map(|(exe, n)| (exe.to_string(), *n)).collect(),
+            enabled,
+        };
+        let names = |t: &[(&'static str, audio::Source)]| t.iter().map(|t| t.0).collect::<Vec<_>>();
+        let game = Some((7, r"C:\Games\My Game.exe"));
+        let all = heard(&[("discord.exe", 3)], true).tracks(&cfg, game, false);
+        assert_eq!(names(&all), ["Game", "Chat", "Media", "Aux"]);
+        assert_eq!((&all[0].1, &all[1].1), (&Process(7), &Named(cfg.chat_apps.clone())));
+        let moved = heard(&[("discord.exe", AUX), ("my game.exe", MEDIA)], true).tracks(&cfg, game, false);
+        assert_eq!(names(&moved), ["Game", "Chat", "Aux"]);
+        assert_eq!(moved[1].1, Named(vec!["ts3.exe".into()]));
+        // The desktop
+        assert_eq!(heard(&[], true).tracks(&cfg, None, true), [("Game", Rest(vec!["rustysteel.exe".into()]))]);
+        assert_eq!(heard(&[], false).tracks(&cfg, None, true), [("Game", Rest(vec![SONAR.into()]))]);
+        assert_eq!(names(&heard(&[], false).tracks(&cfg, None, false)), ["Game", "Chat"]);
+    }
 
     #[test]
     fn two_clips_of_the_same_second_get_two_names() {

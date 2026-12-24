@@ -109,11 +109,11 @@ fn main_survives_a_killed_capture_and_starts_it_again() {
 fn an_automatic_clip_gets_its_reason_as_title() {
     let run = Run::new("auto");
     let mut c = run.connect();
-    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+    let Response::Config { mut config, .. } = c.ask(&Request::GetConfig).unwrap() else {
         panic!()
     };
     config.capture.notify = false; // a test must not be heard
-    c.ask(&Request::SetConfig { config }).unwrap();
+    c.ask(&Request::SetConfig { config, revision: None }).unwrap();
     let clip = run.dir.join("x.mp4").display().to_string();
     let saved = |title: Option<&str>| Request::ClipSaved {
         result: Ok(clip.clone()),
@@ -132,11 +132,11 @@ fn an_automatic_clip_gets_its_reason_as_title() {
 fn clips_of_a_match_are_shown_once_the_game_is_gone() {
     let run = Run::new("review");
     let mut c = run.connect();
-    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+    let Response::Config { mut config, .. } = c.ask(&Request::GetConfig).unwrap() else {
         panic!()
     };
     config.capture.notify = false; // a test must not be heard
-    c.ask(&Request::SetConfig { config }).unwrap();
+    c.ask(&Request::SetConfig { config, revision: None }).unwrap();
     let clip = run.dir.join("x.mp4");
     std::fs::write(&clip, "x").unwrap();
     let clip = clip.display().to_string();
@@ -173,17 +173,53 @@ fn capture_does_not_outlive_a_killed_main() {
 }
 
 #[test]
+fn old_settings_do_not_undo_newer_ones() {
+    let run = Run::new("revisions");
+    let mut c = run.connect();
+    let Response::Config { config, revision } = c.ask(&Request::GetConfig).unwrap() else {
+        panic!()
+    };
+    let with = |mic_boost| {
+        let mut config = config.clone();
+        config.sound.mic_boost = mic_boost;
+        Request::SetConfig {
+            config,
+            revision: Some(revision),
+        }
+    };
+    assert_eq!(c.ask(&with(3.0)).unwrap(), Response::Ok);
+    assert_eq!(c.ask(&with(9.0)).unwrap(), Response::Old);
+    let Response::Config {
+        config: now,
+        revision: newer,
+    } = c.ask(&Request::GetConfig).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((now.sound.mic_boost, newer > revision), (3.0, true));
+    // Without a revision they count, as before.
+    assert_eq!(c.ask(&Request::SetConfig { config, revision: None }).unwrap(), Response::Ok);
+}
+
+#[test]
 fn settings_and_restart_reach_the_capture_process() {
     let run = Run::new("settings");
     let mut c = run.connect();
     let first = capture_pid(&mut c, 0);
     assert_eq!(c.ask(&Request::RestartCapture).unwrap(), Response::Ok);
     let second = capture_pid(&mut c, first);
-    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+    let Response::Config { mut config, .. } = c.ask(&Request::GetConfig).unwrap() else {
         panic!()
     };
     config.capture.enabled = false;
-    assert_eq!(c.ask(&Request::SetConfig { config: config.clone() }).unwrap(), Response::Ok);
+    assert_eq!(
+        c.ask(&Request::SetConfig {
+            config: config.clone(),
+            revision: None
+        })
+        .unwrap(),
+        Response::Ok
+    );
     until("capture to stop", || status(&mut c).capture_pid.is_none());
     assert!(!alive(second));
     assert_eq!(status(&mut c).capture_restarts, 0, "asked stops are not crashes");
@@ -194,7 +230,7 @@ fn settings_and_restart_reach_the_capture_process() {
 fn the_preset_follows_the_game() {
     let run = Run::new("profiles");
     let mut c = run.connect();
-    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+    let Response::Config { mut config, .. } = c.ask(&Request::GetConfig).unwrap() else {
         panic!()
     };
     let exe = run.dir.join("My Game.exe");
@@ -209,9 +245,9 @@ fn the_preset_follows_the_game() {
         preset: "loud-steps".into(),
         ..Default::default()
     }];
-    assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
+    assert_eq!(c.ask(&Request::SetConfig { config, revision: None }).unwrap(), Response::Ok);
     let mut preset = || match c.ask(&Request::GetConfig).unwrap() {
-        Response::Config { config } => config.sound.game.preset,
+        Response::Config { config, .. } => config.sound.game.preset,
         r => panic!("{r:?}"),
     };
     let mut game = Command::new(&exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
@@ -242,7 +278,7 @@ fn sound_path_with_the_presets_of_this_machine() {
         Response::Imported { presets, skipped, .. } => assert!(presets > 0 && skipped.is_empty(), "{presets} {skipped:?}"),
         r => panic!("{r:?}"),
     }
-    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+    let Response::Config { mut config, .. } = c.ask(&Request::GetConfig).unwrap() else {
         panic!()
     };
     assert!(!config.sound.enabled, "importing must not turn the sound on");
@@ -255,7 +291,14 @@ fn sound_path_with_the_presets_of_this_machine() {
     }
     config.sound.take_over = false; // leave the sound of this machine alone
     config.sound.enabled = true;
-    assert_eq!(c.ask(&Request::SetConfig { config: config.clone() }).unwrap(), Response::Ok);
+    assert_eq!(
+        c.ask(&Request::SetConfig {
+            config: config.clone(),
+            revision: None
+        })
+        .unwrap(),
+        Response::Ok
+    );
     until("the sound path to run", || status(&mut c).sound.is_some_and(|s| s.output.is_some()));
     std::thread::sleep(Duration::from_secs(3));
     let s = status(&mut c).sound.unwrap();
@@ -285,7 +328,7 @@ fn sound_path_with_the_presets_of_this_machine() {
     assert_eq!(c.ask(&Request::SetVolume { channel: 0, volume: 0.5 }).unwrap(), Response::Ok);
     config.sound.master = 0.5;
     config.sound.enabled = false;
-    assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
+    assert_eq!(c.ask(&Request::SetConfig { config, revision: None }).unwrap(), Response::Ok);
     assert!(status(&mut c).sound.is_none());
 }
 
@@ -313,7 +356,7 @@ fn a_program_is_moved_and_kept_on_its_channel() {
     let run = Run::new("routes");
     let mut c = run.connect();
     let routes = |c: &mut Conn| match c.ask(&Request::GetConfig).unwrap() {
-        Response::Config { config } => config,
+        Response::Config { config, .. } => config,
         r => panic!("{r:?}"),
     };
     let mut to = |channel| {
@@ -329,7 +372,7 @@ fn a_program_is_moved_and_kept_on_its_channel() {
     // Remembered by its name only, as after an update of the program
     let mut config = routes(&mut c);
     config.sound.routes.insert(exe.to_lowercase(), 4);
-    assert_eq!(c.ask(&Request::SetConfig { config }).unwrap(), Response::Ok);
+    assert_eq!(c.ask(&Request::SetConfig { config, revision: None }).unwrap(), Response::Ok);
     until("the program to be on its channel", || now() == Some(media.clone()));
 }
 
@@ -343,7 +386,7 @@ fn channels_play_on_devices_of_their_own() {
         panic!()
     };
     let (a, b) = (outputs[0].0.clone(), outputs[1].0.clone());
-    let Response::Config { mut config } = c.ask(&Request::GetConfig).unwrap() else {
+    let Response::Config { mut config, .. } = c.ask(&Request::GetConfig).unwrap() else {
         panic!()
     };
     config.sound.take_over = false; // leave the sound of this machine alone
@@ -353,7 +396,14 @@ fn channels_play_on_devices_of_their_own() {
     config.sound.chat.output = b.clone();
     let mut plays = |change: &dyn Fn(&mut rustysteel_common::config::Sound), want: [&String; 3]| {
         change(&mut config.sound);
-        assert_eq!(c.ask(&Request::SetConfig { config: config.clone() }).unwrap(), Response::Ok);
+        assert_eq!(
+            c.ask(&Request::SetConfig {
+                config: config.clone(),
+                revision: None
+            })
+            .unwrap(),
+            Response::Ok
+        );
         let want: Vec<_> = [1, 3, 4].into_iter().zip(want.map(String::clone)).collect();
         until("the channels to be on their devices", || {
             let mut now = status(&mut c).sound.unwrap().outputs;

@@ -52,7 +52,7 @@ pub const AROUND: i64 = 8;
 /// Length of a block in 100 ns units, rounded up
 pub const LENGTH: i64 = BLOCK as i64 * clock::SECOND / RATE + 1;
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     Process(u32),
     /// The running process with one of these names, of several the one that is named first

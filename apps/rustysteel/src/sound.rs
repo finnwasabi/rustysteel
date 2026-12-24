@@ -191,6 +191,15 @@ fn sound_of(s: &Studio) -> bool {
             .all(|b| fine(b.hz, 20.0, 20_000.0) && fine(b.db, -20.0, 20.0) && fine(b.q, 0.1, 20.0))
 }
 
+/// A gain from the settings, where somebody may have written anything
+fn within(gain: f32, most: f32) -> f32 {
+    if gain.is_finite() {
+        gain.clamp(0.0, most)
+    } else {
+        0.0
+    }
+}
+
 /// What suits the voice in this recording
 pub fn analyse(tape: &[f32]) -> io::Result<serde_json::Value> {
     let found = studio::analyse(tape).map_err(|p| io::Error::other(p.to_string()))?;
@@ -537,7 +546,7 @@ impl Sound {
     }
 
     pub fn set_board(&mut self, config: &config::Config) {
-        self.own = config.board.own.clamp(0.0, 1.0);
+        self.own = within(config.board.own, 1.0);
         let s = &config.sound;
         let outputs = Choice {
             wanted: s.outputs.clone(),
@@ -546,7 +555,7 @@ impl Sound {
         };
         self.board.set(outputs, self.own * heard(s));
         if let Some(m) = &self.mic {
-            m.board().set_gain(config.board.mic.clamp(0.0, 1.0));
+            m.board().set_gain(within(config.board.mic, 1.0));
         }
     }
 
@@ -563,7 +572,7 @@ impl Sound {
         if !board.overlap {
             self.stop_sounds();
         }
-        let gain = noise.volume.clamp(0.0, 4.0) * if board.even { noise.even.clamp(0.0, 16.0) } else { 1.0 };
+        let gain = within(noise.volume, 4.0) * if board.even { within(noise.even, 16.0) } else { 1.0 };
         let into = mic.filter(|m| !quiet && m.used());
         // Who hears the own voice hears the sound in it.
         let heard = into.is_none_or(|m| !m.listening());
@@ -769,6 +778,7 @@ impl Sound {
         m.test(Test::Idle);
         match m.stats().problem {
             Some(p) => Err(io::Error::other(p)),
+            None if m.cut_off() => Err(io::Error::other(studio::Problem::Clipped.to_string())),
             None => Ok(m.tape()),
         }
     }

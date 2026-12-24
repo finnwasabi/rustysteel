@@ -61,17 +61,21 @@ export async function part(c, e = c.edit || {}, clean = false, tall = e.tall) {
 }
 export const isEdited = (e = {}) => !!(e.from || e.to || e.tall || e.items?.length || e.gains?.some(g => (g ?? 1) !== 1) || e.muted?.some(Boolean));
 
-let running;
+let running, over;
+/// Ends when no job runs any more.
+const idle = async () => { while (running) await over; };
 /// Runs the job that `build` gives and shows how far it is. `seen` is told too, by whoever shows it in a place of its own. Answers what was made, or nothing when it was stopped.
 export async function run(label, build, purpose, name, seen) {
   if (running) { toast('Still busy', `${running} is not done yet.`, true); return; }
   running = label;
+  let end;
+  over = new Promise(ok => { end = ok; });
   const bar = make('progress', { max: 1, value: 0, ariaLabel: label }), share = make('output', { textContent: '0%' });
   const box = make('div', { className: 'job', role: 'status' }, make('div', {}, make('h3', { textContent: label }), share), bar, square('close', 'Stop', () => invoke('stop_export')));
   // Below a dialog it could not be clicked, so it lives inside of it for as long as that is open.
-  const over = seen ? undefined : [...document.querySelectorAll('dialog[open]')].at(-1);
-  (over || document.body).append(box);
-  over?.addEventListener('close', () => { if (box.isConnected) document.body.append(box); });
+  const above = seen ? undefined : [...document.querySelectorAll('dialog[open]')].at(-1);
+  (above || document.body).append(box);
+  above?.addEventListener('close', () => { if (box.isConnected) document.body.append(box); });
   const progress = new window.__TAURI__.core.Channel();
   progress.onmessage = v => { bar.value = v; share.textContent = `${Math.round(v * 100)}%`; seen?.(v); };
   try {
@@ -82,6 +86,7 @@ export async function run(label, build, purpose, name, seen) {
     if (e !== 'stopped') fail(`${label} did not work`)(e);
   } finally {
     running = undefined;
+    end();
     box.remove();
   }
 }
@@ -262,23 +267,28 @@ export async function share(c, seconds) {
       const s = now();
       if (file(s) || failed[s] || !open) return;
       if (job) {
-        if (job.size !== s && !job.stopped) { job.stopped = true; invoke('stop_export'); }
+        if (job.size !== s && !job.stopped) { job.stopped = true; if (job.runs) invoke('stop_export'); }
         return; // and again when that has ended
       }
       const mine = job = { size: s };
       paint();
       try {
+        // A clip from before may still be on its way, even this one.
+        await idle();
+        if (!open) return;
         ready[s] = await invoke('prepared', { job: await shareJob(c, s) }).catch(() => {}) || undefined;
-        if (!ready[s] && running) throw new Error(`${running} is not done yet`);
-        ready[s] ||= !mine.stopped && await run('Preparing the clip', () => shareJob(c, s), 'share', wantedName(c), v => { mine.done = v; progress(); });
-        if (!ready[s] && !mine.stopped) failed[s] = true;
+        await idle();
+        mine.runs = true;
+        progress();
+        ready[s] ||= !mine.stopped && open && await run('Preparing the clip', () => shareJob(c, s), 'share', wantedName(c), v => { mine.done = v; progress(); });
+        if (!ready[s] && !mine.stopped && open) failed[s] = true;
       } catch (e) { failed[s] = String(e.message || e); }
       job = undefined;
       const made = ready[s];
       if (!open) return made && toast('Clip ready to share', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id }).catch(fail('Folder not opened'))]);
       paint();
     }
-    const progress = () => { const v = job?.size === now() ? job.done || 0 : 0; bar.value = v; state.textContent = `Preparing ${Math.round(v * 100)}%`; };
+    const progress = () => { const v = job?.size === now() ? job.done || 0 : 0; bar.value = v; state.textContent = running && !job?.runs ? 'Another clip comes first' : `Preparing ${Math.round(v * 100)}%`; };
     let segment;
     function paint() {
       const [name, words] = SITES[site], s = now(), f = file(s), bad = !f && failed[s];

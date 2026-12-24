@@ -209,6 +209,7 @@ export async function play(c) {
     return h;
   };
   const waves = [], silent = [];
+  const nothing = i => waves[i].after(text('none', `Nothing from ${NAMES[kind(info.sounds[i], i)] || 'this track'} in this clip`));
   function rows() {
     const names = info.sounds.map((s, i) => ({ channel: kind(s, i), i })).sort((a, b) => ORDER.indexOf(a.channel) - ORDER.indexOf(b.channel));
     left.replaceChildren(...[make('div', { className: 'number' }, time, whole), marked && text('events', 'Events'), make('div', { className: 'name of-clip' }, 'Clip'),
@@ -225,7 +226,7 @@ export async function play(c) {
       }),
       ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), adding, file].filter(Boolean));
     lanes.replaceChildren(ruler, ...marked ? [marks] : [], make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
-      ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i], ...silent[i] ? [text('none', `Nothing from ${NAMES[channel] || 'this track'} in this clip`)] : [])),
+      ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i])),
       ...e.items.map(i => {
         const bar = make('div', { className: 'bar', data: { id: i.id }, tabIndex: 0, ariaLabel: `${itemName(i)}, when it is shown. Arrow keys move it.` }, make('b'), text('cut', itemName(i)), make('b'));
         const put = () => { bar.style.left = `${share01(i.from) * 100}%`; bar.style.width = `${share01(i.to - i.from) * 100}%`; paint(); };
@@ -243,6 +244,7 @@ export async function play(c) {
         return make('div', { className: 'lane thin' }, bar);
       }), head);
     range();
+    silent.forEach((_, i) => nothing(i));
   }
   /// What happened in the game, in seconds of the whole clip, so that a trim changes nothing. What would cover each other is one sign:
   /// that of the best thing, which the list has last.
@@ -424,7 +426,7 @@ export async function play(c) {
   if (info.sounds.length) {
     sound = playback(video, address('sound', c.id), info.sounds.length);
     level();
-    info.sounds.forEach((_, i) => { mix(i); fetch(address('peaks', `${c.id}/${i}`)).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(b => { if (closed) return; const bars = new Uint8Array(b); wave(waves[i], bars); if (!bars.some(v => v > 1)) { silent[i] = true; rows(); paint(); } }).catch(() => {}); });
+    info.sounds.forEach((_, i) => { mix(i); fetch(address('peaks', `${c.id}/${i}`)).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(b => { if (closed) return; const bars = new Uint8Array(b); wave(waves[i], bars); if (!bars.some(v => v > 1)) { silent[i] = true; nothing(i); } }).catch(() => {}); });
   }
   box.sound = sound;
   pictures();

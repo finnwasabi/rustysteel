@@ -1,5 +1,5 @@
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
-import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
+import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
@@ -353,13 +353,13 @@ function draw() {
   const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), 'No preset on this channel', 'The sound goes through as it is. Pick a preset to shape it.', make('button', { className: 'main', textContent: 'Browse presets', onclick: () => { browsing = true; draw(); } })))]
       : editor();
-  if (page !== 2) $('channel').replaceChildren(top, ...rest);
+  if (page !== 2) redraw($('channel'), top, ...rest);
   else {
     // Browsing is about presets, so the other parts have to wait.
     const shown = browsing ? 'preset' : part;
     const parts = segments('Part of the microphone page', [['preset', 'Preset'], ['studio', 'Studio voice'], ['changer', 'Voice changer']], shown, v => { part = localStorage.micPart = v; browsing = false; draw(); });
     parts.classList.add('parts');
-    $('channel').replaceChildren(top, mic = mic?.isConnected ? mic : check(), parts,
+    redraw($('channel'), top, mic = mic?.isConnected ? mic : check(), parts,
       ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : rest);
   }
   status();

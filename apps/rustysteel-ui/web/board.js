@@ -11,7 +11,7 @@ let filled, pads = new Map(), playing = [], used, pad;
 invoke('has_soundpad').then(yes => { pad = yes; filled = undefined; if (state.config && !page.hidden) draw(); }).catch(() => {});
 
 export function show() { filled = undefined; draw(); look(); }
-onRefresh(() => page.hidden || draw());
+onRefresh(draw);
 
 async function bring(what, words = 'Sounds not added') {
   let r;
@@ -20,6 +20,7 @@ async function bring(what, words = 'Sounds not added') {
   const fresh = [];
   // A key that something else has stays there. The sound is worth more.
   const saved = await change(c => {
+    fresh.length = 0;
     for (const n of r.sounds) if (!c.board.sounds.some(o => o.id === n.id)) { c.board.sounds.push({ ...n, key: owner(c, n.key) ? '' : n.key }); fresh.push(n); }
   });
   if (saved === false) return;
@@ -63,7 +64,7 @@ async function remove(id) {
   const at = board().sounds.findIndex(n => n.id === id), n = board().sounds[at];
   if (playing.some(p => p[0] === id)) await play(id);
   if (await change(c => { c.board.sounds = c.board.sounds.filter(n => n.id !== id); }) === false) return;
-  toast(`${n.name} removed`, '', false, ['Undo', () => change(c => { if (!c.board.sounds.some(o => o.id === id)) c.board.sounds.splice(at, 0, n); })]);
+  toast(`${n.name} removed`, '', false, ['Undo', () => change(c => { if (!c.board.sounds.some(o => o.id === id)) c.board.sounds.splice(at, 0, { ...n, key: owner(c, n.key) ? '' : n.key }); })]);
 }
 const move = (id, to) => change(c => {
   const s = c.board.sounds, from = s.findIndex(n => n.id === id);
@@ -110,6 +111,7 @@ function setup() {
 
 const news = text('news dim'), halt = make('button', { icon: 'stop', onclick: () => ask({ type: 'stop_sounds' }).then(look, fail('Sounds not stopped')) }, 'Stop');
 function draw() {
+  if (page.hidden || !state.config) return; // comes again with the settings
   const now = JSON.stringify([board().sounds, pad]);
   for (const [s, key] of [[mic, 'mic'], [own, 'own']]) if (s && Date.now() - (s.held || 0) > 600 && s.valueAsNumber !== board()[key]) s.set(board()[key]);
   // A sound that is being dragged, or a popup with its settings, must not lose its place.

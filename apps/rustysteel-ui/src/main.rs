@@ -63,7 +63,7 @@ fn text<T>(r: std::io::Result<T>) -> Result<T, String> {
 fn clips(app: tauri::AppHandle, library: State<Library>, link: State<Link>) -> Result<Listing, String> {
     let videos = app.path().video_dir().map_err(|e| e.to_string())?;
     match ask(link, Request::GetConfig)? {
-        Response::Config { config } => Ok(library.list(&videos, &config.capture)),
+        Response::Config { config, .. } => Ok(library.list(&videos, &config.capture)),
         other => Err(format!("unexpected answer: {other:?}")),
     }
 }
@@ -176,7 +176,7 @@ fn export_clip(
     text(editor::resolve(&library, &mut job))?;
     let videos = app.path().video_dir().map_err(|e| e.to_string())?;
     let config = match ask(app.state(), Request::GetConfig)? {
-        Response::Config { config } => config,
+        Response::Config { config, .. } => config,
         other => return Err(format!("unexpected answer: {other:?}")),
     };
     let folder = library::folder(&videos, &config.capture);

@@ -56,6 +56,8 @@ const VOICE: usize = 96;
 const PROFILES: usize = 100;
 /// From here on, the key that stops all sounds and then each sound of the soundboard
 const SOUNDS: usize = 10_000;
+/// Asks this window to look at the hotkeys
+const KEYS: u32 = WM_APP + 2;
 /// Milliseconds between two looks at the hotkeys and the unsaved volume
 const CHORES: u32 = 1000;
 /// Looks after which a key counts as taken. The recorder may only be about to let go of it.
@@ -88,6 +90,15 @@ pub fn quit() {
     // SAFETY: posting to a window that is already gone only fails.
     unsafe {
         let _ = PostMessageW(Some(HWND(WINDOW.load(SeqCst) as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Registers the hotkeys anew without waiting for the next look. Safe to call from any thread.
+pub fn look_at_keys() {
+    let window = WINDOW.load(SeqCst);
+    if window != 0 {
+        // SAFETY: as in `quit`.
+        let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), KEYS, WPARAM(0), LPARAM(0)) };
     }
 }
 
@@ -246,7 +257,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 match wp.0 % 3 {
                     _ if wp.0 == RECORD || wp.0 == DESKTOP => app.flip_recording(wp.0 == DESKTOP),
                     _ if wp.0 == VOICE => app.flip_voice(),
-                    _ if wp.0 >= SOUNDS => app.sound_key(wp.0 - SOUNDS),
+                    // By its text, because the sounds may have changed places a moment ago.
+                    _ if wp.0 >= SOUNDS => {
+                        if let Some(key) = STATE.with_borrow(|s| s.as_ref()?.keys.get(&wp.0).cloned()) {
+                            app.sound_key(key);
+                        }
+                    }
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
                     // Away from the message loop: looking for devices can take a moment.
                     _ if wp.0 >= NEXT_OUTPUT => drop(named("next output", move || app.next_output(0, wp.0 == NEXT_OUTPUT))),
@@ -258,6 +274,10 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     n => app.turn(channel, n == UP),
                 }
             }
+            LRESULT(0)
+        }
+        KEYS => {
+            hotkeys(hwnd);
             LRESULT(0)
         }
         WM_TIMER => {
@@ -340,9 +360,11 @@ fn hotkeys(hwnd: HWND) {
         // Profiles that are gone leave their key behind.
         let gone = s.keys.keys().filter(|k| all.iter().all(|(id, _)| id != *k));
         all.extend(gone.map(|k| (*k, String::new())).collect::<Vec<_>>());
-        let mut wanted = vec![];
+        let (mut wanted, free) = (vec![], s.app.keys_are_free());
         for (id, text) in all {
-            let text = if c.enabled || id == RECORD || id == DESKTOP || id >= SOUNDS {
+            let text = if free {
+                String::new()
+            } else if c.enabled || id == RECORD || id == DESKTOP || id >= SOUNDS {
                 text
             } else {
                 String::new()
