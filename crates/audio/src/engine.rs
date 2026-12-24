@@ -33,9 +33,10 @@ use windows::{
             Com::{CoTaskMemFree, CLSCTX_ALL},
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
             Threading::{
-                AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority, CreateEventW, GetCurrentThread,
-                SetThreadInformation, ThreadPowerThrottling, WaitForSingleObject, AVRT_PRIORITY_HIGH, THREAD_POWER_THROTTLING_CURRENT_VERSION,
-                THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+                AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority, CreateEventW, CreateWaitableTimerExW,
+                GetCurrentThread, SetThreadInformation, SetWaitableTimer, ThreadPowerThrottling, WaitForMultipleObjects, WaitForSingleObject,
+                AVRT_PRIORITY_HIGH, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, TIMER_ALL_ACCESS,
             },
         },
     },
@@ -813,6 +814,47 @@ impl Drop for Event {
     }
 }
 
+/// Waits for an event, but only for a moment. The limit of a usual wait is rounded up to the next tick of Windows, 15.6 ms.
+struct Nap(HANDLE);
+
+impl Nap {
+    /// Windows makes about 1 ms of it, and the sound that is queued has to last that long, see `SPARE`.
+    const LIMIT: Duration = Duration::from_micros(500);
+
+    fn new() -> Result<Self> {
+        // SAFETY: plain call.
+        unsafe {
+            Ok(Self(CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )?))
+        }
+    }
+
+    fn until(&self, event: &Event) {
+        let due = -(Self::LIMIT.as_nanos() as i64 / 100); // negative: from now on
+                                                          // SAFETY: both handles are open, and the time lives through the call.
+        unsafe {
+            if SetWaitableTimer(self.0, &due, 0, None, None, false).is_ok() {
+                WaitForMultipleObjects(&[event.0, self.0], false, 100);
+            } else {
+                std::thread::sleep(Self::LIMIT);
+            }
+        }
+    }
+}
+
+impl Drop for Nap {
+    fn drop(&mut self) {
+        // SAFETY: owned by this value.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// Real time priority for the current thread.
 pub(crate) struct Priority(pub HANDLE);
 
@@ -909,6 +951,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
     let mut seen = shared.version.load(Relaxed);
     // Lives longer than the streams that use it
     let arrival = Event::new()?;
+    let nap = Nap::new()?;
     let mut inputs = {
         let channels = lock(&shared.channels);
         let (mut inputs, mut failed) = (vec![], None);
@@ -995,9 +1038,9 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 if queued <= SPARE || !inputs.iter().any(|i| i.source.short(free)) {
                     break free;
                 }
-                let nap = Instant::now();
-                std::thread::sleep(Duration::from_micros(300));
-                waited += nap.elapsed();
+                let since = Instant::now();
+                nap.until(&arrival);
+                waited += since.elapsed();
             };
             if free == 0 {
                 continue;
@@ -1066,6 +1109,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Threading::SetEvent;
 
     #[test]
     fn broken_samples() {
@@ -1137,6 +1181,25 @@ mod tests {
         let mut small = Lead::new(500, start);
         small.look(true, start);
         assert_eq!(small.now, 500);
+    }
+
+    #[test]
+    fn a_nap_ends_with_the_event_or_very_soon() {
+        let (nap, event) = (Nap::new().unwrap(), Event::new().unwrap());
+        let mut times: Vec<Duration> = (0..50)
+            .map(|_| {
+                let t = Instant::now();
+                nap.until(&event);
+                t.elapsed()
+            })
+            .collect();
+        times.sort();
+        assert!(times[25] >= Nap::LIMIT && times[25] < Duration::from_millis(3), "{:?}", times[25]);
+        // SAFETY: the event is open.
+        unsafe { SetEvent(event.0).unwrap() };
+        nap.until(&event);
+        // SAFETY: as above. The nap has used the event up.
+        assert_ne!(unsafe { WaitForSingleObject(event.0, 0) }, WAIT_OBJECT_0);
     }
 
     #[test]
