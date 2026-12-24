@@ -14,30 +14,40 @@ mod sound;
 mod switcher;
 mod tray;
 
+use autostart::Duty;
 use rustysteel_audio::{device::Com, takeover};
 use rustysteel_common::{
     config::Config,
     data_dir, instance,
-    ipc::{connect, pipe_name, Request, Server},
-    log, logging, named,
+    ipc::{connect, pipe_name, Request, Response, Server},
+    log, logging, named, patiently,
     single::Single,
 };
 use std::{
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
+use windows::{
+    core::w,
+    Win32::{
+        Foundation::E_ACCESSDENIED,
+        UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND},
+    },
+};
 
-/// Longest wait for a repair that is under way
-const PATIENCE: Duration = Duration::from_secs(15);
+/// Longest wait for one that is about to end. It may still have a long clip to write, see `app::time_to_stop`.
+const PATIENCE: Duration = Duration::from_secs(80);
 
-/// Asks the program that has the name to open its window. A repair has the name too but does not answer, so then this waits
-/// until it is done, and takes over.
+/// Asks the program that has the name to open its window. A repair has the name too but does not answer, and one that is closing
+/// says no, so then this waits until it is gone, and takes over.
 fn wait_for_turn(name: &str, pipe: &str, longest: Duration) -> Option<Single> {
     let start = Instant::now();
     while start.elapsed() < longest {
         if let Ok(mut c) = connect(pipe, Duration::from_millis(200)) {
-            let _ = c.ask(&Request::OpenUi);
-            return None;
+            if let Ok(Response::Ok) = c.ask(&Request::OpenUi) {
+                return None;
+            }
         }
         if let Ok(Some(turn)) = Single::acquire(name) {
             return Some(turn);
@@ -45,6 +55,43 @@ fn wait_for_turn(name: &str, pipe: &str, longest: Duration) -> Option<Single> {
         std::thread::sleep(Duration::from_millis(50));
     }
     None
+}
+
+/// Gives back the channels that a run before this one has left behind. Right after signing in, the sound of Windows may not be
+/// ready yet, so this is tried `times`. In between a `polite` repair lets others go first. False when one of them came, who sees
+/// to it then.
+fn repair_channels(dir: &Path, name: &str, mut turn: Option<Single>, times: u32, polite: bool) -> bool {
+    for n in 0..times {
+        if !takeover::taken(dir) {
+            break;
+        }
+        if n > 0 {
+            if polite {
+                drop(turn.take());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            if polite {
+                turn = Single::acquire(name).ok().flatten();
+                if turn.is_none() {
+                    return false;
+                }
+            }
+        }
+        match Com::new() {
+            Ok(_com) => sound::give_back(dir),
+            Err(e) => log!("cannot give the channels back: {e}"),
+        }
+    }
+    true
+}
+
+/// Says why nothing happens: a program with more rights than this one neither answers it nor lets it look.
+fn tell_of_the_other() {
+    // SAFETY: the strings are static.
+    unsafe {
+        let text = w!("RustySteel GG is already running as administrator. Quit it from its icon next to the clock, then start it again.");
+        MessageBoxW(None, text, w!("RustySteel GG"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
 }
 
 fn main() {
@@ -55,7 +102,16 @@ fn main() {
         std::process::exit(channels::run(&what, std::env::args_os().next_back().map(Into::into).unwrap_or(dir)));
     }
     let (name, has) = (format!("RustySteelGG{}", instance()), |what: &str| std::env::args().any(|a| a == what));
-    let (quit, repair) = (has("--quit"), has(autostart::REPAIR));
+    let guards = std::env::args().skip_while(|a| a != autostart::GUARD).nth(1).and_then(|p| p.parse().ok());
+    if let Some(pid) = guards {
+        match autostart::guard(pid, &name, &dir) {
+            Duty::Nothing => return,
+            Duty::Restart if autostart::start_again().is_ok() => return,
+            // So at least there is sound
+            Duty::Repair | Duty::Restart => {}
+        }
+    }
+    let (quit, repair) = (has("--quit"), has(autostart::REPAIR) || guards.is_some());
     let mut guard = Single::acquire(&name);
     if let Ok(None) = guard {
         if repair {
@@ -77,25 +133,24 @@ fn main() {
         if guard.is_err() {
             return; // one that runs as administrator
         }
-        // Nobody to quit. After a crash Sonar's effect may still be off, and an uninstall is the last chance to put it back.
-        // Right after signing in, the sound of Windows may not be ready yet.
-        for _ in 0..5 {
-            if !takeover::taken(&dir) {
-                break;
-            }
-            match Com::new() {
-                Ok(_com) => sound::give_back(&dir),
-                Err(e) => log!("cannot give the channels back: {e}"),
-            }
-            if takeover::taken(&dir) {
-                std::thread::sleep(Duration::from_secs(1));
-            }
+        if guards.is_some() {
+            log!("the app has ended without giving the channels back");
         }
-        // Windows takes its own entry out before it starts a repair, and wants nobody to write there meanwhile.
-        if quit {
-            autostart::Rescue::default().keep(takeover::taken(&dir), false);
+        // Nobody to quit. After a crash Sonar's effect may still be off, and an uninstall is the last chance to put it back.
+        // An installer waits for `--quit`, so that one is quick.
+        if !repair_channels(&dir, &name, guard.ok().flatten(), if quit { 5 } else { 60 }, !quit) {
+            return;
+        }
+        // Windows takes its own entry out before it starts a repair. When that did not help, it has to try again next time.
+        let left = takeover::taken(&dir);
+        if quit || guards.is_some() || left {
+            autostart::Rescue::default().write(left, false);
         }
         return;
+    }
+    if guard.as_ref().is_err_and(|e| e.code() == E_ACCESSDENIED) {
+        log!("one that runs as administrator is there already");
+        return tell_of_the_other();
     }
     log!("starting {}", env!("CARGO_PKG_VERSION"));
     autostart::after_a_crash();
@@ -104,7 +159,8 @@ fn main() {
     if let Some(w) = &warning {
         log!("{w}");
     }
-    let server = match Server::bind(&pipe_name()) {
+    // The pipe of one that has just quit is gone a moment after its name.
+    let server = match patiently(|| Server::bind(&pipe_name())) {
         Ok(s) => s,
         Err(e) => return log!("cannot open the pipe: {e}"),
     };
@@ -134,7 +190,7 @@ fn main() {
     }
     app.stop();
     app.stop_sound();
-    app.save_volume();
+    app.save_volume(true);
     let _ = watcher.join();
     log!("stopped");
 }
@@ -160,10 +216,25 @@ mod tests {
         let app = std::thread::spawn(move || {
             let mut c = server.accept().unwrap();
             let asked = c.receive::<Request>().unwrap();
-            c.send(&rustysteel_common::ipc::Response::Ok).unwrap();
+            c.send(&Response::Ok).unwrap();
             asked
         });
         assert!(wait_for_turn(&name, &pipe, Duration::from_secs(10)).is_none());
         assert_eq!(app.join().unwrap(), Some(Request::OpenUi));
+    }
+
+    #[test]
+    fn a_start_outlasts_one_that_is_closing() {
+        let name = format!("rustysteel-closing-{}", std::process::id());
+        let pipe = format!(r"\\.\pipe\{name}");
+        let other = Single::acquire(&name).unwrap().unwrap();
+        let mut server = Server::bind(&pipe).unwrap();
+        let start = std::thread::spawn(move || wait_for_turn(&name, &pipe, Duration::from_secs(10)).is_some());
+        let mut c = server.accept().unwrap();
+        assert_eq!(c.receive::<Request>().unwrap(), Some(Request::OpenUi));
+        let message = "closing".into();
+        c.send(&Response::Error { message }).unwrap();
+        drop((c, server, other));
+        assert!(start.join().unwrap());
     }
 }

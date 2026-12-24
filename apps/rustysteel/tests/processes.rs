@@ -257,6 +257,36 @@ fn the_preset_follows_the_game() {
     until("the preset from before", || preset() == "mine");
 }
 
+/// The sound is off in a test, so the volumes that everybody hears must stay where they are. No channel has this number, so
+/// this would fail if anybody looked for it.
+#[test]
+fn a_test_does_not_touch_the_volumes_of_this_pc() {
+    let run = Run::new("volumes");
+    let mut c = run.connect();
+    let (channel, volume) = (99, 0.3);
+    assert_eq!(c.ask(&Request::SetVolume { channel, volume }).unwrap(), Response::Ok);
+    assert_eq!(c.ask(&Request::SetMute { channel, muted: true }).unwrap(), Response::Ok);
+}
+
+/// Nothing is taken in the folder of this test, so all that the guard has to do is to go.
+#[test]
+fn the_guard_lives_as_long_as_the_app() {
+    let mut app = Command::new("ping")
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let name = format!("guard-{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("rustysteel-{name}"));
+    let mut guard = Run::command(&name, &dir).args(["--guard", &app.id().to_string()]).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(guard.try_wait().unwrap().is_none());
+    app.kill().unwrap();
+    app.wait().unwrap();
+    until("the guard to end", || guard.try_wait().unwrap().is_some());
+    assert!(!dir.exists(), "it has nothing to write");
+}
+
 #[test]
 fn quit_ends_everything() {
     let mut run = Run::new("quit");

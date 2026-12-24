@@ -20,7 +20,10 @@ use windows::{
     core::{w, Result, PCWSTR},
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION},
+        },
         UI::{
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
             Shell::{
@@ -91,6 +94,11 @@ pub fn quit() {
     unsafe {
         let _ = PostMessageW(Some(HWND(WINDOW.load(SeqCst) as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
+}
+
+/// Somebody asked to quit.
+pub fn quits() -> bool {
+    QUITTING.load(SeqCst)
 }
 
 /// Registers the hotkeys anew without waiting for the next look. Safe to call from any thread.
@@ -203,6 +211,9 @@ pub fn run(app: &Arc<App>) -> Result<()> {
         if QUITTING.load(SeqCst) {
             quit();
         }
+        if let Err(e) = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) {
+            log!("cannot tell when another user comes: {e}");
+        }
         SetTimer(Some(hwnd), 1, CHORES, None);
         hotkeys(hwnd);
         let mut m = MSG::default();
@@ -284,9 +295,18 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             hotkeys(hwnd);
             put_icon(|s| !s.shown);
             if let Some(app) = find(&|s| Some(s.app.clone())) {
-                app.save_volume();
+                app.save_volume(false);
                 app.rescue();
                 app.tidy();
+            }
+            LRESULT(0)
+        }
+        // Fast user switching
+        WM_WTSSESSION_CHANGE if matches!(wp.0 as u32, WTS_CONSOLE_CONNECT | WTS_CONSOLE_DISCONNECT) => {
+            if let Some(app) = find(&|s| Some(s.app.clone())) {
+                let away = wp.0 as u32 == WTS_CONSOLE_DISCONNECT;
+                log!("{}", if away { "another user is at the PC" } else { "back at the PC" });
+                app.set_away(away);
             }
             LRESULT(0)
         }
@@ -299,9 +319,13 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 // On another thread, because this one is not ready for the calls in there.
                 let _ = named("farewell", move || {
                     app.stop_sound();
-                    app.save_volume();
+                    app.save_volume(true);
                 })
                 .join();
+                // The installer of another program can ask for this too, when it needs a file that we use. Then Windows does not
+                // end the process, and without this it would stay as an icon that does nothing.
+                // SAFETY: called on the thread that runs the loop.
+                unsafe { PostQuitMessage(0) };
             }
             LRESULT(0)
         }
