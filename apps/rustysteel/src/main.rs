@@ -5,6 +5,7 @@ mod autostart;
 mod channels;
 mod children;
 mod chime;
+mod moments;
 mod overlay;
 mod programs;
 mod routes;
@@ -79,6 +80,7 @@ fn main() {
     app.serve(server);
     app.apply_sound();
     app.clone().follow_games();
+    app.clone().bring_moments();
     let watcher = app.clone().supervise_capture();
     if let Err(e) = tray::run(&app) {
         log!("tray: {e}");

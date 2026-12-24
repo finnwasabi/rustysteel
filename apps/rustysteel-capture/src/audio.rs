@@ -53,7 +53,7 @@ pub const LENGTH: i64 = BLOCK as i64 * clock::SECOND / RATE + 1;
 #[derive(Clone)]
 pub enum Source {
     Process(u32),
-    /// The first running process with one of these names.
+    /// The running process with one of these names, of several the one that is named first
     Named(Vec<String>),
     Microphone,
     /// Everything that is heard, without the first running process with one of these names
@@ -358,8 +358,8 @@ fn root_process(names: &[String]) -> Result<Option<u32>> {
         while more {
             let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
             let exe = String::from_utf16_lossy(&e.szExeFile[..len]);
-            if names.iter().any(|n| n.eq_ignore_ascii_case(&exe)) {
-                found.push((e.th32ProcessID, e.th32ParentProcessID));
+            if let Some(rank) = names.iter().position(|n| n.eq_ignore_ascii_case(&exe)) {
+                found.push((e.th32ProcessID, e.th32ParentProcessID, rank));
             }
             more = Process32NextW(snap, &mut e).is_ok();
         }
@@ -367,8 +367,9 @@ fn root_process(names: &[String]) -> Result<Option<u32>> {
     }
     Ok(found
         .iter()
-        .find(|(_, parent)| !found.iter().any(|(id, _)| id == parent))
-        .map(|(id, _)| *id))
+        .filter(|(_, parent, _)| !found.iter().any(|(id, ..)| id == parent))
+        .min_by_key(|(.., rank)| *rank)
+        .map(|(id, ..)| *id))
 }
 
 #[implement(IActivateAudioInterfaceCompletionHandler)]

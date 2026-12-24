@@ -5,7 +5,7 @@ import { play } from './editor.js';
 import { exportClip, grab, isEdited, montage, share, siteName } from './share.js';
 import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, onRefresh, popover, question, redraw, search, segments, square, state, text, toast, toggle } from './ui.js';
 
-export let library = { clips: [], folder: '', free: 0, total: 0 }, loaded = false;
+export let library = { clips: [], folder: '', free: 0, total: 0, memory: 0 }, loaded = false;
 const view = { wanted: '', game: '', starred: false, source: '', tag: '', state: '', sort: 'new', rows: localStorage.rows === '1' };
 export const address = (kind, id) => `http://clip.localhost/${kind}/${id}`;
 
@@ -82,25 +82,31 @@ function bar() {
 
 function clipSettings(anchor) {
   const c = () => state.config.capture;
-  const size = make('b'), room = make('b'), disk = make('div', { className: 'disk' });
+  const size = make('b'), room = make('b'), memory = make('b'), disk = make('div', { className: 'disk' });
   const sum = () => {
     // The picture, and three sound tracks of 192 kbit/s
     const one = (c().bitrate_kbps + 576) * c().clip_seconds * 125, mine = library.clips.reduce((n, x) => n + x.size, 0);
     size.textContent = `About ${megabytes(one)}`;
     room.textContent = Math.floor(library.free / one).toLocaleString('en');
+    memory.textContent = megabytes(needed({}));
+    // What this PC has no memory for cannot be chosen.
+    for (const [k, s] of Object.entries(selects)) for (const o of s.options) o.disabled = !!library.memory && !o.selected && needed({ [k]: Number(o.value) }) > library.memory;
     disk.style.setProperty('--mine', `${mine / library.total * 100}%`);
     disk.style.setProperty('--used', `${(1 - library.free / library.total) * 100}%`);
   };
+  // The picture, and three sound tracks that are only encoded for a clip
+  const needed = next => { const { bitrate_kbps: rate, clip_seconds: long } = { ...c(), ...next }; return (rate + 4608) * long * 125; };
+  const selects = {};
   const set = k => v => change(x => { x.capture[k] = Number(v); }).then(sum);
   const row = (label, control) => make('label', { className: 'stack' }, text('dim', label), control);
   // A value from the settings file stays in the list, even when it is not one of ours.
   const options = (all, now) => all.some(o => o[0] === now) ? all : [...all, [now, String(now)]].sort((a, b) => a[0] - b[0]);
   popover(anchor, 'wide', make('h2', { textContent: 'Clip settings' }),
-    row('Length', choose('Length', options([[15, '15 seconds'], [30, '30 seconds'], [45, '45 seconds'], [60, '1 minute'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes']], c().clip_seconds), c().clip_seconds, set('clip_seconds'))),
-    row('Quality', choose('Quality', options([[8000, 'Low, 8 Mbit/s'], [12000, 'Medium, 12 Mbit/s'], [20000, 'High, 20 Mbit/s'], [40000, 'Very high, 40 Mbit/s'], [80000, 'Best, 80 Mbit/s']], c().bitrate_kbps), c().bitrate_kbps, set('bitrate_kbps'))),
+    row('Length', selects.clip_seconds = choose('Length', options([[15, '15 seconds'], [30, '30 seconds'], [45, '45 seconds'], [60, '1 minute'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes'], [600, '10 minutes'], [900, '15 minutes'], [1200, '20 minutes']], c().clip_seconds), c().clip_seconds, set('clip_seconds'))),
+    row('Quality', selects.bitrate_kbps = choose('Quality', options([[8000, 'Low, 8 Mbit/s'], [12000, 'Medium, 12 Mbit/s'], [20000, 'High, 20 Mbit/s'], [40000, 'Very high, 40 Mbit/s'], [80000, 'Best, 80 Mbit/s']], c().bitrate_kbps), c().bitrate_kbps, set('bitrate_kbps'))),
     row('Resolution', choose('Resolution', options([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '2160p']], c().height), c().height, set('height'))),
     row('Frames per second', choose('Frames per second', options([[30, '30'], [60, '60'], [120, '120']], c().fps), c().fps, set('fps'))),
-    make('div', { className: 'facts2' }, make('div', { className: 'fact' }, 'One clip', size), make('div', { className: 'fact' }, 'Clips that still fit', room), disk, make('div', { className: 'fact' }, text('', `${megabytes(library.free)} free`), text('', `${megabytes(library.total)} disk`))),
+    make('div', { className: 'facts2' }, make('div', { className: 'fact' }, 'One clip', size), make('div', { className: 'fact' }, 'Memory while recording', memory), make('div', { className: 'fact' }, 'Clips that still fit', room), disk, make('div', { className: 'fact' }, text('', `${megabytes(library.free)} free`), text('', `${megabytes(library.total)} disk`))),
     library.total && library.free < 5e9 && make('p', { textContent: 'The disk is nearly full. Below 1 GB no clip is saved.' }),
     make('p', { className: 'dim', textContent: 'A change starts the recording anew, so do it before the match.' }));
   sum();

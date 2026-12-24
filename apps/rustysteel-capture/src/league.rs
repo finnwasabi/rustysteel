@@ -123,8 +123,8 @@ fn fresh<'a>(all: &'a Value, seen: &mut i64) -> Vec<&'a Value> {
     new
 }
 
-/// Asks once a second until the match is over. Between matches and while loading nobody answers.
-pub fn watch(stop: &AtomicBool, tell: &Sender<Event>) {
+/// Asks once a second until the match is over, while it is `wanted`. Between matches and while loading nobody answers.
+pub fn watch(stop: &AtomicBool, wanted: &AtomicBool, tell: &Sender<Event>) {
     let api = match Api::new() {
         Ok(a) => a,
         Err(e) => return log!("League of Legends cannot be asked: {e}"),
@@ -134,6 +134,12 @@ pub fn watch(stop: &AtomicBool, tell: &Sender<Event>) {
     let mut kills: Vec<i64> = vec![]; // of the player, the last one last
     while !stop.load(Relaxed) {
         std::thread::sleep(Duration::from_secs(1));
+        if !wanted.load(Relaxed) {
+            // What happens meanwhile is old when somebody asks again.
+            seen = None;
+            kills.clear();
+            continue;
+        }
         let Ok(all) = api.get("eventdata") else { continue };
         if !all["Events"].is_array() {
             continue;
@@ -212,7 +218,7 @@ mod tests {
     fn asks_the_game() {
         let (tell, told) = std::sync::mpsc::channel();
         static STOP: AtomicBool = AtomicBool::new(false);
-        std::thread::spawn(move || watch(&STOP, &tell));
+        std::thread::spawn(move || watch(&STOP, &AtomicBool::new(true), &tell));
         std::thread::sleep(Duration::from_secs(8));
         STOP.store(true, Relaxed);
         let kinds: Vec<_> = told.try_iter().map(|e| e.kind).collect();

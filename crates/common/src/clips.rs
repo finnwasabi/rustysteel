@@ -73,10 +73,34 @@ pub fn try_notes(dir: &Path) -> io::Result<HashMap<String, Note>> {
 }
 
 pub fn edit(dir: &Path, clip: &Path, change: impl FnOnce(&mut Note)) -> io::Result<()> {
+    let path = clip.display().to_string();
+    edit_all(dir, |all| {
+        let note = all.entry(path.clone()).or_default();
+        change(note);
+        if *note == Note::default() {
+            all.remove(&path);
+        }
+    })
+}
+
+/// Adds notes for clips that have none yet. Says how many that were.
+pub fn add(dir: &Path, new: HashMap<String, Note>) -> io::Result<usize> {
+    let mut added = 0;
+    edit_all(dir, |all| {
+        for (path, note) in new {
+            all.entry(path).or_insert_with(|| {
+                added += 1;
+                note
+            });
+        }
+    })?;
+    Ok(added)
+}
+
+fn edit_all(dir: &Path, change: impl FnOnce(&mut HashMap<String, Note>)) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let lock = fs::File::create(dir.join("clips.lock"))?;
     lock.lock()?; // let go when it is closed
-    let path = clip.display().to_string();
     let mut all = match try_notes(dir) {
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
             let kept = crate::set_aside(&file(dir))?;
@@ -85,11 +109,7 @@ pub fn edit(dir: &Path, clip: &Path, change: impl FnOnce(&mut Note)) -> io::Resu
         }
         r => r?,
     };
-    let note = all.entry(path.clone()).or_default();
-    change(note);
-    if *note == Note::default() {
-        all.remove(&path);
-    }
+    change(&mut all);
     crate::write(&file(dir), &serde_json::to_vec_pretty(&all)?)
 }
 
