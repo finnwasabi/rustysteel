@@ -332,6 +332,7 @@ const more = (anchor, p) => menu(anchor, [
   ['Delete', 'bin', () => act(remove, p), { bad: true, off: p.built_in }]]);
 const starred = p => { const b = square('star', p.favourite ? `Remove ${p.name} from favourites` : `Add ${p.name} to favourites`, () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
 
+let part = ['studio', 'changer'].includes(localStorage.micPart) ? localStorage.micPart : 'preset';
 let mic, gain, fun, own; // the microphone test, its boost, the voice changer and the studio voice, which must survive a new drawing
 function stronger() {
   const b = boost();
@@ -349,9 +350,18 @@ function draw() {
   const slots = Array.from({ length: 9 }, (_, i) => favourites[i]);
   const top = make('div', { className: 'presetbar' }, card, browse, make('div', { className: 'box favourites', role: 'group', ariaLabel: 'Favourites' },
     ...slots.map(p => p ? make('button', { ariaPressed: p.id === id, title: p.name, onclick: () => choose(p) }, tile(p, 100, 50), make('span', { textContent: p.name })) : make('div', { title: 'Star a preset to put it here' }))));
-  $('channel').replaceChildren(top, ...page === 2 ? [mic = mic?.isConnected ? mic : check(), fun ??= changer(), own ??= studio(), gain?.isConnected ? gain : gain = stronger()] : [], ...browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
+  const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), 'No preset on this channel', 'The sound goes through as it is. Pick a preset to shape it.', make('button', { className: 'main', textContent: 'Browse presets', onclick: () => { browsing = true; draw(); } })))]
-      : editor());
+      : editor();
+  if (page !== 2) $('channel').replaceChildren(top, ...rest);
+  else {
+    // Browsing is about presets, so the other parts have to wait.
+    const shown = browsing ? 'preset' : part;
+    const parts = segments('Part of the microphone page', [['preset', 'Preset'], ['studio', 'Studio voice'], ['changer', 'Voice changer']], shown, v => { part = localStorage.micPart = v; browsing = false; draw(); });
+    parts.classList.add('parts');
+    $('channel').replaceChildren(top, mic = mic?.isConnected ? mic : check(), parts,
+      ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : rest);
+  }
   status();
   $('sonar').scrollTop = at;
 }

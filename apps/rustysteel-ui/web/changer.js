@@ -17,7 +17,7 @@ export function changer() {
   const strength = one('strength', 'Strength', 0, 1, percent), pitch = one('pitch', 'Pitch', -12, 12, semitones), size = one('formant', 'Size of the voice', -8, 8, semitones);
   const own = make('div', { className: 'pair' }, pitch, size);
   const box = panel('Voice changer', on,
-    make('p', { className: 'dim', textContent: 'Everybody who hears your microphone hears the voice that is lit. Record a test above, or hear yourself, to try it alone.' }), voices, strength, own,
+    make('p', { className: 'dim', textContent: 'Everybody who hears your microphone hears the voice that is lit. Record a test above, or hear yourself, to know how you sound.' }), voices, strength, own,
     make('label', { className: 'also' }, make('div', {}, make('h3', { textContent: 'Key' }), make('p', { className: 'dim', textContent: 'Switches the voice changer on and off, in every program.' })), hotkey('Key of the voice changer', () => now().key, (c, v) => { c.sound.voice.key = v; })));
   const show = () => {
     box.classList.toggle('changed', now().on);
@@ -68,7 +68,7 @@ export function studio() {
   let timer, tuning = false;
   function tell() {
     clearTimeout(timer);
-    if (!box.isConnected) return;
+    if (!box.isConnected && !tuning) return;
     ask({ type: 'status' }).then(({ status }) => {
       const m = status.sound?.mic, found = now().found;
       const done = tuning && !m?.tuning;

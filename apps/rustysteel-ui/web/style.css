@@ -561,8 +561,10 @@ dialog.board input.keys { width: 160px; margin: 0; }
 
 /* Voice changer and studio voice */
 .dot.voice { background: var(--mic); }
-.voices { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; margin-bottom: 20px; }
-.voices button { height: 44px; }
+.voices { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin-bottom: 20px; }
+.voices button { height: 44px; padding: 0 6px; }
+.parts { margin-bottom: 16px; }
+.tune + .rows .row { padding-inline: 0; }
 .voices button[aria-pressed=true] { background: color-mix(in oklab, var(--mic) 20%, var(--panel)); border-color: var(--mic); color: color-mix(in oklab, var(--mic) 60%, var(--ink)); }
 .changed > header h2 { color: color-mix(in oklab, var(--mic) 85%, var(--ink)); }
 .panel .body > .slide + .pair { margin-top: 16px; }
