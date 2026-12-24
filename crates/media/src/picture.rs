@@ -1,8 +1,8 @@
 //! Pictures and GIFs from files, read and written with the codecs of Windows.
-use crate::gpu::Size;
+use crate::{gpu::Size, mf};
 use std::{io, path::Path};
 use windows::{
-    core::{w, Interface, Result, GUID, HSTRING, PCWSTR},
+    core::{w, Interface, Result, GUID, PCWSTR},
     Win32::{
         Foundation::GENERIC_READ,
         Graphics::Imaging::*,
@@ -33,7 +33,7 @@ pub fn read(path: &Path) -> io::Result<Vec<Image>> {
     // SAFETY: plain calls on objects owned here, and every buffer has the size that is given along.
     unsafe {
         let f = factory()?;
-        let d = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let d = f.CreateDecoderFromFilename(&mf::address(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let count = d.GetFrameCount()?;
         if d.GetContainerFormat()? != GUID_ContainerFormatGif || count < 2 {
             let frame = d.GetFrame(0)?;
@@ -215,7 +215,10 @@ mod tests {
     #[test]
     fn a_gif_is_put_together_and_a_png_comes_back() {
         crate::start().unwrap();
-        let path = std::env::temp_dir().join(format!("rustysteel-gif-{}.gif", std::process::id()));
+        let top = std::env::temp_dir().join(format!("rustysteel-gif-{}", std::process::id()));
+        let folder = top.join("a".repeat(120)).join("b".repeat(120)); // longer than what Windows once allowed
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a.gif");
         std::fs::write(&path, gif_file()).unwrap();
         let g = read(&path).unwrap();
         assert_eq!((g.len(), g[0].size), (2, (4, 2)));
@@ -230,6 +233,6 @@ mod tests {
         assert_eq!((p.len(), p[0].size), (1, (3, 2)));
         assert_eq!(p[0].data, data.chunks(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect::<Vec<_>>());
         assert!(png((3, 3), &data).is_err());
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(top).unwrap();
     }
 }

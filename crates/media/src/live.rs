@@ -18,8 +18,12 @@ use windows::{
 };
 
 const AMD: u32 = 0x1002;
-/// An encoder that has no room for this long has died.
-const PATIENCE: Duration = Duration::from_secs(1);
+/// An encoder that has no room for this long has died. Windows itself waits two seconds for a busy card before it starts the
+/// driver again, and a game that loads can keep it busy for nearly as long. Twice this is still less than the recorder waits
+/// for a sign of life.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// The same for the first picture. There is nothing to lose yet, and another encoder to try.
+const TRIAL: Duration = Duration::from_secs(1);
 
 enum Way {
     Amd(amf::Encoder, IMFMediaType),
@@ -61,6 +65,15 @@ impl Encoder {
         };
         Ok(Self {
             way,
+            duration: 10_000_000 * e.fps.1 as i64 / e.fps.0 as i64,
+        })
+    }
+
+    /// AMD's encoder without a trial, for a few pictures that something else can make too
+    pub(crate) fn amd(dev: &ID3D11Device, e: &Encoding) -> Result<Self> {
+        let (enc, ty) = amf::Encoder::new(dev, e)?;
+        Ok(Self {
+            way: Way::Amd(enc, ty),
             duration: 10_000_000 * e.fps.1 as i64 / e.fps.0 as i64,
         })
     }
@@ -126,7 +139,7 @@ impl Encoder {
     /// Gives a picture to the encoder, which reads it later. Only after `collect`.
     pub fn give(&mut self, picture: &ID3D11Texture2D, time: i64, f: impl FnMut(Packet)) -> Result<()> {
         match &mut self.way {
-            Way::Amd(enc, _) => amd_give(enc, picture, time, f),
+            Way::Amd(enc, _) => amd_give(enc, picture, time, PATIENCE, f),
             Way::Windows { enc, wanted, .. } => {
                 *wanted -= 1;
                 // SAFETY: the encoder asked for input, and the sample holds on to the texture.
@@ -144,12 +157,12 @@ impl Encoder {
     }
 }
 
-fn amd_give(enc: &mut amf::Encoder, picture: &ID3D11Texture2D, time: i64, mut f: impl FnMut(Packet)) -> Result<()> {
+fn amd_give(enc: &mut amf::Encoder, picture: &ID3D11Texture2D, time: i64, most: Duration, mut f: impl FnMut(Packet)) -> Result<()> {
     let start = Instant::now();
     while !enc.give(picture, time)? {
         match enc.take()? {
             Some(p) => f(p),
-            None if start.elapsed() > PATIENCE => return Err(Error::new(E_FAIL, "AMD's encoder has stopped")),
+            None if start.elapsed() > most => return Err(Error::new(E_FAIL, "AMD's encoder has stopped")),
             None => std::thread::sleep(Duration::from_millis(1)),
         }
     }
@@ -164,13 +177,13 @@ fn amd(dev: &ID3D11Device, e: &Encoding) -> Result<(amf::Encoder, IMFMediaType)>
         return Err(E_NOTIMPL.into());
     }
     let (mut trial, _) = amf::Encoder::new(dev, e)?;
-    amd_give(&mut trial, &gpu::surface(dev, e.size)?, 0, |_| {})?;
+    amd_give(&mut trial, &gpu::surface(dev, e.size)?, 0, TRIAL, |_| {})?;
     let start = Instant::now();
     loop {
         match trial.take()? {
             Some(p) if p.key && !p.data.is_empty() => break,
             Some(_) => return Err(Error::new(E_FAIL, "the first picture is no key frame")),
-            None if start.elapsed() > PATIENCE => return Err(Error::new(E_FAIL, "nothing comes out")),
+            None if start.elapsed() > TRIAL => return Err(Error::new(E_FAIL, "nothing comes out")),
             None => std::thread::sleep(Duration::from_millis(1)),
         }
     }

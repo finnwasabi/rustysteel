@@ -1,6 +1,7 @@
 //! The little of H.264 that is needed to put new pictures in front of old ones without encoding the old ones again.
 use crate::mp4::{self, make};
 use std::io;
+use windows::Win32::Media::MediaFoundation::{IMFMediaType, MF_MT_MPEG_SEQUENCE_HEADER};
 
 const SPS: u8 = 7;
 const PPS: u8 = 8;
@@ -47,6 +48,17 @@ impl Sets {
             sps: get(SPS)?,
             pps: get(PPS)?,
         })
+    }
+
+    /// What a recording encoder says before its first picture
+    pub(crate) fn of_kind(kind: &IMFMediaType) -> Option<Self> {
+        // SAFETY: the buffer has the length that is asked for first.
+        let head = unsafe {
+            let mut head = vec![0; kind.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
+            kind.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut head, None).ok()?;
+            head
+        };
+        Self::of_stream(&head)
     }
 
     /// From the format of a track. `None` when it is not plain H.264 with one set of each and 4 byte lengths.

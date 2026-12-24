@@ -2,8 +2,9 @@
 pub use rustysteel_media::mf::Packet;
 use std::collections::VecDeque;
 
-/// More missing than this is no hiccup.
-const GAP: i64 = 2 * crate::clock::SECOND;
+/// More missing than this is no hiccup. A busy graphics card or a capture that starts can take three seconds, and that is no
+/// reason to forget the last minute.
+const GAP: i64 = 5 * crate::clock::SECOND;
 
 /// Every audio packet is a key packet, so one rule fits both kinds of track.
 #[derive(Default)]
@@ -97,6 +98,14 @@ mod tests {
             r.push(p(t, true));
         }
         assert_eq!(r.times(), [3 * GAP + 2, 3 * GAP + 3]);
+    }
+
+    #[test]
+    fn a_card_that_was_busy_costs_nothing() {
+        let mut r = Ring::new(100 * GAP);
+        r.push(p(0, true));
+        r.push(p(3 * crate::clock::SECOND, false));
+        assert_eq!(r.since(0).len(), 2);
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Where the picture comes from: Windows Graphics Capture, or desktop duplication when that stays silent, which happens with
 //! games in exclusive full screen and when Windows' capture service is stuck.
-use crate::clock::{self, SECOND};
+use crate::{
+    clock::{self, SECOND},
+    cover::Cover,
+};
 use rustysteel_common::{config::Capture, log};
 use rustysteel_media::gpu::{self, Path, Scaler, Size};
 use std::{
@@ -37,8 +40,10 @@ use windows::{
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// A window in front that sends nothing for this long is asked for in the other way.
 const SILENCE: i64 = 3 * SECOND / 2;
-/// Longest wait for Windows to start a capture
+/// Longest wait for Windows to start a capture, when there is no other way to go on with
 const ANSWER: Duration = Duration::from_secs(2);
+/// Pictures that come without a pause for this long show that a way works. One alone can be the last breath of a capture.
+const STEADY: i64 = 2 * SECOND;
 
 #[derive(Clone, Copy)]
 pub enum Target {
@@ -126,22 +131,45 @@ enum Way {
 
 pub struct Source {
     way: Way,
-    /// Worked before, and may only have been silent because nothing moved. It is used again with its next picture.
+    /// Runs beside the duplication, and may only have been silent because nothing moved. Its pictures are used at once, but the
+    /// duplication stays until they keep coming.
     spare: Option<Graphics>,
+    spare_flow: Flow,
+    /// A new one that Windows has not started yet
+    coming: Option<mpsc::Receiver<Parcel<Result<Graphics>>>>,
     dev: ID3D11Device,
     target: Target,
     cursor: bool,
     fps: u32,
     /// Last new picture
     heard: i64,
+    flow: Flow,
     /// When the other way may be tried
     patience: i64,
     /// New pictures since the last change
     count: u32,
 }
 
+/// Tells whether pictures keep coming.
+#[derive(Default)]
+struct Flow {
+    since: i64,
+    last: i64,
+}
+
+impl Flow {
+    /// With each new picture. True when there was no pause for a while.
+    fn steady(&mut self, now: i64) -> bool {
+        if now - self.last > SECOND / 2 {
+            self.since = now;
+        }
+        self.last = now;
+        now - self.since >= STEADY
+    }
+}
+
 /// The inside of a window on the screen, without title bar and borders
-unsafe fn inside(w: HWND) -> Result<RECT> {
+pub unsafe fn inside(w: HWND) -> Result<RECT> {
     let (mut r, mut p) = (RECT::default(), POINT::default());
     GetClientRect(w, &mut r)?;
     ClientToScreen(w, &mut p).ok()?;
@@ -153,7 +181,7 @@ unsafe fn inside(w: HWND) -> Result<RECT> {
     })
 }
 
-fn cut(a: RECT, b: RECT) -> RECT {
+pub fn cut(a: RECT, b: RECT) -> RECT {
     RECT {
         left: a.left.max(b.left),
         top: a.top.max(b.top),
@@ -189,11 +217,14 @@ impl Source {
         Ok(Self {
             way,
             spare: None,
+            spare_flow: Flow::default(),
+            coming: None,
             dev: dev.clone(),
             target,
             cursor: cfg.cursor,
             fps: cfg.fps,
             heard: clock::now(),
+            flow: Flow::default(),
             patience: SILENCE,
             count: 0,
         })
@@ -209,14 +240,28 @@ impl Source {
 
     /// The newest picture, when there is a new one
     pub fn next(&mut self) -> Result<Option<Image>> {
+        if let Some(g) = self.coming.as_ref().and_then(|c| match c.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => None,
+            r => Some(r.ok().and_then(|g| g.unpack().ok())),
+        }) {
+            self.coming = None;
+            if let Some(g) = g {
+                self.spare_flow = Flow::default();
+                if let Some(old) = self.spare.replace(g) {
+                    old.close();
+                }
+            }
+        }
         let mut got = match &mut self.spare {
             // SAFETY: used on the thread that made it.
             Some(s) => unsafe { s.next(&self.target)? },
             None => None,
         };
-        if let (Some(_), Some(s)) = (&got, self.spare.take_if(|_| got.is_some())) {
-            log!("Windows Graphics Capture has a new picture, going on with it");
-            self.way = Way::Graphics(s);
+        if got.is_some() && self.spare_flow.steady(clock::now()) {
+            if let Some(s) = self.spare.take() {
+                log!("Windows Graphics Capture has new pictures, going on with it");
+                self.way = Way::Graphics(s);
+            }
         }
         got = if got.is_some() {
             got
@@ -232,7 +277,8 @@ impl Source {
                             // Windows wants the old one gone first.
                             d.copy = None;
                             match Duplicate::open(&self.dev, &self.target, self.fps) {
-                                Ok(new) => {
+                                Ok(mut new) => {
+                                    new.cover = std::mem::take(&mut d.cover);
                                     log!("the screen was lost and is back: {e}");
                                     *d = new;
                                 }
@@ -249,6 +295,9 @@ impl Source {
         if got.is_some() {
             self.heard = now;
             self.count += 1;
+            if self.flow.steady(now) {
+                self.patience = SILENCE; // or the next silence would be taken for the stillness of the last ones
+            }
         } else if now - self.heard > self.patience {
             self.change(now);
         }
@@ -274,30 +323,21 @@ impl Source {
         }
         // Nothing moves in some menus, so a silent way is not always a broken one. Ask less and less often.
         self.patience = (self.patience * 2).min(60 * SECOND);
-        // SAFETY: as in `open`.
-        let new = unsafe {
-            match &self.way {
-                Way::Graphics(_) => Duplicate::open(&self.dev, &self.target, self.fps).map(Way::Duplicate),
-                Way::Duplicate(_) => Graphics::start(&self.dev, &self.target, self.cursor, self.fps).map(Way::Graphics),
+        if matches!(self.way, Way::Duplicate(_)) {
+            // It goes on while Windows starts another capture, which can take for ever. So there is never more than one on its way.
+            if self.coming.is_none() {
+                self.coming = Graphics::ask(&self.dev, &self.target, self.cursor, self.fps).ok();
             }
-        };
-        match new {
-            Ok(w) => {
-                let name = if matches!(w, Way::Graphics(_)) {
-                    "Windows Graphics Capture"
-                } else {
-                    "desktop duplication"
-                };
-                log!("no new picture after {}, going on with {name}", self.count);
-                match std::mem::replace(&mut self.way, w) {
-                    Way::Graphics(g) if self.count > 0 => self.spare = Some(g),
-                    Way::Graphics(g) => g.close(),
-                    Way::Duplicate(_) => {
-                        if let Some(g) = self.spare.take() {
-                            g.close();
-                        }
-                    }
+            return;
+        }
+        // SAFETY: as in `open`.
+        match unsafe { Duplicate::open(&self.dev, &self.target, self.fps) } {
+            Ok(d) => {
+                log!("no new picture after {}, going on with desktop duplication", self.count);
+                if let Way::Graphics(g) = std::mem::replace(&mut self.way, Way::Duplicate(d)) {
+                    self.spare = Some(g);
                 }
+                self.spare_flow = Flow::default();
                 self.count = 0;
             }
             Err(e) => log!("the other way to capture failed: {e}"),
@@ -357,6 +397,12 @@ impl Graphics {
 
     /// On a thread of its own, because these calls never come back when Windows' capture service is stuck.
     fn start(dev: &ID3D11Device, target: &Target, cursor: bool, fps: u32) -> Result<Self> {
+        let coming = Self::ask(dev, target, cursor, fps)?;
+        coming.recv_timeout(ANSWER).map_or_else(|_| Err(E_ABORT.into()), Parcel::unpack)
+    }
+
+    /// The same without waiting for it
+    fn ask(dev: &ID3D11Device, target: &Target, cursor: bool, fps: u32) -> Result<mpsc::Receiver<Parcel<Result<Self>>>> {
         // SAFETY: the device is alive.
         let rt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dev.cast::<IDXGIDevice>()?)?.cast()? };
         let (rt, target) = (Parcel(rt), *target);
@@ -367,7 +413,7 @@ impl Graphics {
             // SAFETY: everything in there is free threaded.
             let _ = tx.send(Parcel(unsafe { Self::open(rt.unpack(), &target, cursor, fps) }));
         });
-        rx.recv_timeout(ANSWER).map_or_else(|_| Err(E_ABORT.into()), Parcel::unpack)
+        Ok(rx)
     }
 
     unsafe fn open(rt: IDirect3DDevice, target: &Target, cursor: bool, fps: u32) -> Result<Self> {
@@ -472,6 +518,8 @@ struct Duplicate {
     wait: u32,
     /// Another window is in front
     covered: bool,
+    /// Finds what lies over the game without being in front
+    cover: Cover,
 }
 
 impl Duplicate {
@@ -504,6 +552,7 @@ impl Duplicate {
             held: false,
             wait: 500 / fps,
             covered: false,
+            cover: Cover::default(),
         })
     }
 
@@ -553,6 +602,11 @@ impl Duplicate {
             self.release()?;
             return Ok(None);
         };
+        // Asked after the picture is there, so that a message which has just come is not missed.
+        if matches!(target, Target::Window(w) if self.cover.hides(*w)) {
+            self.release()?;
+            return Ok(None);
+        }
         let texture = frame.ok_or(E_FAIL)?.cast()?;
         Ok(Some(Image {
             texture,
@@ -565,6 +619,17 @@ impl Duplicate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_picture_is_not_a_way_that_works() {
+        let mut f = Flow::default();
+        let at = |ms: i64| 77 * SECOND + ms * SECOND / 1000;
+        assert!(!f.steady(at(0)));
+        assert!(!f.steady(at(3000)), "a pause");
+        assert!((0..100).all(|n| !f.steady(at(3000 + n * 17))));
+        assert!((120..200).all(|n| f.steady(at(3000 + n * 17))));
+        assert!(!f.steady(at(9000)));
+    }
 
     #[test]
     fn parts_of_a_screen_on_its_side() {

@@ -5,7 +5,7 @@
 use crate::{
     gpu::{self, Decoder, Encoder, Encoding, Path as Way, Rate, Scaler, Size, Surface},
     h264::{self, Sets},
-    mf,
+    live, mf,
     mp4::{self, Kind, Mp4, NewTrack, Track, Writer, SECOND},
     paint::{Painter, Seen, Sticker},
     sound::{self, aac_entry, Aac, Frame, Music, Tape, BLOCK, RATE, RUN_IN},
@@ -19,13 +19,19 @@ use std::{
         Arc,
     },
 };
-use windows::Win32::{Foundation::RECT, Graphics::Direct3D11::ID3D11Device, Media::MediaFoundation::IMFDXGIDeviceManager};
+use windows::Win32::{
+    Foundation::RECT,
+    Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D},
+    Media::MediaFoundation::IMFDXGIDeviceManager,
+};
 
 /// Two times closer than this are the same, 100 ns units. Less than half a frame at 240 per second.
 const NEAR: i64 = 15_000;
 /// Clock of the pictures that are encoded here
 const TICKS: i64 = 90_000;
 const MIX_KBPS: u32 = 192;
+/// Pictures that AMD's encoder is given in turn
+const SURFACES: usize = 8;
 
 /// A clip with everything the editor changed on it
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -249,21 +255,45 @@ fn make(job: &Job, out: &Path, watch: &mut Watch) -> io::Result<Done> {
     if job.max_bytes == 0 {
         return encode(job, &pieces, &plan, out, &mut |d| watch.at(d));
     }
-    // The encoder decides itself where the bits go, so the size is only known at the end. Then it is done once more.
+    let (first, most) = (plan.kbps, plan.most);
+    fit(job.max_bytes, first, most, out, |kbps, base| {
+        plan.kbps = kbps;
+        encode(job, &pieces, &plan, out, &mut |d| watch.at(base + d * (1.0 - base) * 0.9))
+    })
+}
+
+/// Writes `out` until it is not larger than `room`. The encoder decides itself where the bits go, so the size is only known at the
+/// end. Then it is done once more. `write` gets the bitrate and how far the work is.
+fn fit(room: u64, mut kbps: u32, most: u32, out: &Path, mut write: impl FnMut(u32, f64) -> io::Result<Done>) -> io::Result<Done> {
+    /// The first try, when it was small enough but could be better. It is only left to be used.
+    struct Kept(PathBuf);
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let mut kept = None;
     let mut tries = 0;
     loop {
-        let base = 1.0 - 0.5f64.powi(tries);
-        let d = encode(job, &pieces, &plan, out, &mut |d| watch.at(base + d * (1.0 - base) * 0.9))?;
-        let share = d.bytes as f64 / job.max_bytes as f64;
-        let small = share < 0.85 && tries == 0 && plan.kbps < plan.most;
+        let d = write(kbps, 1.0 - 0.5f64.powi(tries))?;
+        let share = d.bytes as f64 / room as f64;
+        let small = share < 0.85 && tries == 0 && kbps < most;
         if share <= 1.0 && !small {
             return Ok(d);
         }
+        if small {
+            let aside = Kept(out.with_extension("small.part.mp4"));
+            fs::rename(out, &aside.0)?;
+            kept = Some((aside, d));
+        }
         tries += 1;
         if tries > 4 {
-            return Err(io::Error::other("the video does not get small enough. Make it shorter."));
+            let (file, d) = kept.ok_or_else(|| io::Error::other("the video does not get small enough. Make it shorter."))?;
+            fs::remove_file(out)?;
+            fs::rename(&file.0, out)?;
+            return Ok(d);
         }
-        plan.kbps = ((plan.kbps as f64 * (0.95 / share).min(1.6)) as u32).clamp(100, plan.most);
+        kbps = ((kbps as f64 * (0.95 / share).min(1.6)) as u32).min(most).max(100);
     }
 }
 
@@ -683,6 +713,55 @@ fn copy(job: &Job, piece: &Piece, out: &Path, watch: &mut Watch) -> io::Result<O
     }))
 }
 
+/// The recorder writes with AMD's own encoder where it can, and the pictures in front have to come from the same one: that of
+/// Media Foundation counts its pictures in another way, which the rest of the clip does not go with.
+enum HeadEncoder {
+    /// With pictures to draw into, taken in turn
+    Amd(live::Encoder, Vec<ID3D11Texture2D>, usize),
+    Windows(Encoder),
+}
+
+impl HeadEncoder {
+    fn new(card: &Card, e: &Encoding, sets: &Sets) -> io::Result<Self> {
+        let amd = live::Encoder::amd(&card.dev, e).ok();
+        let suits = |enc: &live::Encoder| enc.kind().ok().and_then(|k| Sets::of_kind(&k)).is_some_and(|s| s.suit(sets));
+        Ok(match amd.filter(suits) {
+            Some(enc) => {
+                let surfaces = (0..SURFACES).map(|_| gpu::surface(&card.dev, e.size)).collect::<Result<_, _>>()?;
+                Self::Amd(enc, surfaces, 0)
+            }
+            None => Self::Windows(Encoder::new(&card.manager, e)?),
+        })
+    }
+
+    fn encode(&mut self, card: &Card, way: &Way, from: &Surface, time: i64, duration: i64, out: &mut Vec<mf::Packet>) -> io::Result<()> {
+        match self {
+            Self::Amd(enc, surfaces, n) => {
+                enc.below(SURFACES - 1, |p| out.push(p))?;
+                *n += 1;
+                let to = &surfaces[*n % SURFACES];
+                card.scaler.run(way, from.get(), (to, 0))?;
+                enc.give(to, time, |p| out.push(p))?;
+            }
+            Self::Windows(enc) => {
+                let to = enc.surface(out)?;
+                card.scaler.run(way, from.get(), to.get())?;
+                enc.encode(to, time, duration, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, out: &mut Vec<mf::Packet>) -> io::Result<()> {
+        match self {
+            // It holds nothing back, so waiting is enough.
+            Self::Amd(mut enc, ..) => enc.below(1, |p| out.push(p))?,
+            Self::Windows(enc) => enc.finish(out)?,
+        }
+        Ok(())
+    }
+}
+
 /// Pictures from the cut to the next key frame, for a decoder that is set up for the rest of the clip
 fn encode_head(piece: &Piece, track: &Track, packets: &[mp4::Packet]) -> io::Result<Option<Vec<Vec<u8>>>> {
     let Some(sets) = Sets::of_entry(&track.entry) else {
@@ -700,7 +779,7 @@ fn encode_head(piece: &Piece, track: &Track, packets: &[mp4::Packet]) -> io::Res
         rate: Rate::Variable,
         high: sets.sps[1] == 100,
     };
-    let mut enc = Encoder::new(&card.manager, &e)?;
+    let mut enc = HeadEncoder::new(&card, &e, &sets)?;
     let way = card.way(track.size, all(track.size), track.size, false, fps)?;
     let mut decoder = Decoder::open(&piece.part.path, &card.manager)?;
     let first = track.shown(&packets[0]);
@@ -716,9 +795,7 @@ fn encode_head(piece: &Piece, track: &Track, packets: &[mp4::Packet]) -> io::Res
         if time > at + NEAR {
             return Ok(None);
         }
-        let to = enc.surface(&mut out)?;
-        card.scaler.run(&way, s.get(), to.get())?;
-        enc.encode(to, at - first, track.to_time(p.duration as i64), &mut out)?;
+        enc.encode(&card, &way, &s, at - first, track.to_time(p.duration as i64), &mut out)?;
         wanted.next();
     }
     enc.finish(&mut out)?;
@@ -914,4 +991,171 @@ fn encode(job: &Job, pieces: &[Piece], plan: &Plan, out: &Path, progress: &mut d
         encoded: count as u32,
         frames: count as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
+
+    fn file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("rustysteel-export-{name}-{}.mp4", std::process::id()))
+    }
+
+    const FPS: u32 = 60;
+    const COUNT: u32 = 180;
+
+    /// Every picture has a grey of its own.
+    fn grey(n: u32) -> f32 {
+        0.2 + 0.6 * n as f32 / COUNT as f32
+    }
+
+    /// Three seconds as the recorder makes them, with a key frame each second
+    fn clip(path: &Path, plain: bool) -> Option<()> {
+        let (dev, ctx) = gpu::device().ok()?;
+        let size = (640, 360);
+        let e = Encoding {
+            codec: gpu::Codec::H264,
+            size,
+            fps: (FPS, 1),
+            kbps: 8000,
+            key_every: FPS,
+            rate: Rate::Live,
+            high: true,
+        };
+        let scaler = Scaler::new(&dev, &ctx).unwrap();
+        let way = scaler.path((size, gpu::RGB), (size, gpu::VIDEO), FPS, false).unwrap();
+        scaler.place(&way, None, &all(size));
+        let screen = gpu::texture(&dev, size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0, 0).unwrap();
+        let mut view = None;
+        // SAFETY: the texture can be drawn to.
+        unsafe { dev.CreateRenderTargetView(&screen, None, Some(&mut view)).unwrap() };
+        let draw = |n: u32, to: &ID3D11Texture2D| {
+            // SAFETY: plain call.
+            unsafe { ctx.ClearRenderTargetView(view.as_ref().unwrap(), &[grey(n), grey(n), grey(n), 1.0]) };
+            scaler.run(&way, (&screen, 0), (to, 0)).unwrap();
+        };
+        let mut out = vec![];
+        if plain {
+            let mut enc = Encoder::new(&gpu::manager(&dev).unwrap(), &e).ok()?;
+            for n in 0..COUNT {
+                let s = enc.surface(&mut out).unwrap();
+                draw(n, &s.texture);
+                enc.encode(s, n as i64 * SECOND / 60, SECOND / 60, &mut out).unwrap();
+            }
+            enc.finish(&mut out).unwrap();
+        } else {
+            let mut enc = live::Encoder::amd(&dev, &e).ok()?;
+            let surfaces: Vec<_> = (0..SURFACES).map(|_| gpu::surface(&dev, size).unwrap()).collect();
+            for n in 0..COUNT {
+                enc.below(SURFACES - 1, |p| out.push(p)).unwrap();
+                let s = &surfaces[n as usize % SURFACES];
+                draw(n, s);
+                enc.give(s, n as i64 * SECOND / 60, |p| out.push(p)).unwrap();
+            }
+            enc.below(1, |p| out.push(p)).unwrap();
+        }
+        let track = NewTrack {
+            kind: Kind::Picture,
+            scale: TICKS as u32,
+            entry: Sets::of_stream(&out[0].data).unwrap().entry(size),
+            name: "Video".into(),
+            size,
+            skip: 0,
+            length: None,
+        };
+        let mut w = Writer::create(path, vec![track], out.len()).unwrap();
+        for p in &out {
+            w.write(0, &h264::to_mp4(&p.data).unwrap(), TICKS as u32 / FPS, p.key).unwrap();
+        }
+        w.finish().unwrap();
+        Some(())
+    }
+
+    /// Brightness in the middle of every picture, as the decoder of Windows gives it, from 0 to 1
+    fn greys(path: &Path) -> Vec<f32> {
+        let (dev, ctx) = gpu::device().unwrap();
+        let mut decoder = Decoder::open(path, &gpu::manager(&dev).unwrap()).unwrap();
+        let mut found = vec![];
+        while let Some((s, _)) = decoder.picture().unwrap() {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: the copy has the size and format of the picture and can be read. Only the first plane is.
+            unsafe {
+                s.texture.GetDesc(&mut d);
+                let copy = gpu::texture(&dev, (d.Width, d.Height), d.Format, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0).unwrap();
+                ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, &s.texture, s.slice, None);
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+                let y = *m.pData.cast::<u8>().add(180 * m.RowPitch as usize + 320);
+                ctx.Unmap(&copy, 0);
+                found.push((y as f32 - 16.0) / 219.0);
+            }
+        }
+        found
+    }
+
+    /// Only what lies before the first key frame is made anew, whichever encoder the clip came from, and nobody sees the seam.
+    #[test]
+    fn a_trim_copies_all_it_can() {
+        crate::start().unwrap();
+        for plain in [false, true] {
+            let (from, out) = (file(&format!("from-{plain}")), file(&format!("trim-{plain}")));
+            if clip(&from, plain).is_none() {
+                continue; // there is no such encoder on this PC
+            }
+            // The last start leaves one picture before the key frame, so that two key frames follow each other.
+            for (first, anew) in [(30, 30), (59, 1), (60, 0)] {
+                let _ = fs::remove_file(&out);
+                let job = Job {
+                    parts: vec![Part {
+                        path: from.clone(),
+                        from: first as f64 / 60.0,
+                        to: 2.5,
+                        ..Part::default()
+                    }],
+                    out: out.clone(),
+                    ..Job::default()
+                };
+                let done = run(
+                    &job,
+                    &mut Watch {
+                        progress: &mut |_| {},
+                        stop: &AtomicBool::new(false),
+                    },
+                )
+                .unwrap();
+                assert_eq!((done.encoded, done.frames), (anew, 150 - first), "plain: {plain}");
+                let found = greys(&out);
+                assert_eq!(found.len(), done.frames as usize);
+                for (n, g) in (first..).zip(&found) {
+                    assert!((g - grey(n)).abs() < 0.012, "plain: {plain}, picture {n}: {g} and not {}", grey(n));
+                }
+            }
+            fs::remove_file(from).unwrap();
+            fs::remove_file(out).unwrap();
+        }
+    }
+
+    /// The sizes that an encoder makes of the tries, and what is left at the end
+    #[test]
+    fn a_try_that_fitted_is_not_lost() {
+        let out = file("fit");
+        let go = |sizes: &[u64]| {
+            let mut n = 0;
+            let r = fit(1000, 500, 5000, &out, |_, _| {
+                let bytes = sizes[n];
+                n += 1;
+                fs::write(&out, vec![0; bytes as usize])?;
+                Ok(Done { bytes, ..Done::default() })
+            });
+            let left = fs::metadata(&out).map(|m| m.len()).ok();
+            assert!(!out.with_extension("small.part.mp4").exists());
+            (r.ok().map(|d| d.bytes), left, n)
+        };
+        assert_eq!(go(&[900]), (Some(900), Some(900), 1));
+        assert_eq!(go(&[500, 940]), (Some(940), Some(940), 2));
+        assert_eq!(go(&[500, 1100, 1050, 1001, 1001]), (Some(500), Some(500), 5));
+        assert_eq!(go(&[1100, 1100, 1100, 1100, 1100]).0, None);
+        fs::remove_file(out).unwrap();
+    }
 }

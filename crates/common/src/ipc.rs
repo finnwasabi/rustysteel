@@ -89,6 +89,12 @@ pub enum Request {
         title: String,
         detail: String,
     },
+    /// Sent by the capture process: whether the user has switched the microphone off in clips. Without a value it only asks, because
+    /// a new recording has to go on like the one before.
+    Microphone {
+        #[serde(default)]
+        off: Option<bool>,
+    },
     /// Volumes and meters for the mixer
     Mixer,
     /// Slider position from 0 to 1. `channel` is a number as in Sonar, 0 is Master.
@@ -218,6 +224,9 @@ pub enum Response {
     Stop,
     /// Answer to `Poll`: write the clip now.
     SaveClip,
+    Microphone {
+        off: bool,
+    },
     /// Answer to `Poll`: the hotkeys are to be let go, or to be taken again.
     Keys {
         free: bool,
