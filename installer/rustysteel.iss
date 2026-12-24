@@ -37,8 +37,18 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueTy
 
 [Run]
 Filename: "{app}\rustysteel.exe"; Description: "Start RustySteel GG"; Flags: nowait postinstall skipifsilent
+; A silent update has no last page. Started by the shell, so that it does not inherit anything from the program that ran the installer.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\rustysteel.exe"""; Flags: nowait; Check: SilentUpdate
 
 [Code]
+var
+  WasRunning: Boolean;
+
+function SilentUpdate: Boolean;
+begin
+  Result := WizardSilent and WasRunning;
+end;
+
 procedure QuitRunning;
 var
   Code, I: Integer;
@@ -54,6 +64,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  WasRunning := WasRunning or CheckForMutexes('Local\RustySteelGG');
   QuitRunning;
   Result := '';
   if CheckForMutexes('Local\RustySteelGG') then
