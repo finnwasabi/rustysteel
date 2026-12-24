@@ -1,9 +1,9 @@
 // The soundboard: a click or a key plays a sound into the microphone and to the user.
-import { $, ask, change, dialog, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, owner, popover, redraw, slider, square, state, text, toast, toggle, unseen } from './ui.js';
+import { $, ask, change, dialog, empty, fail, hotkey, invoke, keycaps, latest, make, menu, once, onRefresh, owner, popover, redraw, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 
 const page = $('board'), percent = v => `${Math.round(v * 100)}%`;
 const board = () => state.config.board, sound = id => board().sounds.find(n => n.id === id);
-const seconds = s => s < 9.95 ? `${s.toFixed(1)} s` : s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
+const seconds = s => { const r = Math.round(s); return s < 9.95 ? `${s.toFixed(1)} s` : r < 60 ? `${r} s` : `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; };
 const edit = (id, what) => change(c => { const n = c.board.sounds.find(n => n.id === id); if (n) what(n); });
 
 let filled, pads = new Map(), playing = [], used, pad;
@@ -28,7 +28,7 @@ async function bring(what, words = 'Sounds not added') {
   if (r.failed.length) toast(`${r.failed.length === 1 ? r.failed[0][0] : `${r.failed.length} files`} not added`, r.failed.length === 1 ? r.failed[0][1] : r.failed.map(f => f[0]).join(', '), true);
   if (fresh.length || twice) toast(fresh.length ? `${fresh.length} ${fresh.length === 1 ? 'sound' : 'sounds'} added` : 'Nothing new', twice ? `${twice} ${twice === 1 ? 'was' : 'were'} here already.` : 'Your files stay where they are. The soundboard has copies.');
 }
-const pick = () => bring(() => invoke('pick_sounds'));
+const pick = once(() => bring(() => invoke('pick_sounds')));
 const copy = () => bring(() => invoke('from_soundpad'), 'Soundpad not copied');
 
 async function drop(files) {
@@ -59,6 +59,8 @@ function options(anchor, id) {
     make('label', { className: 'stack' }, text('dim', 'Key, works in every program'), hotkey('Key', () => sound(id)?.key || '', (c, v) => { const n = c.board.sounds.find(n => n.id === id); if (n) n.key = v; })),
     make('div', { className: 'buttons' }, make('button', { icon: 'sound', title: 'Nobody else hears it', onclick: () => play(id, true) }, 'Only for you'),
       make('button', { icon: 'bin', className: 'bad', onclick: () => { pop.hidePopover(); remove(id); } }, 'Remove')));
+  // Nothing was drawn while it was open. It fades out first, and hangs on its button until then.
+  pop?.addEventListener('toggle', e => { if (e.newState === 'closed') setTimeout(draw, 200); });
 }
 async function remove(id) {
   const at = board().sounds.findIndex(n => n.id === id), n = board().sounds[at];
@@ -95,7 +97,7 @@ function tile(n, i) {
 
 let mic, own;
 function level(label, detail, name, key) {
-  const s = slider({ least: 0, most: 1, step: 0.01, value: board()[key], label, write: percent, oninput: v => { s.held = Date.now(); send(v); } });
+  const s = slider({ least: 0, most: 1, step: 0.01, value: board()[key], label, write: percent, oninput: v => send(v) });
   const send = latest(v => change(c => { c.board[key] = v; }));
   return [s, make('label', { className: 'side', data: { channel: name === 'mic' ? 'mic' : 'none' } }, make('span', { icon: name }, make('span', {}, make('strong', { textContent: label }), detail)), make('span', { className: 'slide' }, s, s.out))];
 }
@@ -115,8 +117,9 @@ function draw() {
   const now = JSON.stringify([board().sounds, pad]);
   for (const [s, key] of [[mic, 'mic'], [own, 'own']]) if (s && Date.now() - (s.held || 0) > 600 && s.valueAsNumber !== board()[key]) s.set(board()[key]);
   // A sound that is being dragged, or a popup with its settings, must not lose its place.
-  if (now === filled || held || page.querySelector('[aria-expanded=true]')) return;
+  if (now === filled || held || page.querySelector('[aria-expanded=true]') || document.querySelector('.pop.noise')) return;
   filled = now;
+  const focus = document.activeElement, was = [...pads].find(p => p[1].contains(focus)), at = was && [...was[1].children].indexOf(focus);
   const all = board().sounds, extra = square('menu', 'Soundboard menu', () => menu(extra, [pad && ['Copy from Soundpad', 'copy', copy], ['Settings', 'settings', setup]].filter(Boolean)));
   const head = make('div', { className: 'head' }, make('h1', { textContent: 'Soundboard' }), news, all.length > 0 && halt, make('button', { icon: 'plus', className: 'main', onclick: pick }, 'Add sounds'), extra);
   if (!all.length) {
@@ -129,6 +132,8 @@ function draw() {
   [own, b] = level('For you', 'on your output device', 'sound', 'own');
   pads = new Map(all.map((n, i) => [n.id, tile(n, i)]));
   redraw(page, head, make('div', { className: 'sides' }, a, b), make('ul', { className: 'noises' }, ...pads.values()));
+  // By place, because the name may be another one by now
+  if (was) pads.get(was[0])?.children[at]?.focus({ preventScroll: true });
   paint();
 }
 
