@@ -73,6 +73,9 @@ fn main() -> windows::core::Result<()> {
                     bands: chain::Plan::default().bands,
                     gain: 1.0,
                     echo: effects == "echo",
+                    changer: None,
+                    polish: rustysteel_dsp::polish::Settings::OFF,
+                    studio: None,
                 })
             }
             None => None,

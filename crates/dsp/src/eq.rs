@@ -80,6 +80,11 @@ impl Section {
         })
     }
 
+    /// For filters whose coefficients are known. `a` starts after the 1.
+    pub(crate) const fn raw(b: [f64; 3], a: [f64; 2]) -> Self {
+        Self { b, a }
+    }
+
     /// Gain in dB at a frequency, straight from the transfer function. Also what the curve in the window shows.
     pub fn response(&self, frequency: f64, rate: f64) -> f64 {
         let w = TAU * frequency / rate;
@@ -243,6 +248,11 @@ impl<const C: usize> Equalizer<C> {
         } else if bank.sections != self.now.sections {
             self.next = Some((bank.after(&self.now), 0.0));
         }
+    }
+
+    /// True when sound passes unchanged.
+    pub fn idle(&self) -> bool {
+        self.next.is_none() && self.now.sections.iter().all(|s| s.is_none())
     }
 
     /// Silence comes out of silence, and nothing changes meanwhile.

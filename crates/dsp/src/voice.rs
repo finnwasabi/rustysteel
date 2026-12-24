@@ -1,11 +1,14 @@
 //! The voice effects for the microphone and for incoming chat: noise reduction or AI noise cancelling, noise gate,
 //! volume stabiliser. Gate and stabiliser look at nothing ahead, so only the first two make the sound later.
 use crate::{
+    changer::{self, Changer},
     clean::{self, Cleaner},
     db,
-    eq::{Band, Equalizer, SECTIONS},
+    eq::{Band, Equalizer, Kind, SECTIONS},
+    polish::{self, soften, Leveller, Tamer},
     preset::{self, Preset},
     reduce::{self, Reducer},
+    studio::{self, Studio},
 };
 
 const RATE: f32 = 48_000.0;
@@ -383,6 +386,11 @@ pub struct Plan {
     pub gain: f32,
     /// Take out what the speakers play. Not done here: Windows does that where it reads the microphone.
     pub echo: bool,
+    /// Another voice, `None` for the real one
+    pub changer: Option<changer::Settings>,
+    pub polish: polish::Settings,
+    /// What was found for this voice, on top of the preset
+    pub studio: Option<Studio>,
 }
 
 impl Plan {
@@ -394,53 +402,124 @@ impl Plan {
             bands: plan.bands,
             gain: volume,
             echo: matches!(preset, Preset::Voice(p) if p.global_enable_state && p.acoustic_echo_canceling_state),
+            changer: None,
+            polish: polish::Settings::OFF,
+            studio: None,
         }
     }
 }
 
 pub struct Mic {
     voice: Voice<1>,
+    /// Gain of the studio equaliser, and its goal
+    raise: [f32; 2],
+    leveller: Leveller,
     eq: Equalizer<1>,
-    gain: f32,
-    target: f32,
+    studio: Equalizer<1>,
+    tamer: Tamer,
+    polish: polish::Settings,
+    changer: Changer,
+    gain: [f32; 2],
     /// Gain that keeps peaks in range. A real limiter would have to look ahead, and that is delay.
     hold: f32,
 }
 
-const CEILING: f32 = 0.98;
+/// Peaks are held here, and `soften` bends what is left of them to below 0.98.
+const CEILING: f32 = 1.0;
+
+/// Moves a gain to its goal in about 5 ms.
+#[inline(always)]
+fn glide([gain, goal]: &mut [f32; 2]) -> f32 {
+    if *gain != *goal {
+        *gain += (*goal - *gain) * 0.004;
+        if (*gain - *goal).abs() < 1e-4 * *goal {
+            *gain = *goal;
+        }
+    }
+    *gain
+}
+
+/// Bands that are off where there is nothing to do. No list that grows: this runs on the audio thread.
+fn studio_bands(plan: &Plan) -> [Band; studio::BANDS + 1] {
+    let nothing = Band {
+        enabled: false,
+        q: 1.0,
+        frequency: 1000.0,
+        gain: 0.0,
+        kind: Kind::Peak,
+    };
+    plan.studio.map_or([nothing; studio::BANDS + 1], |s| s.bands())
+}
 
 impl Mic {
     pub fn new(plan: &Plan) -> Self {
+        let mut changer = Changer::new();
+        changer.set(plan.changer);
         Self {
             voice: Voice::new(&plan.settings),
+            raise: [studio::gain(&plan.studio); 2],
+            leveller: Leveller::default(),
             eq: Equalizer::new(&plan.bands, RATE as f64),
-            gain: plan.gain,
-            target: plan.gain,
+            studio: Equalizer::new(&studio_bands(plan), RATE as f64),
+            tamer: Tamer::new(),
+            polish: plan.polish,
+            changer,
+            gain: [plan.gain; 2],
             hold: 1.0,
         }
     }
 
     pub fn set(&mut self, plan: &Plan) {
         self.voice.set(&plan.settings);
+        self.raise[1] = studio::gain(&plan.studio);
         self.eq.set(&plan.bands);
-        self.target = plan.gain;
+        self.studio.set(&studio_bands(plan));
+        self.polish = plan.polish;
+        self.changer.set(plan.changer);
+        self.gain[1] = plan.gain;
+    }
+
+    /// True when sound passes unchanged, but for peaks.
+    pub fn idle(&self) -> bool {
+        self.voice.idle()
+            && self.leveller.idle(self.polish.level)
+            && self.eq.idle()
+            && self.studio.idle()
+            && self.tamer.idle(self.polish)
+            && self.changer.idle()
+            && [self.raise, self.gain] == [[1.0; 2]; 2]
+            && self.hold == 1.0
     }
 
     pub fn process(&mut self, input: &[[f32; 1]], mut out: impl FnMut(&[[f32; 1]])) {
-        let (eq, gain, hold) = (&mut self.eq, &mut self.gain, &mut self.hold);
+        let Self {
+            voice,
+            raise,
+            leveller,
+            eq,
+            studio,
+            tamer,
+            polish,
+            changer,
+            gain,
+            hold,
+        } = self;
         let mut buffer = [[0.0; 1]; PART];
-        self.voice.process(input, |x| {
+        voice.process(input, |x| {
             let y = &mut buffer[..x.len()];
             y.copy_from_slice(x);
+            if *raise != [1.0; 2] {
+                y.iter_mut().for_each(|y| y[0] *= glide(raise));
+            }
+            leveller.process(y, polish.level);
             eq.process(y);
+            if !studio.idle() {
+                studio.process(y);
+            }
+            tamer.process(y, *polish);
+            changer.process(y);
             for y in y.iter_mut() {
-                if *gain != self.target {
-                    *gain += (self.target - *gain) * 0.004; // about 5 ms
-                    if (*gain - self.target).abs() < 1e-6 {
-                        *gain = self.target;
-                    }
-                }
-                let v = y[0] * *gain;
+                let v = y[0] * glide(gain);
                 *hold += (1.0 - *hold) * 0.0004; // back in 50 ms
                 if v.abs() * *hold > CEILING {
                     *hold = CEILING / v.abs();
@@ -448,7 +527,7 @@ impl Mic {
                 if *hold > 0.9999 {
                     *hold = 1.0;
                 }
-                y[0] = v * *hold;
+                y[0] = soften(v * *hold);
             }
             out(y);
         });
@@ -458,6 +537,7 @@ impl Mic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::changer::tests::{largest, speech, Noise};
 
     fn run(s: Settings, x: &[[f32; 1]]) -> Vec<[f32; 1]> {
         let mut v = Voice::<1>::new(&s);
@@ -595,8 +675,157 @@ mod tests {
             bands: crate::chain::Plan::default().bands,
             gain: 4.0,
             echo: false,
+            changer: None,
+            polish: polish::Settings::OFF,
+            studio: None,
         };
         let mut m = Mic::new(&plan);
-        m.process(&tone(0.9, 4800), |y| assert!(peak(y) <= CEILING * 1.0001));
+        m.process(&tone(0.9, 4800), |y| assert!(peak(y) <= 0.98));
+    }
+
+    fn plain() -> Plan {
+        Plan {
+            settings: Settings::OFF,
+            bands: crate::chain::Plan::default().bands,
+            gain: 1.0,
+            echo: false,
+            changer: None,
+            polish: polish::Settings::OFF,
+            studio: None,
+        }
+    }
+
+    /// Everything at once
+    fn full(kind: changer::Kind) -> Plan {
+        let peak = |hz, db| studio::Peak { hz, db, q: 1.0 };
+        Plan {
+            changer: Some(changer::Settings::new(kind)),
+            polish: polish::Settings {
+                sharp: true,
+                plosive: true,
+                level: true,
+            },
+            studio: Some(Studio {
+                bands: [
+                    peak(200.0, -4.0),
+                    peak(500.0, 2.0),
+                    peak(1500.0, -2.0),
+                    peak(3000.0, 4.0),
+                    peak(9000.0, 2.0),
+                ],
+                highpass: 80.0,
+                gain: 9.0,
+            }),
+            ..plain()
+        }
+    }
+
+    fn through(m: &mut Mic, x: &[f32], block: usize) -> Vec<f32> {
+        let mut y = vec![];
+        for x in x.chunks(block) {
+            let x: Vec<[f32; 1]> = x.iter().map(|x| [*x]).collect();
+            m.process(&x, |b| y.extend_from_slice(b.as_flattened()));
+        }
+        y
+    }
+
+    #[test]
+    fn a_plain_plan_changes_nothing() {
+        let x: Vec<f32> = speech(3.0, 120.0, 1).iter().map(|x| x * 0.69 / 0.7).collect();
+        assert!(largest(&x) < 0.7);
+        let mut m = Mic::new(&plain());
+        assert!(m.idle());
+        assert_eq!(through(&mut m, &x, 480), x);
+        assert!(m.idle());
+        // And again after everything was on
+        m.set(&full(changer::Kind::Demon));
+        assert!(!m.idle());
+        through(&mut m, &x, 480);
+        m.set(&plain());
+        through(&mut m, &[0.1; 96_000], 480);
+        assert!(m.idle());
+        assert_eq!(through(&mut m, &x, 480), x);
+    }
+
+    #[test]
+    fn nothing_gets_past_the_limit() {
+        let mut noise = Noise(3);
+        let mut sounds = vec![vec![0.0; 48_000], vec![1.0; 48_000], speech(3.0, 200.0, 2)];
+        sounds.push((0..48_000).map(|_| noise.next() as f32).collect());
+        for (i, x) in sounds.iter().enumerate() {
+            for (id, _) in changer::ALL {
+                let mut plan = full(changer::Kind::from_id(id).unwrap());
+                plan.gain = 4.0;
+                let y = through(&mut Mic::new(&plan), x, 480);
+                assert!(
+                    y.iter().all(|y| y.is_finite()) && largest(&y) <= 0.98,
+                    "{id} with sound {i}: {}",
+                    largest(&y)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn microphone_sounds_the_same_in_blocks_of_any_size() {
+        let x = speech(1.0, 170.0, 2);
+        let want = through(&mut Mic::new(&full(changer::Kind::Alien)), &x, 480);
+        for block in [1, 128, 700] {
+            assert!(
+                through(&mut Mic::new(&full(changer::Kind::Alien)), &x, block) == want,
+                "blocks of {block}"
+            );
+        }
+    }
+
+    /// Distortion in dB of a tone of 200 Hz that is `over` times full scale, from second to tenth harmonic
+    fn distortion(over: f32) -> f64 {
+        let x: Vec<f32> = (0..48_000).map(|i| over * (std::f32::consts::TAU * i as f32 / 240.0).sin()).collect();
+        let y = through(&mut Mic::new(&plain()), &x, 480);
+        let part = |n: usize| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, y) in y[24_000..].iter().enumerate() {
+                let (sin, cos) = (std::f64::consts::TAU * (i * n % 240) as f64 / 240.0).sin_cos();
+                re += *y as f64 * cos;
+                im += *y as f64 * sin;
+            }
+            re * re + im * im
+        };
+        10.0 * ((2..=10).map(part).sum::<f64>() / part(1)).log10()
+    }
+
+    #[test]
+    fn loud_voices_bend_and_do_not_break() {
+        for over in [0.9, 1.0, 2.0, 4.0] {
+            println!("{over} times full scale: {:.1} dB", distortion(over));
+            assert!(distortion(over) < -24.0, "{over}: {}", distortion(over));
+        }
+    }
+
+    #[test]
+    #[ignore = "prints times"]
+    fn speed() {
+        let x = speech(20.0, 130.0, 3);
+        let time = |what: &str, plan: &Plan| {
+            let start = std::time::Instant::now();
+            through(&mut Mic::new(plan), &x, 480);
+            println!("{what:10} {:.2} ms for a second of sound", start.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        };
+        time("nothing", &plain());
+        time(
+            "polish",
+            &Plan {
+                polish: full(changer::Kind::Kid).polish,
+                ..plain()
+            },
+        );
+        time(
+            "studio",
+            &Plan {
+                studio: full(changer::Kind::Kid).studio,
+                ..plain()
+            },
+        );
+        time("everything", &full(changer::Kind::Alien));
     }
 }

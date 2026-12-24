@@ -154,6 +154,9 @@ fn main() {
         bands: Plan::default().bands,
         gain: 1.0,
         echo: false,
+        changer: None,
+        polish: rustysteel_dsp::polish::Settings::OFF,
+        studio: None,
     };
     let mic = Mic::start(plan, Choice::default(), Choice::default());
     measure("waiting microphone", 8);
