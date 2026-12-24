@@ -65,5 +65,10 @@ addEventListener('error', e => toast('Something went wrong in the window', e.mes
 addEventListener('unhandledrejection', e => toast('Something went wrong in the window', String(e.reason), true));
 
 go(localStorage.page in pages ? localStorage.page : 'sonar');
-refresh().finally(() => invoke('window', { action: 'show' })).then(() => state.config && !state.config.general.welcomed && settings.welcome());
+refresh().finally(() => invoke('window', { action: 'show' })).then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
+  // Once for each broken file, and after the guide, which would lie over it.
+  const e = state.status?.problem;
+  if (e && localStorage.problem !== e) toast('Your settings could not be read', `RustySteel GG started with the standard ones. ${e}`, true);
+  localStorage.problem = e || '';
+});
 setInterval(() => unseen() || refresh(), 2000);

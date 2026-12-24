@@ -1,5 +1,5 @@
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
-import { choose, dialog, fail, invoke, make, menu, segments, square, text, toast } from './ui.js';
+import { ask, choose, dialog, fail, invoke, make, menu, segments, square, text, toast } from './ui.js';
 import { address, clock, edit, library, megabytes, renew, show } from './moments.js';
 
 // Texts and pictures on a video
@@ -89,6 +89,7 @@ addEventListener('leave', async () => {
   const yes = await dialog('', close => [make('h2', { textContent: 'Close and stop the export?' }), make('p', { textContent: `${running || 'An export'} is not done yet. Nothing of it is kept when you close now.` }),
     make('div', { className: 'buttons' }, make('button', { textContent: 'Keep going', onclick: () => close() }), make('button', { textContent: 'Close', className: 'danger', onclick: () => close(true) }))]);
   if (yes) invoke('window', { action: 'leave' });
+  else ask({ type: 'stay' }).catch(() => {}); // or a Quit in the tray would still wait for the window
 });
 
 const wantedName = c => (c.title || c.name).slice(0, 80);

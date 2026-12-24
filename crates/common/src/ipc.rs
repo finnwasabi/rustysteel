@@ -147,6 +147,8 @@ pub enum Request {
     },
     OpenUi,
     Quit,
+    /// The user wants to wait for an export, so Quit does not count.
+    Stay,
     /// Microphones to choose from
     Inputs,
     /// Microphone test
@@ -247,6 +249,9 @@ pub struct Status {
     pub profile: Option<String>,
     /// SteelSeries Sonar is running too
     pub sonar: bool,
+    /// Why the settings file could not be used
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 pub const CURVE: usize = 200;
