@@ -176,6 +176,7 @@ function pick(c, box) {
 }
 /// The bar with what can be done with all chosen clips
 function tools() {
+  for (const id of picked) if (!library.clips.some(c => c.id === id)) picked.delete(id);
   const all = library.clips.filter(c => picked.has(c.id)), n = all.length;
   choosing.hidden = !picking && !n;
   grid.classList.toggle('picking', !choosing.hidden);

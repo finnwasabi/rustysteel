@@ -144,4 +144,5 @@ function draw() {
     group('About', row(`RustySteel GG ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : 'The recording process is not running', make('button', { textContent: 'Restart recording', icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording starts again'), fail('Not restarted')) })))));
   $('settings').scrollTop = at;
 }
+addEventListener('unsaved', () => { filled = undefined; });
 onRefresh(draw);

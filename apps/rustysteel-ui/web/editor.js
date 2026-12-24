@@ -2,7 +2,7 @@
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
 import { choose, fail, invoke, make, menu, popover, segments, slider, square, text, toast } from './ui.js';
-import { address, clock, details, discard, edit, fill, found, megabytes, retitle, reveal, star } from './moments.js';
+import { address, clock, details, discard, edit, fill, found, megabytes, retitle, reveal, saved, star } from './moments.js';
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTrim, share, siteName } from './share.js';
 
@@ -292,10 +292,26 @@ export async function play(c) {
     } catch (err) { fail('No screenshot')(err); }
     snapshot.disabled = false;
   });
+  /// Without a question, because it can be taken back for as long as the message is there.
+  const wipe = async () => {
+    const before = structuredClone(e);
+    clearTimeout(dirty);
+    dirty = undefined;
+    await edit(c, { edit: {} });
+    if (isEdited(c.edit)) return; // not saved, and that was said
+    await play(c);
+    toast('Edits undone', 'The clip is as it was recorded.', false, ['Bring them back', async () => {
+      const viewer = document.getElementById('viewer'), here = viewer?.clip === c;
+      // What was changed since then must not be saved after this.
+      if (here) { viewer.leave(); await saved(); }
+      await edit(c, { edit: before });
+      here ? play(c) : fill();
+    }]);
+  };
   const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: 'Trim the clip first', onclick: async () => { await flush(); await saveTrim(c); } }, 'Save trim');
   const shareIt = async () => { video.pause(); await flush(); await share(c, seconds); };
   const more = square('more', 'More', () => menu(more, [['Share to...', 'share', shareIt], ['Export', 'bring', async () => { await flush(); exportClip(c, seconds); }], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', async () => { await retitle(c); title.value = c.label; }], ['Open file location', 'folder', () => reveal(c)], null,
-    ['Undo all edits', 'reset', () => { c.edit = undefined; clearTimeout(dirty); dirty = undefined; edit(c, { edit: {} }).then(() => play(c)); }, { off: !isEdited(e) }], ['Delete', 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
+    ['Undo all edits', 'reset', wipe, { off: !isEdited(e) }], ['Delete', 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
   const title = make('input', { type: 'text', value: c.label, ariaLabel: 'Title', maxLength: 80 });
   title.onchange = () => edit(c, { title: title.value.trim() }).then(() => { title.value = c.label; });
   const about = make('textarea', { value: c.description || '', rows: 3, placeholder: 'Type description here', ariaLabel: 'Description', maxLength: 2000 });
@@ -328,6 +344,7 @@ export async function play(c) {
     themed.disconnect();
     removeEventListener('shared', onShared);
     box.remove();
+    document.getElementById('moments').inert = false;
   }
   const close = () => { leave(); fill(); dispatchEvent(new Event('watched')); };
   const box = make('div', { id: 'viewer', role: 'dialog', ariaLabel: c.label, tabIndex: -1, className: localStorage.folded ? 'folded' : '' },
@@ -339,6 +356,7 @@ export async function play(c) {
     timeline);
   box.leave = leave;
   box.close = close;
+  box.clip = c;
   const turn = n => { player.volume = limit(Math.round((player.volume + n) * 20) / 20, 0, 1); player.muted = false; level(); };
   box.onkeydown = ev => {
     if (ev.ctrlKey || ev.altKey || ev.target.matches('input:not([type=range]), textarea, select') || ev.key === ' ' && ev.target.matches('button, summary') || ev.target.matches('input[type=range]') && ev.key.startsWith('Arrow')) return;
@@ -348,6 +366,8 @@ export async function play(c) {
     if (act) { ev.preventDefault(); act(); }
   };
   document.querySelector('main').append(box);
+  // The library lies behind it, and Tab must not go there.
+  document.getElementById('moments').inert = true;
   level();
   rows();
   shape();
