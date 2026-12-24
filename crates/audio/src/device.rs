@@ -13,7 +13,9 @@ use windows::{
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
     },
+        System::SystemInformation::GetTickCount64,
 };
+        System::WindowsProgramming::QueryUnbiasedInterruptTime,
 
 use std::{
     cell::Cell,
@@ -149,25 +151,64 @@ impl IMMNotificationClient_Impl for Bell_Impl {
         self.ring()
     }
     fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
-        Ok(())
+        self.ring()
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
         self.ring()
     }
 }
 
-/// Says when devices came, went or changed, because listing them takes long. Windows tells about it.
+/// When to look again although Windows said nothing, in case it forgot to.
+#[derive(Default)]
+struct Sweep {
+    looked: Option<Instant>,
+    /// Time that the PC has slept since it started
+    slept: Duration,
+    woke: Option<Instant>,
+}
+
+impl Sweep {
+    const SURE: Duration = Duration::from_secs(60);
+    /// The same for a minute after a sleep, when devices come back one after the other
+    const WAKING: Duration = Duration::from_secs(10);
+
+    fn due(&mut self, rung: bool, slept: Duration, now: Instant) -> bool {
+        // The two clocks behind `slept` tick at different moments.
+        let woke = slept > self.slept + Duration::from_secs(1);
+        if woke {
+            self.woke = self.looked.map(|_| now);
+        }
+        self.slept = slept;
+        let waking = self.woke.is_some_and(|w| now - w < Self::SURE);
+        let sure = if waking { Self::WAKING } else { Self::SURE };
+        let due = rung || woke || self.looked.is_none_or(|t| now - t > sure);
+        if due {
+            self.looked = Some(now);
+        }
+        due
+    }
+}
+
+/// Time that the PC has spent asleep since it started, give or take a tick
+fn slept() -> Duration {
+    let mut awake = 0;
+    // SAFETY: plain calls, the first one writes the number.
+    let all = unsafe {
+        let _ = QueryUnbiasedInterruptTime(&mut awake);
+        GetTickCount64()
+    };
+    Duration::from_millis(all).saturating_sub(Duration::from_micros(awake / 10))
+}
+
+/// Says when devices came, went or changed, or the default one did, because listing them takes long. Windows tells about it.
 pub struct Watch {
     all: IMMDeviceEnumerator,
     bell: IMMNotificationClient,
     rung: Arc<AtomicBool>,
-    looked: Option<Instant>,
+    sweep: Sweep,
 }
 
 impl Watch {
-    /// Look again after this time anyway, in case Windows forgot to tell.
-    const SURE: Duration = Duration::from_secs(10);
-
     pub fn new() -> Result<Self> {
         let rung = Arc::new(AtomicBool::new(false));
         let (all, bell) = (enumerator()?, Bell(rung.clone()).into());
@@ -177,23 +218,19 @@ impl Watch {
             all,
             bell,
             rung,
-            looked: None,
+            sweep: Sweep::default(),
         })
     }
 
     /// True when it is time to list the devices again.
     pub fn changed(&mut self) -> bool {
         let rung = self.rung.swap(false, Relaxed);
-        let look = rung || self.looked.is_none_or(|t| t.elapsed() > Self::SURE);
-        if look {
-            self.looked = Some(Instant::now());
-        }
-        look
+        self.sweep.due(rung, slept(), Instant::now())
     }
 
     /// Makes the next `changed` say yes.
     pub fn doubt(&mut self) {
-        self.looked = None;
+        self.sweep.looked = None;
     }
 }
 
@@ -504,3 +541,26 @@ mod tests {
         assert_eq!(id(&[], &[], true), Some("a"));
     }
 }
+    #[test]
+    fn looks_again_now_and_then_and_after_a_sleep() {
+        let (mut s, start) = (Sweep::default(), Instant::now());
+        let slept = Duration::from_secs(7000); // before this program started
+        let mut due = |rung, slept, at| s.due(rung, slept, start + Duration::from_secs(at));
+        assert!(due(false, slept, 0));
+        assert!(!due(false, slept, 59) && due(false, slept, 61));
+        assert!(due(true, slept, 62) && !due(false, slept, 63));
+        // The clocks do not tick together.
+        assert!(!due(false, slept + Duration::from_millis(30), 64) && !due(false, slept, 65));
+        let slept = slept + Duration::from_secs(300);
+        assert!(due(false, slept, 400));
+        assert!(!due(false, slept, 409) && due(false, slept, 411));
+        assert!(due(false, slept, 455) && !due(false, slept, 480) && due(false, slept, 516));
+    }
+
+    #[test]
+    fn the_time_asleep_stands_still_while_awake() {
+        let before = slept();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(slept().abs_diff(before) < Duration::from_millis(100));
+    }
+
