@@ -162,15 +162,17 @@ async function labels() {
 let shown, dragging = false;
 function chips(apps) {
   const now = JSON.stringify([apps, state.config.sound.master_up, state.config.sound.master_down, [...strips.keys()]]);
-  if (dragging || (now === shown && strips.get(0).apps.childElementCount)) return;
+  // The menu of a chip would lose its place.
+  if (dragging || document.querySelector('.apps [aria-expanded]') || (now === shown && strips.get(0).apps.childElementCount)) return;
   shown = now;
-  const s = state.config.sound;
+  const s = state.config.sound, held = document.activeElement?.dataset.exe;
   for (const [n, x] of strips) {
     const mine = apps.filter(a => a.channel === n);
     x.apps.replaceChildren(...!n ? [make('h3', { textContent: 'Volume knob' }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
       ...n || mine.length ? [make('h3', { textContent: n ? 'Apps' : 'Not on a channel' })] : [],
       mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? 'Nothing records' : 'Nothing plays here' }) : '');
   }
+  if (held) [...$('mixer').querySelectorAll('.chip')].find(b => b.dataset.exe === held)?.focus({ preventScroll: true });
 }
 async function route(app, n) {
   if (app.channel === n) return;
@@ -183,7 +185,7 @@ async function route(app, n) {
 // Which microphone a program uses is its own setting, so this one stays where it is.
 const recorder = app => make('span', { className: `chip${app.active ? ' on' : ''}`, title: `${app.name}, ${app.active ? 'recording now' : 'quiet'}` }, text('cut', app.name));
 function chip(app) {
-  const b = make('button', { className: `chip${app.active ? ' on' : ''}`, ariaLabel: `${app.name}, ${app.active ? 'playing now' : 'quiet'}, move to another channel`, title: `${app.name}. Drag it to another channel, or click.` }, text('cut', app.name));
+  const b = make('button', { data: { exe: app.exe }, className: `chip${app.active ? ' on' : ''}`, ariaLabel: `${app.name}, ${app.active ? 'playing now' : 'quiet'}, move to another channel`, title: `${app.name}. Drag it to another channel, or click.` }, text('cut', app.name));
   const under = e => [...strips].find(([n, x]) => { if (n === 2) return false; const r = x.box.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; });
   let from, ghost, moved = false;
   const mark = to => { for (const [, x] of strips) x.box.classList.toggle('target', x === to); };
@@ -222,6 +224,7 @@ const chatmix = make('div', { id: 'chatmix' });
 const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: 'ChatMix, from game to chat',
   write: v => { const side = Math.abs(v) < 0.01 ? '' : v < 0 ? 'game' : 'chat'; if (side) chatmix.dataset.channel = side; else delete chatmix.dataset.channel; return side ? `${Math.round(Math.abs(v) * 100)}% to ${named(side === 'game' ? 1 : 3)}` : 'Even'; },
   oninput: latest(v => change(c => { c.sound.chat_mix = v; })) });
+addEventListener('unsaved', () => state.config && mix.set(state.config.sound.chat_mix));
 chatmix.append(make('h3', {}, 'ChatMix', mix.out), icon('game'), mix, icon('chat'));
 
 /// Shows what the window has to tell about the strips.

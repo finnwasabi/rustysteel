@@ -172,6 +172,8 @@ main > section { --wide: 100%; height: 100%; overflow: hidden auto; padding: 24p
 .notice p { flex: 1; color: var(--dim); text-wrap: pretty; }
 .notice strong { color: var(--ink); font-weight: 600; }
 
+#gone { position: absolute; inset: 0; z-index: 2; align-content: center; background: var(--ground); }
+
 /* Sonar */
 #sonar { --wide: 1240px; display: flex; flex-direction: column; }
 .tabrow { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 20px; }
@@ -297,7 +299,7 @@ main > section { --wide: 100%; height: 100%; overflow: hidden auto; padding: 24p
 .graph button:active { transform: none; }
 .graph button[aria-pressed=true] { background: var(--ink); color: var(--paper); z-index: 1; }
 .graph button.off { border: 1.5px dashed var(--edge); color: var(--dim); }
-.graph button.off[aria-pressed=true] { background: var(--edge); color: var(--paper); }
+.graph button.off[aria-pressed=true] { background: var(--dim); color: var(--paper); }
 .axis { position: relative; font-size: 12px; line-height: 16px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .axis span { position: absolute; }
 .axis.db { grid-column: 1; grid-row: 2; }

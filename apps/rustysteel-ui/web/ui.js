@@ -37,29 +37,40 @@ const listeners = [];
 export const onRefresh = f => { listeners.push(f); if (state.config) f(); };
 let lost = false;
 export async function refresh() {
-  try {
+  const look = async () => {
     const [c, s] = [await ask({ type: 'get_config' }), await ask({ type: 'status' })];
     state.config = c.config;
     state.status = s.status;
-    lost = false;
+  };
+  try {
+    // A connection that has broken is opened again by the second try.
+    await look().catch(look);
   } catch (e) {
-    if (!lost) toast('The background process does not answer', `Start RustySteel GG again. ${e}`, true);
+    if (!lost) dispatchEvent(new CustomEvent('lost', { detail: true }));
     lost = true;
     return;
   }
   for (const f of listeners) f();
+  if (lost) dispatchEvent(new CustomEvent('lost', { detail: false }));
+  lost = false;
 }
 
-// One change after the other, or two quick ones would overwrite each other.
+// One change after the other, or two quick ones would overwrite each other. Answers false when it was not saved.
 let queue = Promise.resolve();
 export const change = edit => queue = queue.then(async () => {
+  let saved = true;
   try {
     // Ask again first: the volume knob may have changed the settings since the last look.
     const next = (await ask({ type: 'get_config' })).config;
     edit(next);
     await ask({ type: 'set_config', config: next });
-  } catch (e) { toast('Setting not saved', e, true); }
+  } catch (e) {
+    saved = false;
+    toast('Setting not saved', e, true);
+    dispatchEvent(new Event('unsaved'));
+  }
   await refresh();
+  return saved;
 });
 
 /// Ends when all settings are saved
@@ -102,8 +113,14 @@ export function toast(title, detail = '', bad = false, action) {
   // Shown anew, so that it lies above a dialog that opened after it.
   if (box.matches(':popover-open')) box.hidePopover();
   box.showPopover();
-  setTimeout(close, bad ? 12000 : 5000);
+  setTimeout(close, bad || action ? 12000 : 5000);
 }
+
+// Names that are cut off can be read in full with the mouse on them.
+addEventListener('pointerover', e => {
+  const b = e.target.closest?.('button'), name = b?.querySelector('.cut');
+  if (name && !b.title) name.title = name.scrollWidth > name.clientWidth ? name.textContent : '';
+});
 
 // Popups
 
@@ -115,8 +132,12 @@ export function popover(anchor, className, ...children) {
   // Inside a dialog it must be a part of it, or a click on it counts as one beside the dialog and closes that.
   (anchor.closest('dialog') ?? document.body).append(pop);
   anchor.ariaExpanded = 'true';
+  // What it shows is not true when a change was not saved. Opened again, it is.
+  const shut = () => pop.hidePopover();
+  addEventListener('unsaved', shut);
   pop.addEventListener('toggle', e => {
     if (e.newState !== 'closed') return;
+    removeEventListener('unsaved', shut);
     anchor.ariaExpanded = null;
     if (pop.contains(document.activeElement)) anchor.focus();
     setTimeout(() => { pop.remove(); if (opened?.pop === pop) opened = undefined; }, 200);
@@ -217,9 +238,10 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
 }
 export const decibels = v => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10} dB`;
 
+/// `onchange` may answer a promise. When that ends with false, the control goes back to what it was.
 export function toggle(label, on, onchange) {
   const i = make('input', { type: 'checkbox', checked: on, ariaLabel: label });
-  i.onchange = () => onchange(i.checked);
+  i.onchange = async () => { if (await onchange(i.checked) === false) i.checked = !i.checked; };
   return i;
 }
 
@@ -227,13 +249,13 @@ export function toggle(label, on, onchange) {
 export function choose(label, options, value, onchange) {
   const s = make('select', { ariaLabel: label }, ...options.map(([value, textContent]) => make('option', { value, textContent })));
   s.value = value;
-  s.onchange = () => onchange(s.value);
+  s.onchange = async () => { const v = s.value; if (await onchange(v) === false) s.value = value; else value = v; };
   return s;
 }
 export function segments(label, options, value, onchange) {
   const box = make('div', { className: 'segments', role: 'group', ariaLabel: label });
   box.set = v => { for (const b of box.children) b.ariaPressed = b.dataset.value === String(v); };
-  box.append(...options.map(([v, t, name]) => make('button', { data: { value: v }, icon: name, ariaLabel: name ? t : null, title: name ? t : '', onclick: () => { box.set(v); onchange(v); } }, ...name ? [] : [t])));
+  box.append(...options.map(([v, t, name]) => make('button', { data: { value: v }, icon: name, ariaLabel: name ? t : null, title: name ? t : '', onclick: async () => { box.set(v); if (await onchange(v) === false) box.set(value); else value = v; } }, ...name ? [] : [t])));
   box.set(value);
   return box;
 }
@@ -241,6 +263,23 @@ export function segments(label, options, value, onchange) {
 const NAMED = ['Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'Pause', 'PrintScreen', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Semicolon', 'Equal', 'Comma', 'Minus', 'Period', 'Slash', 'Backquote', 'BracketLeft', 'Backslash', 'BracketRight', 'Quote'];
 const SIGNS = { ArrowLeft: 'Left', ArrowUp: 'Up', ArrowRight: 'Right', ArrowDown: 'Down', Semicolon: ';', Equal: '=', Comma: ',', Minus: '-', Period: '.', Slash: '/', Backquote: '`', BracketLeft: '[', Backslash: '\\', BracketRight: ']', Quote: '\'' };
 const readable = keys => keys.split('+').map(k => SIGNS[k] || k);
+/// `Ctrl+Alt+S` and `alt + ctrl + s` are one key.
+const plain = keys => keys.toLowerCase().split('+').map(k => k.trim()).sort().join('+');
+/// Every hotkey in the settings, with what it is for
+function hotkeys({ capture: r, sound: s }) {
+  const channels = [['Game', s.game], ['Mic', s.mic], ['Chat', s.chat], ['Media', s.media], ['Aux', s.aux]];
+  return [['saving a clip', r.save_hotkey], ['recording on or off', r.hotkey], ['the desktop on or off', r.desktop_hotkey], ['the microphone in clips', r.mic_hotkey],
+    ['Master volume up', s.master_up], ['Master volume down', s.master_down], ['Master mute', s.master_mute], ['the next output device', s.next_output], ['the previous output device', s.previous_output],
+    ...channels.flatMap(([name, c]) => [[`${name} volume up`, c.up], [`${name} volume down`, c.down], [`${name} mute`, c.mute], [`${name} next device`, c.next_output], [`${name} previous device`, c.previous_output]]),
+    ['the desktop preset', s.profiles.desktop_key], ...s.profiles.games.map(g => [`the preset of ${g.name}`, g.key])];
+}
+/// What has the key `keys` already, when `set` would give it to something else
+function taken(keys, set) {
+  const next = structuredClone(state.config), same = k => k[1] && plain(k[1]) === plain(keys);
+  set(next, keys);
+  const before = hotkeys(state.config).filter(same);
+  return keys && hotkeys(next).filter(same).length > before.length ? before[0]?.[0] : undefined;
+}
 /// Shows a hotkey, and takes a new one while it has the focus.
 export function hotkey(label, get, set) {
   const i = make('input', { type: 'text', readOnly: true, className: 'keys', ariaLabel: label, title: 'Click, then press the keys. Backspace clears it.' });
@@ -252,14 +291,19 @@ export function hotkey(label, get, set) {
     e.preventDefault();
     e.stopPropagation();
     if (e.key === 'Escape') return i.blur();
+    if (e.repeat) return;
     const key = e.code.replace(/^(Key|Digit)/, '');
     if (e.key !== 'Backspace' && !/^([A-Z0-9]|F\d+)$/.test(key) && !NAMED.includes(key)) return;
     const all = e.key === 'Backspace' ? '' : [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win', key].filter(Boolean).join('+');
+    // Shift alone does not help, it only makes another letter.
+    if (all && !(e.ctrlKey || e.altKey || e.metaKey) && (/^[A-Z0-9]$/.test(key) || SIGNS[key]?.length === 1)) return toast('This key needs another one with it', `No program could type ${readable(key)} any more. Hold Ctrl, Alt or Win too.`, true);
+    const owner = taken(all, set);
+    if (owner) return toast(`${readable(all).join('+')} is taken`, `It is the key for ${owner}. Press another one, or clear it there first.`, true);
     i.onblur = null;
     i.blur();
     i.onblur = i.show;
     i.value = readable(all).join('+') || 'None';
-    change(c => set(c, all));
+    change(c => set(c, all)).then(i.show);
   };
   i.show();
   return i;

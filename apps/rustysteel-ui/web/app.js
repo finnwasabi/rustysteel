@@ -1,6 +1,6 @@
 // The frame: title bar, pages and theme.
 import { icon } from './icons.js';
-import { $, change, invoke, menu, onRefresh, refresh, settled, state, toast, unseen } from './ui.js';
+import { $, change, empty, invoke, menu, onRefresh, refresh, settled, state, toast, unseen } from './ui.js';
 import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as moments from './moments.js';
@@ -54,6 +54,17 @@ onRefresh(() => {
   clip = now;
 });
 onRefresh(() => { review(); });
+// In place of the page, because nothing on it is true or works any more. The editor lies above it and goes on.
+const gone = document.querySelector('main').appendChild(empty('alert', 'RustySteel GG does not answer', 'The part that runs in the background has stopped. Start RustySteel GG again, and this page comes back by itself.'));
+gone.id = 'gone';
+gone.role = 'alert';
+gone.hidden = true;
+addEventListener('lost', ({ detail: lost }) => {
+  gone.hidden = !lost;
+  for (const p in pages) $(p).inert = lost || p === 'moments' && !!$('viewer');
+  if (lost && $('viewer')) toast('RustySteel GG does not answer', 'You can go on with this clip. Start RustySteel GG again for the rest.', true);
+  if (!lost) pages[localStorage.page].show?.();
+});
 // The window waits for this before it goes, but not for long.
 addEventListener('closing', async () => {
   document.activeElement?.blur(); // a text is saved when it is left
