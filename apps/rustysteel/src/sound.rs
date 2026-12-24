@@ -1,6 +1,7 @@
 //! Turns the sound settings into plans for the engine.
 use crate::switcher;
 use rustysteel_audio::{
+    board::Board,
     device::{self, Choice, Com, Dial, Watch},
     engine::{Channel, Engine},
     heirs,
@@ -8,7 +9,7 @@ use rustysteel_audio::{
     presets, takeover, tones,
 };
 use rustysteel_common::{
-    config,
+    board, config,
     games::Game,
     ipc::{self, MicAction, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
     log,
@@ -154,6 +155,11 @@ fn master(s: &config::Sound) -> f32 {
         return 0.0;
     }
     db(s.extra.clamp(-20.0, 20.0)) as f32
+}
+
+/// Linear gain of a sound that is in no channel, so that the master slider moves it too
+fn heard(s: &config::Sound) -> f32 {
+    master(s) * s.master.clamp(0.0, 1.0)
 }
 
 /// Gain in dB of the whole equaliser, at `points` frequencies from 20 Hz to 20 kHz
@@ -460,6 +466,9 @@ pub struct Sound {
     keeper: Option<Keeper>,
     /// Filters in use. The same settings give the same filters, so an equaliser change does not touch surround.
     filters: Vec<(Settings, Arc<Filters>)>,
+    board: Board,
+    /// How loud the user wants the soundboard, before Master
+    own: f32,
     /// How loud each channel is next to Master: its number, that part, and the volume it was given
     shares: Vec<(u32, f32, f32)>,
 }
@@ -474,7 +483,68 @@ impl Sound {
             mic: None,
             keeper: None,
             filters: vec![],
+            board: Board::default(),
+            own: 0.0,
             shares: vec![],
+        }
+    }
+
+    pub fn set_board(&mut self, config: &config::Config) {
+        self.own = config.board.own.clamp(0.0, 1.0);
+        let s = &config.sound;
+        let outputs = Choice {
+            wanted: s.outputs.clone(),
+            excluded: s.excluded.clone(),
+            strict: !s.fallback,
+        };
+        self.board.set(outputs, self.own * heard(s));
+        if let Some(m) = &self.mic {
+            m.board().set_gain(config.board.mic.clamp(0.0, 1.0));
+        }
+    }
+
+    /// Plays a sound, or stops it when it plays. `quiet` keeps it out of the microphone.
+    pub fn play(&self, noise: &config::Noise, board: &config::Board, quiet: bool) -> io::Result<()> {
+        self.tidy();
+        let mic = self.mic.as_ref();
+        if self.board.now(mic.map(Mic::board)).iter().any(|p| p.0 == noise.id) {
+            self.board.stop(Some(&noise.id), mic.map(Mic::board));
+            return Ok(());
+        }
+        let path = board::path(&self.dir, &noise.id).ok_or_else(|| io::Error::other("this sound has no file"))?;
+        let sound = board::read(&path)?;
+        if !board.overlap {
+            self.stop_sounds();
+        }
+        let gain = noise.volume.clamp(0.0, 4.0) * if board.even { noise.even.clamp(0.0, 16.0) } else { 1.0 };
+        let into = mic.filter(|m| !quiet && m.used());
+        // Who hears the own voice hears the sound in it.
+        let heard = into.is_none_or(|m| !m.listening());
+        self.board.play(&noise.id, sound, gain, into.map(Mic::board), heard);
+        Ok(())
+    }
+
+    pub fn stop_sounds(&self) {
+        self.board.stop(None, self.mic.as_ref().map(Mic::board));
+    }
+
+    pub fn board(&self) -> Response {
+        Response::Board {
+            playing: self.board.now(self.mic.as_ref().map(Mic::board)),
+            used: self.mic.as_ref().is_some_and(Mic::used),
+        }
+    }
+
+    /// Frees sounds that have ended.
+    pub fn tidy(&self) {
+        self.board.tidy();
+        if let Some(m) = &self.mic {
+            if m.used() {
+                m.board().tidy();
+            } else {
+                // Nobody reads it any more, so what is in there would seem to play for ever.
+                m.board().clear();
+            }
         }
     }
 
@@ -638,6 +708,7 @@ impl Sound {
     }
 
     pub fn set_master(&self, config: &config::Sound) {
+        self.board.set_gain(self.own * heard(config));
         if let Some(e) = &self.engine {
             e.set_master(master(config));
         }

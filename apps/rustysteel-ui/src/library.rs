@@ -31,7 +31,7 @@ use windows::{
             Common::COMDLG_FILTERSPEC,
             FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, IShellItemImageFactory,
             PropertiesSystem::{IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT},
-            SHCreateItemFromParsingName, SIGDN_FILESYSPATH, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+            SHCreateItemFromParsingName, FOS_ALLOWMULTISELECT, SIGDN_FILESYSPATH, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
         },
         UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO},
     },
@@ -512,6 +512,36 @@ pub fn save_as(owner: HWND, folder: &Path, name: &str) -> io::Result<Option<Path
     }
 }
 
+/// Asks for sound files for the soundboard. None when the user does not want any.
+pub fn pick_sounds(owner: HWND) -> io::Result<Vec<PathBuf>> {
+    let _com = Com::new()?;
+    // SAFETY: plain calls on a dialog of this thread, and all texts live through them.
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+        d.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: w!("Sound and video"),
+            pszSpec: w!("*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma;*.mp4;*.mov"),
+        }])?;
+        d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT)?;
+        match d.Show(Some(owner)) {
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(vec![]),
+            r => r?,
+        }
+        let all = d.GetResults()?;
+        (0..all.GetCount()?).map(|i| file_of(&all.GetItemAt(i)?)).collect()
+    }
+}
+
+/// # Safety
+/// COM must be ready on this thread.
+unsafe fn file_of(item: &IShellItem) -> io::Result<PathBuf> {
+    let p = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+    // Copied before it is released
+    let path = PathBuf::from(HSTRING::from_wide(p.as_wide()).to_os_string());
+    CoTaskMemFree(Some(p.0.cast()));
+    Ok(path)
+}
+
 /// Asks for a sound file.
 pub fn pick_music(owner: HWND) -> io::Result<Option<PathBuf>> {
     let _com = Com::new()?;
@@ -535,11 +565,7 @@ unsafe fn chosen(d: &IFileDialog, owner: HWND) -> io::Result<Option<PathBuf>> {
         Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
         r => r?,
     }
-    let p = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-    // Copied before it is released
-    let path = PathBuf::from(HSTRING::from_wide(p.as_wide()).to_os_string());
-    CoTaskMemFree(Some(p.0.cast()));
-    Ok(Some(path))
+    file_of(&d.GetResult()?).map(Some)
 }
 
 pub fn open_folder(folder: &str) -> io::Result<()> {

@@ -5,6 +5,7 @@
 //! Everything here is about delay. The virtual microphone takes 10 ms of sound at a time, at moments that we know, so
 //! each piece is made as late as possible before that and not right after the one before.
 use crate::{
+    board::{soften, Queue},
     device::{self, Choice, Com, Device, Programs},
     engine::{client, format, lock, quick, sane, Event, Priority, CONVERT, RATE},
     line::Line,
@@ -98,6 +99,8 @@ struct Shared {
     late: AtomicU32,
     /// f32 bits, see `engine::Shared`
     peak: AtomicU32,
+    /// Sounds of the soundboard for whoever listens to the microphone
+    board: Queue,
 }
 
 /// Runs until dropped.
@@ -174,6 +177,16 @@ impl Mic {
                 });
             }
         }
+    }
+
+    /// Sounds for this microphone. They only get anywhere while it is `used`.
+    pub fn board(&self) -> &Queue {
+        &self.shared.board
+    }
+
+    /// A program records from it, or the user tests it.
+    pub fn used(&self) -> bool {
+        lock(&self.shared.input).is_some()
     }
 
     pub fn stats(&self) -> Stats {
@@ -492,7 +505,22 @@ struct Out<'a> {
 }
 
 impl Out<'_> {
+    /// Takes the voice, and adds the soundboard to it.
     fn put(&mut self, x: &[f32]) {
+        if !self.shared.board.busy() {
+            return self.pass(x);
+        }
+        let mut both = [[0.0; 1]; 256];
+        for x in x.chunks(both.len()) {
+            let both = &mut both[..x.len()];
+            both.as_flattened_mut().copy_from_slice(x);
+            self.shared.board.mix(both);
+            both.iter_mut().for_each(|v| v[0] = soften(v[0]));
+            self.pass(both.as_flattened());
+        }
+    }
+
+    fn pass(&mut self, x: &[f32]) {
         self.line.put(x);
         self.new += x.len();
         let top = x.iter().fold(0f32, |m, v| m.max(v.abs()));
@@ -524,6 +552,8 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     shared.fresh.store(false, Relaxed);
     let Some(plan) = plan else { return Ok(()) };
     let mut chain = Chain::new(&plan);
+    // Nobody listened to what is still in there.
+    shared.board.clear();
     let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref())?;
     // SAFETY: plain call. The event is declared before the player and so goes after it.
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });

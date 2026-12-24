@@ -3,11 +3,12 @@ import { icon } from './icons.js';
 import { $, change, empty, invoke, menu, onRefresh, refresh, settled, shutPopup, state, toast, unseen } from './ui.js';
 import * as home from './home.js';
 import * as sonar from './sonar.js';
+import * as board from './board.js';
 import * as moments from './moments.js';
 import * as settings from './settings.js';
 import { review } from './review.js';
 
-const pages = { home, sonar, moments, settings };
+const pages = { home, sonar, moments, board, settings };
 
 export function go(name) {
   shutPopup();

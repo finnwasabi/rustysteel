@@ -75,9 +75,9 @@ pub fn piece(path: &Path, track: usize, number: i64) -> io::Result<Vec<u8>> {
 
 /// Runs something of Media Foundation or for pictures on a thread of its own. The threads of the window are used again by calls
 /// to the shell, which need another kind of COM.
-fn apart<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+pub fn apart<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
     let run = || rustysteel_media::start().map_err(io::Error::from).and_then(|()| work());
-    std::thread::scope(|s| s.spawn(run).join()).unwrap_or_else(|_| Err(io::Error::other("a picture could not be read")))
+    std::thread::scope(|s| s.spawn(run).join()).unwrap_or_else(|_| Err(io::Error::other("the file could not be read")))
 }
 
 // Stickers

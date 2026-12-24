@@ -4,6 +4,7 @@ mod carry;
 mod editor;
 mod levels;
 mod library;
+mod noises;
 mod share;
 
 use editor::{Exports, Made, Purpose};
@@ -226,6 +227,52 @@ fn pick_music(window: WebviewWindow) -> Result<Option<String>, String> {
     text(library::pick_music(owner)).map(|p| p.map(|p| p.display().to_string()))
 }
 
+/// Asks for sounds for the soundboard, and keeps a copy of each.
+#[tauri::command(async)]
+fn pick_sounds(window: WebviewWindow) -> Result<noises::Brought, String> {
+    let owner = window.hwnd().map_err(|e| e.to_string())?;
+    text(library::pick_sounds(owner)).map(|p| noises::files(&p))
+}
+
+/// The body is the file, the header `name` its name in the way of an address.
+#[tauri::command(async)]
+fn drop_sound(request: tauri::ipc::Request) -> Result<noises::Brought, String> {
+    text(noises::dropped(&plain(header(&request, "name")), body(&request)?))
+}
+
+/// Undoes `encodeURIComponent`, because a header takes no other letters.
+fn plain(text: &str) -> String {
+    let mut out = vec![];
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let code = tail
+            .get(..2)
+            .and_then(|h| str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match code {
+            Some(c) if *first == b'%' => {
+                out.push(c);
+                rest = &tail[2..];
+            }
+            _ => {
+                out.push(*first);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tauri::command]
+fn has_soundpad() -> bool {
+    noises::has_soundpad()
+}
+
+#[tauri::command(async)]
+fn from_soundpad() -> Result<noises::Brought, String> {
+    text(noises::from_soundpad())
+}
+
 #[tauri::command]
 fn stop_export(exports: State<Exports>) {
     exports.stop();
@@ -329,7 +376,10 @@ fn main() {
         }
         return;
     }
-    std::thread::spawn(editor::tidy);
+    std::thread::spawn(|| {
+        editor::tidy();
+        noises::tidy();
+    });
     let r = tauri::Builder::default()
         .manage(Link(Mutex::new(None)))
         .manage(Library::default())
@@ -380,6 +430,10 @@ fn main() {
             prepared,
             export_clip,
             pick_music,
+            pick_sounds,
+            drop_sound,
+            has_soundpad,
+            from_soundpad,
             stop_export,
             copy_clip,
             drag_clip,

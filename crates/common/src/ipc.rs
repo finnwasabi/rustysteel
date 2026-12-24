@@ -167,6 +167,14 @@ pub enum Request {
     Mic {
         action: MicAction,
     },
+    /// Plays a sound of the soundboard, or stops it when it plays. `quiet` keeps it out of the microphone.
+    PlaySound {
+        id: String,
+        quiet: bool,
+    },
+    StopSounds,
+    /// What the soundboard plays
+    Board,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +247,12 @@ pub enum Response {
         profiles: usize,
         /// Presets that could not be read, and why
         skipped: Vec<String>,
+    },
+    Board {
+        /// Sounds that play, with how far they are from 0 to 1
+        playing: Vec<(String, f32)>,
+        /// A program records from the microphone, so somebody can hear the sounds.
+        used: bool,
     },
     /// Id and name of every microphone
     Inputs {

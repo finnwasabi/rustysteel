@@ -1,0 +1,354 @@
+//! Plays the soundboard: into the microphone while a program records from it, and to the user. Both have a clock of their own, so
+//! each reads the sound at its own place.
+use crate::{
+    device::{self, Choice, Com},
+    engine::{client, format, lock, CONVERT, RATE},
+};
+use rustysteel_common::log;
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use windows::{
+    core::Result,
+    Win32::Media::Audio::{IAudioRenderClient, AUDCLNT_SHAREMODE_SHARED},
+};
+
+pub type Sound = Arc<Vec<[i16; 2]>>;
+
+/// Frames that a sound takes to go when it is stopped: 15 ms
+const FADE: usize = 720;
+/// Frames queued for the user
+const LEAD: usize = 1920;
+/// Sounds at the same time. More is only noise.
+const MOST: usize = 16;
+
+struct Playing {
+    id: String,
+    sound: Sound,
+    at: usize,
+    gain: f32,
+    /// Frames that are left of the fade, when it is stopped
+    end: Option<usize>,
+}
+
+impl Playing {
+    fn over(&self) -> bool {
+        self.at >= self.sound.len() || self.end == Some(0)
+    }
+}
+
+/// What one listener hears.
+#[derive(Default)]
+pub struct Queue {
+    list: Mutex<Vec<Playing>>,
+    /// Something is in the list. Spares the lock.
+    busy: AtomicBool,
+    /// f32 bits
+    gain: AtomicU32,
+}
+
+impl Queue {
+    pub fn set_gain(&self, gain: f32) {
+        self.gain.store(gain.to_bits(), Relaxed);
+    }
+
+    fn add(&self, id: &str, sound: Sound, gain: f32) {
+        let mut list = lock(&self.list);
+        list.retain(|p| !p.over());
+        if list.len() == MOST {
+            list.remove(0);
+        }
+        list.push(Playing {
+            id: id.into(),
+            sound,
+            at: 0,
+            gain,
+            end: None,
+        });
+        self.busy.store(true, Relaxed);
+    }
+
+    /// Lets a sound go, or all of them.
+    fn stop(&self, id: Option<&str>) {
+        for p in lock(&self.list).iter_mut().filter(|p| id.is_none_or(|id| p.id == id)) {
+            p.end.get_or_insert(FADE);
+        }
+    }
+
+    /// Frees what has ended. The sound threads leave that to others.
+    pub fn tidy(&self) {
+        lock(&self.list).retain(|p| !p.over());
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy.load(Relaxed)
+    }
+
+    /// Forgets everything at once, for a listener that begins.
+    pub fn clear(&self) {
+        lock(&self.list).clear();
+        self.busy.store(false, Relaxed);
+    }
+
+    /// What plays, with how far it is from 0 to 1
+    fn now(&self) -> Vec<(String, f32)> {
+        let list = lock(&self.list);
+        let all = list.iter().filter(|p| !p.over() && p.end.is_none());
+        all.map(|p| (p.id.clone(), p.at as f32 / p.sound.len() as f32)).collect()
+    }
+
+    /// Adds the next frames to `out`, for one channel or two. True when there was something. Never waits and never frees memory, so it
+    /// is fit for a sound thread.
+    pub fn mix<const N: usize>(&self, out: &mut [[f32; N]]) -> bool {
+        if !self.busy.load(Relaxed) {
+            return false;
+        }
+        // Held only while a sound is added or stopped, which moves everything by one packet.
+        let Ok(mut list) = self.list.try_lock() else { return true };
+        let all = f32::from_bits(self.gain.load(Relaxed)) / 32768.0;
+        let mut left = false;
+        for p in list.iter_mut().filter(|p| !p.over()) {
+            let gain = p.gain * all;
+            for (o, x) in out.iter_mut().zip(&p.sound[p.at..]) {
+                let fade = match &mut p.end {
+                    Some(0) => break,
+                    Some(n) => {
+                        *n -= 1;
+                        *n as f32 / FADE as f32
+                    }
+                    None => 1.0,
+                };
+                let x = x.map(|v| v as f32 * gain * fade);
+                match N {
+                    1 => o[0] += (x[0] + x[1]) * 0.5,
+                    _ => {
+                        o[0] += x[0];
+                        o[1] += x[1];
+                    }
+                }
+            }
+            p.at += out.len();
+            left |= !p.over();
+        }
+        self.busy.store(left, Relaxed);
+        true
+    }
+}
+
+/// Holds the peaks of a voice and sounds together without a click. What is quiet enough stays as it is.
+pub fn soften(v: f32) -> f32 {
+    const KNEE: f32 = 0.8;
+    if v.abs() <= KNEE {
+        return v;
+    }
+    let most = 0.98 - KNEE;
+    (KNEE + most * ((v.abs() - KNEE) / most).tanh()).copysign(v)
+}
+
+#[derive(Default)]
+struct Shared {
+    /// What the user hears
+    own: Queue,
+    outputs: Mutex<Choice>,
+    /// The thread for `own` is there. Only changed under the lock.
+    runs: Mutex<bool>,
+    stop: AtomicBool,
+}
+
+#[derive(Default)]
+pub struct Board {
+    shared: Arc<Shared>,
+}
+
+impl Board {
+    pub fn set(&self, outputs: Choice, gain: f32) {
+        *lock(&self.shared.outputs) = outputs;
+        self.shared.own.set_gain(gain);
+    }
+
+    pub fn set_gain(&self, gain: f32) {
+        self.shared.own.set_gain(gain);
+    }
+
+    /// `mic` is the microphone when a program records from it. `heard` is false when the user hears that anyway.
+    pub fn play(&self, id: &str, sound: Vec<[i16; 2]>, gain: f32, mic: Option<&Queue>, heard: bool) {
+        let sound = Arc::new(sound);
+        if let Some(q) = mic {
+            q.add(id, sound.clone(), gain);
+        }
+        if !heard {
+            return;
+        }
+        let mut runs = lock(&self.shared.runs);
+        self.shared.own.add(id, sound, gain);
+        if !std::mem::replace(&mut *runs, true) {
+            let s = self.shared.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = listen(&s) {
+                    log!("soundboard: {e}");
+                    let mut runs = lock(&s.runs);
+                    s.own.clear();
+                    *runs = false;
+                }
+            });
+        }
+    }
+
+    pub fn stop(&self, id: Option<&str>, mic: Option<&Queue>) {
+        self.shared.own.stop(id);
+        if let Some(q) = mic {
+            q.stop(id);
+        }
+    }
+
+    pub fn tidy(&self) {
+        self.shared.own.tidy();
+    }
+
+    /// What plays, with how far it is from 0 to 1
+    pub fn now(&self, mic: Option<&Queue>) -> Vec<(String, f32)> {
+        let mut all = self.shared.own.now();
+        for p in mic.map(Queue::now).unwrap_or_default() {
+            if !all.iter().any(|a| a.0 == p.0) {
+                all.push(p);
+            }
+        }
+        all
+    }
+}
+
+impl Drop for Board {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Relaxed);
+    }
+}
+
+/// Plays to the user until nothing is left.
+fn listen(shared: &Shared) -> Result<()> {
+    let _com = Com::new()?;
+    let id = device::pick(&device::list()?, &lock(&shared.outputs)).map(|d| d.id.clone());
+    let Some(id) = id else {
+        let mut runs = lock(&shared.runs);
+        shared.own.clear();
+        *runs = false;
+        return Ok(());
+    };
+    let c = client(&id)?;
+    // SAFETY: the format lives through the call, the client is initialised once, and each buffer has as many frames as asked for and
+    // is not used after its release.
+    unsafe {
+        c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT, 1_000_000, 0, &format(2).Format, None)?;
+        let buffer: IAudioRenderClient = c.GetService()?;
+        let size = LEAD.min(c.GetBufferSize()? as usize);
+        let mut started = false;
+        loop {
+            let queued = c.GetCurrentPadding()? as usize;
+            let free = size.saturating_sub(queued);
+            let mut more = false;
+            if free > 0 {
+                let b = buffer.GetBuffer(free as u32)?;
+                let b = std::slice::from_raw_parts_mut(b as *mut [f32; 2], free);
+                b.fill([0.0; 2]);
+                more = shared.own.mix(b);
+                b.iter_mut().for_each(|x| *x = x.map(soften));
+                buffer.ReleaseBuffer(free as u32, 0)?;
+            }
+            if !started {
+                c.Start()?;
+                started = true;
+            }
+            if free > 0 && !more {
+                let mut runs = lock(&shared.runs);
+                // Nothing came in the meantime, so the next one starts a new thread.
+                if !shared.own.busy.load(Relaxed) {
+                    *runs = false;
+                    break;
+                }
+            }
+            if shared.stop.load(Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The last of it is still on its way.
+        std::thread::sleep(Duration::from_millis(LEAD as u64 * 1000 / RATE as u64));
+        c.Stop()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(sounds: &[(&str, usize)]) -> Queue {
+        let q = Queue::default();
+        q.set_gain(1.0);
+        for (id, n) in sounds {
+            q.add(id, Arc::new(vec![[16384, -16384]; *n]), 1.0);
+        }
+        q
+    }
+
+    #[test]
+    fn a_sound_plays_once_and_ends() {
+        let q = queue(&[("a", 1000)]);
+        let mut out = [[0.0; 2]; 480];
+        assert!(q.mix(&mut out));
+        assert_eq!((out[0], out[479]), ([0.5, -0.5], [0.5, -0.5]));
+        assert!((q.now()[0].1 - 0.48).abs() < 1e-6);
+        q.mix(&mut out);
+        let mut out = [[0.0; 2]; 480];
+        assert!(q.mix(&mut out));
+        assert_eq!((out[39], out[40]), ([0.5, -0.5], [0.0; 2]));
+        assert!(q.now().is_empty() && !q.mix(&mut out));
+    }
+
+    #[test]
+    fn a_microphone_gets_both_sides() {
+        let q = queue(&[]);
+        q.set_gain(0.5);
+        q.add("a", Arc::new(vec![[16384, 0]; 9]), 2.0);
+        let mut out = [[0.1; 1]; 4];
+        q.mix(&mut out);
+        assert!((out[0][0] - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_stopped_sound_goes_without_a_click() {
+        let q = queue(&[("a", 9000), ("b", 9000)]);
+        q.stop(Some("a"));
+        assert_eq!(q.now().iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["b"]);
+        let mut last = 1.0;
+        for _ in 0..4 {
+            let mut out = [[0.0; 2]; 240];
+            q.mix(&mut out);
+            for o in out {
+                assert!((last - o[0]).abs() < 0.002, "{last} {}", o[0]);
+                last = o[0];
+            }
+        }
+        assert_eq!(last, 0.5);
+        q.stop(None);
+        for _ in 0..4 {
+            q.mix(&mut [[0.0; 2]; 240]);
+        }
+        assert!(!q.busy.load(Relaxed));
+    }
+
+    #[test]
+    fn it_never_gets_too_loud() {
+        assert_eq!((soften(0.5), soften(-0.8)), (0.5, -0.8));
+        let mut last = 0.0;
+        for i in 0..400 {
+            let v = soften(i as f32 / 100.0);
+            assert!(v >= last && v <= 0.98);
+            last = v;
+        }
+        let q = queue(&[("a", 10); 40]);
+        assert_eq!(q.now().len(), MOST);
+    }
+}

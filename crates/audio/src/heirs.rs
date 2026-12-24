@@ -105,6 +105,9 @@ struct Channel {
     /// Every id that it has had, the last one at the end
     ids: Vec<String>,
     effect: Option<Effect>,
+    /// The effect was on the last id. Until then it still waits to be put back there.
+    #[serde(default)]
+    there: bool,
 }
 
 /// Effect of another program, for example Soundpad
@@ -120,14 +123,18 @@ impl Known {
         file.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    /// Takes in a channel as it is now. An effect that has gone from the same device was taken off on purpose. A new device
-    /// never had one, so there the old one stays known.
+    /// Takes in a channel as it is now. An effect that has gone from a device that had it was taken off on purpose. A new
+    /// device never had one, so there the old one stays known, however often this looks.
     fn learn(&mut self, d: &Device, effect: Option<Effect>) {
         let records = records(&d.id);
         match self.channels.iter_mut().find(|c| c.name == d.name && c.records == records) {
             Some(c) => {
-                if effect.is_some() || c.ids.last() == Some(&d.id) {
+                let same = c.ids.last() == Some(&d.id);
+                if effect.is_some() || same && c.there {
+                    c.there = effect.is_some();
                     c.effect = effect;
+                } else if !same {
+                    c.there = false;
                 }
                 c.ids.retain(|i| *i != d.id);
                 c.ids.push(d.id.clone());
@@ -136,6 +143,7 @@ impl Known {
                 name: d.name.clone(),
                 records,
                 ids: vec![d.id.clone()],
+                there: effect.is_some(),
                 effect,
             }),
         }
@@ -260,8 +268,10 @@ mod tests {
         k.learn(&device("{0.0.1.0}.{b}"), effect());
         assert_eq!(k.channels.len(), 2);
         // A new driver, without the effect
-        k.learn(&device("{0.0.1.0}.{c}"), None);
-        assert_eq!(k.channels[1].effect, effect());
+        for _ in 0..3 {
+            k.learn(&device("{0.0.1.0}.{c}"), None);
+            assert_eq!(k.channels[1].effect, effect(), "it was never there, so nobody took it off");
+        }
         assert_eq!(k.channel(r"\\?\X#{0.0.1.0}.{b}#{z}"), Some("Mic"));
         assert_eq!(k.channel(r"\\?\X#{0.0.1.0}.{d}#{z}"), None);
         // Put back, and later taken off by its program

@@ -1,6 +1,10 @@
 ; Per-user installer, no admin rights. Build: ISCC installer\rustysteel.iss (after cargo build --release --workspace)
 #define Version "0.4.0"
-#define Bin "..\target\release"
+; Where cargo builds: ISCC /DBuild=D:\somewhere, or the usual folder
+#ifndef Build
+#define Build "..\target"
+#endif
+#define Bin Build + "\release"
 
 [Setup]
 AppId={{6E0B2C57-6B0B-4C38-9D0E-2B0B8C5E7A41}
@@ -15,7 +19,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\rustysteel.exe
-OutputDir=..\target\installer
+OutputDir={#Build}\installer
 OutputBaseFilename=RustySteelGG-{#Version}-setup
 Compression=lzma2
 SolidCompression=yes

@@ -17,6 +17,7 @@ pub struct Config {
     pub general: General,
     pub capture: Capture,
     pub sound: Sound,
+    pub board: Board,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -91,6 +92,62 @@ pub struct AutoClip {
     pub rules: Vec<String>,
     /// Automatic clips without a star that are kept. Older ones go to the recycle bin. 0 keeps them all.
     pub keep: u32,
+}
+
+/// The soundboard
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Board {
+    /// How loud the sounds are in the microphone and for the user, from 0 to 1
+    pub mic: f32,
+    pub own: f32,
+    /// Makes all sounds as loud as each other.
+    pub even: bool,
+    /// Several sounds may play at once. Otherwise a new one ends the last.
+    pub overlap: bool,
+    pub stop_key: String,
+    pub sounds: Vec<Noise>,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self {
+            mic: 0.8,
+            own: 0.5,
+            even: true,
+            overlap: false,
+            stop_key: String::new(),
+            sounds: vec![],
+        }
+    }
+}
+
+/// One sound of the soundboard, see `board`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Noise {
+    /// Name of its file
+    pub id: String,
+    pub name: String,
+    pub key: String,
+    /// The user's choice, 1 leaves it as it is
+    pub volume: f32,
+    /// Gain that makes it as loud as the others
+    pub even: f32,
+    pub seconds: f32,
+}
+
+impl Default for Noise {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            key: String::new(),
+            volume: 1.0,
+            even: 1.0,
+            seconds: 0.0,
+        }
+    }
 }
 
 impl Default for AutoClip {

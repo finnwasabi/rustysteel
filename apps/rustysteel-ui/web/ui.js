@@ -278,13 +278,16 @@ const readable = keys => keys.split('+').map(k => SIGNS[k] || k);
 /// `Ctrl+Alt+S` and `alt + ctrl + s` are one key.
 const plain = keys => keys.toLowerCase().split('+').map(k => k.trim()).sort().join('+');
 /// Every hotkey in the settings, with what it is for
-function hotkeys({ capture: r, sound: s }) {
+function hotkeys({ capture: r, sound: s, board: b }) {
   const channels = [['Game', s.game], ['Mic', s.mic], ['Chat', s.chat], ['Media', s.media], ['Aux', s.aux]];
   return [['saving a clip', r.save_hotkey], ['recording on or off', r.hotkey], ['the desktop on or off', r.desktop_hotkey], ['the microphone in clips', r.mic_hotkey],
     ['Master volume up', s.master_up], ['Master volume down', s.master_down], ['Master mute', s.master_mute], ['the next output device', s.next_output], ['the previous output device', s.previous_output],
     ...channels.flatMap(([name, c]) => [[`${name} volume up`, c.up], [`${name} volume down`, c.down], [`${name} mute`, c.mute], [`${name} next device`, c.next_output], [`${name} previous device`, c.previous_output]]),
+    ['stopping all sounds', b.stop_key], ...b.sounds.map(n => [`the sound ${n.name}`, n.key]),
     ['the desktop preset', s.profiles.desktop_key], ...s.profiles.games.map(g => [`the preset of ${g.name}`, g.key])];
 }
+/// What has the key `keys` in these settings
+export const owner = (config, keys) => keys && hotkeys(config).find(k => k[1] && plain(k[1]) === plain(keys))?.[0];
 /// What has the key `keys` already, when `set` would give it to something else
 function taken(keys, set) {
   const next = structuredClone(state.config), same = k => k[1] && plain(k[1]) === plain(keys);

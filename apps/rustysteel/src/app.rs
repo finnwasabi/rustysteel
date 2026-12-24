@@ -174,11 +174,13 @@ impl App {
         if recording(&new.capture) != recording(&cur.capture) || exes(&new) != exes(&cur) {
             self.restart_capture(); // it reads its settings once, at start
         }
-        let sound = new.sound != cur.sound;
+        let (sound, board) = (new.sound != cur.sound, new.board != cur.board);
         *cur = new;
         drop(cur);
         if sound {
             self.apply_sound();
+        } else if board {
+            lock(&self.sound).set_board(&self.config());
         }
         Ok(result)
     }
@@ -189,8 +191,39 @@ impl App {
         if self.stopping.load(SeqCst) {
             return; // the channels go back to Sonar now, or are there already
         }
-        let config = self.config().sound;
-        sound.apply(&config);
+        let config = self.config();
+        sound.apply(&config.sound);
+        sound.set_board(&config);
+    }
+
+    /// Plays a sound of the soundboard, or stops it when it plays.
+    fn play_sound(&self, id: &str, quiet: bool) -> std::io::Result<()> {
+        let board = lock(&self.config).board.clone();
+        let noise = board.sounds.iter().find(|n| n.id == id);
+        let noise = noise.ok_or_else(|| std::io::Error::other("this sound is not on the soundboard"))?;
+        lock(&self.sound).play(noise, &board, quiet)
+    }
+
+    /// 0 stops all sounds, the others are the sounds in their order.
+    pub fn sound_key(self: &Arc<Self>, number: usize) {
+        let app = self.clone();
+        // Away from the message loop: the disk may have to wake up.
+        std::thread::spawn(move || {
+            if number == 0 {
+                return lock(&app.sound).stop_sounds();
+            }
+            let id = lock(&app.config).board.sounds.get(number - 1).map(|n| n.id.clone());
+            if let Some(Err(e)) = id.map(|id| app.play_sound(&id, false)) {
+                log!("soundboard: {e}");
+            }
+        });
+    }
+
+    /// Frees sounds that have ended.
+    pub fn tidy(&self) {
+        if let Ok(s) = self.sound.try_lock() {
+            s.tidy();
+        }
     }
 
     pub fn stop_sound(&self) {
@@ -796,6 +829,12 @@ impl App {
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
                 Request::Inputs => tell(crate::sound::inputs()),
                 Request::Mic { action } => done(lock(&self.sound).mic(action)),
+                Request::PlaySound { id, quiet } => done(self.play_sound(&id, quiet)),
+                Request::StopSounds => {
+                    lock(&self.sound).stop_sounds();
+                    Response::Ok
+                }
+                Request::Board => lock(&self.sound).board(),
                 Request::Outputs => tell(crate::sound::outputs()),
                 Request::Presets { channel } => tell(lock(&self.sound).presets(channel)),
                 Request::GetPreset { id } => tell(lock(&self.sound).preset(&id)),

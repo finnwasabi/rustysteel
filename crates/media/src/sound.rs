@@ -413,6 +413,27 @@ impl Music {
         }
     }
 
+    /// The whole of it, up to `most` frames
+    pub fn all(mut self, most: usize) -> Result<Vec<Frame>> {
+        while !self.ended && self.ready.len() < most {
+            self.next()?;
+        }
+        self.ready.truncate(most);
+        Ok(self.ready)
+    }
+
+    /// Reads one more piece. False when there was none.
+    fn next(&mut self) -> Result<bool> {
+        let (mut flags, mut s) = (0, None);
+        // SAFETY: the results live through the call.
+        unsafe { self.reader.ReadSample(FIRST_SOUND, 0, None, Some(&mut flags), None, Some(&mut s))? };
+        self.ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+        let Some(s) = s else { return Ok(false) };
+        // SAFETY: plain call.
+        floats(&unsafe { s.ConvertToContiguousBuffer()? }, &mut self.ready)?;
+        Ok(true)
+    }
+
     /// Adds the next frames to `mix`. A song that is too short starts again.
     pub fn add(&mut self, mix: &mut [Frame], gain: impl Fn(usize) -> f32) -> Result<()> {
         let mut again = 0;
@@ -423,15 +444,9 @@ impl Music {
                 self.ended = false;
                 again += 1;
             }
-            let (mut flags, mut s) = (0, None);
-            // SAFETY: the results live through the call.
-            unsafe { self.reader.ReadSample(FIRST_SOUND, 0, None, Some(&mut flags), None, Some(&mut s))? };
-            if let Some(s) = s {
-                // SAFETY: plain call.
-                floats(&unsafe { s.ConvertToContiguousBuffer()? }, &mut self.ready)?;
+            if self.next()? {
                 again = 0;
             }
-            self.ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
         }
         for (i, (m, s)) in mix.iter_mut().zip(&self.ready).enumerate() {
             let g = gain(i);

@@ -1,4 +1,5 @@
 //! Sound path of the app: virtual channels in, one real device out.
+pub mod board;
 pub mod device;
 pub mod driver;
 pub mod engine;

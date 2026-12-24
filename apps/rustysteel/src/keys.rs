@@ -40,6 +40,8 @@ fn all(c: &mut Config) -> Vec<(String, &mut String)> {
     ] {
         keys.extend(channel(name, c));
     }
+    keys.push(("stopping all sounds".into(), &mut c.board.stop_key));
+    keys.extend(c.board.sounds.iter_mut().map(|n| (format!("the sound {}", n.name), &mut n.key)));
     keys.push(("the desktop preset".into(), &mut s.profiles.desktop_key));
     keys.extend(s.profiles.games.iter_mut().map(|g| (format!("the preset of {}", g.name), &mut g.key)));
     keys

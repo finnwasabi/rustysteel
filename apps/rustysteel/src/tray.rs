@@ -52,6 +52,8 @@ const RECORD: usize = 92;
 const DESKTOP: usize = 95;
 /// From here on, the desktop and then each game profile
 const PROFILES: usize = 100;
+/// From here on, the key that stops all sounds and then each sound of the soundboard
+const SOUNDS: usize = 10_000;
 /// Milliseconds between two looks at the hotkeys and the unsaved volume
 const CHORES: u32 = 1000;
 /// Looks after which a key counts as taken. The recorder may only be about to let go of it.
@@ -241,6 +243,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let channel = wp.0 as u32 / 3;
                 match wp.0 % 3 {
                     _ if wp.0 == RECORD || wp.0 == DESKTOP => app.flip_recording(wp.0 == DESKTOP),
+                    _ if wp.0 >= SOUNDS => app.sound_key(wp.0 - SOUNDS),
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
                     // Away from the message loop: looking for devices can take a moment.
                     _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(0, wp.0 == NEXT_OUTPUT))),
@@ -260,6 +263,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             if let Some(app) = find(&|s| Some(s.app.clone())) {
                 app.save_volume();
                 app.rescue();
+                app.tidy();
             }
             LRESULT(0)
         }
@@ -295,7 +299,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
 fn hotkeys(hwnd: HWND) {
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
-        let Config { general, capture, sound: c } = s.app.config();
+        let Config {
+            general,
+            capture,
+            sound: c,
+            board,
+        } = s.app.config();
         let all = [
             (0, c.master_up, c.master_down, c.master_mute),
             (1, c.game.up.clone(), c.game.down.clone(), c.game.mute.clone()),
@@ -316,12 +325,19 @@ fn hotkeys(hwnd: HWND) {
             .chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output)]);
         let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
         all.extend([(RECORD, capture.hotkey), (DESKTOP, capture.desktop_hotkey)]);
+        let sounds = board.sounds.into_iter().map(|n| n.key);
+        all.extend(
+            std::iter::once(board.stop_key)
+                .chain(sounds)
+                .enumerate()
+                .map(|(n, key)| (SOUNDS + n, key)),
+        );
         // Profiles that are gone leave their key behind.
         let gone = s.keys.keys().filter(|k| all.iter().all(|(id, _)| id != *k));
         all.extend(gone.map(|k| (*k, String::new())).collect::<Vec<_>>());
         let mut wanted = vec![];
         for (id, text) in all {
-            let text = if c.enabled || id == RECORD || id == DESKTOP {
+            let text = if c.enabled || id == RECORD || id == DESKTOP || id >= SOUNDS {
                 text
             } else {
                 String::new()

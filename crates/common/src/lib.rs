@@ -1,4 +1,5 @@
 //! Shared by the three RustySteel GG processes: settings, logging and the named pipe protocol.
+pub mod board;
 pub mod clips;
 pub mod config;
 pub mod games;
