@@ -113,6 +113,11 @@ fn clip_tracks(library: State<Library>, id: &str) -> Result<editor::Tracks, Stri
     text(library.path(id).and_then(|p| editor::tracks(&p)))
 }
 
+#[tauri::command(async)]
+fn clip_loudness(library: State<Library>, id: &str, from: f64, to: f64) -> Result<Vec<Option<f64>>, String> {
+    text(library.path(id).and_then(|p| editor::loudness(&p, from, to)))
+}
+
 /// The body is the file, the header `kind` its ending.
 #[tauri::command(async)]
 fn add_sticker(request: tauri::ipc::Request) -> Result<String, String> {
@@ -454,6 +459,7 @@ fn main() {
             open_folder,
             program_icon,
             clip_tracks,
+            clip_loudness,
             add_sticker,
             snapshot,
             prepared,

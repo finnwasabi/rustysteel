@@ -3,6 +3,7 @@
 //! One clip that is only cut is copied: the packets stay as they are, and just the pictures between the cut and the next key
 //! frame are encoded anew. Everything else goes through the card once: decode, scale, paint, encode.
 use crate::{
+    av1::{self, Sequence},
     gpu::{self, Decoder, Encoder, Encoding, Path as Way, Rate, Scaler, Size, Surface},
     h264::{self, Sets},
     mf,
@@ -10,6 +11,7 @@ use crate::{
     paint::{Painter, Seen, Sticker},
     sound::{self, aac_entry, Aac, Frame, Music, Tape, BLOCK, RATE, RUN_IN},
 };
+use rustysteel_dsp::loudness::{Gain, Listener};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -53,6 +55,16 @@ pub enum Join {
     Fade,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    /// H.264, which everything plays
+    #[default]
+    Everywhere,
+    /// AV1, which looks as good with about half the bits. Cards that cannot make it get the other one.
+    Sharper,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
@@ -71,6 +83,10 @@ pub struct Job {
     pub max_bytes: u64,
     /// Keep the sound tracks apart. Only for a single clip.
     pub separate: bool,
+    /// Only for pictures that have to be encoded
+    pub format: Format,
+    /// Make the sound as loud as that of other videos. Not for tracks that stay apart.
+    pub even: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -236,24 +252,52 @@ fn make(job: &Job, out: &Path, watch: &mut Watch) -> io::Result<Done> {
         return Err(io::Error::other("no clips"));
     };
     let untouched = pieces.len() == 1 && first.part.stickers.is_empty() && job.music.is_none() && !job.tall;
+    join(&mut pieces, job.join);
+    let first = &pieces[0];
+    let even = if job.even && !job.separate { loudness(job, &pieces)? } else { None };
     if untouched && job.height == 0 && job.fps == 0 {
         // Pictures in front of the first key frame can take more room than they did, so the size is looked at again.
-        if let Some(done) = copy(job, first, out, watch)?.filter(|d| job.max_bytes == 0 || d.bytes <= job.max_bytes) {
+        if let Some(done) = copy(job, first, &even, out, watch)?.filter(|d| job.max_bytes == 0 || d.bytes <= job.max_bytes) {
             return Ok(done);
         }
     }
-    join(&mut pieces, job.join);
     let seconds = pieces.last().map_or(0, Piece::end) as f64 / SECOND as f64;
 
-    let mut plan = Plan::new(job, &pieces, seconds)?;
+    if job.format == Format::Sharper {
+        match create(job, &pieces, gpu::Codec::Av1, seconds, &even, out, watch) {
+            Err(e) if e.kind() != io::ErrorKind::Interrupted => {} // most likely there is no such encoder
+            done => return done,
+        }
+    }
+    create(job, &pieces, gpu::Codec::H264, seconds, &even, out, watch)
+}
+
+/// The gain that makes the sound of the whole video as loud as that of others
+fn loudness(job: &Job, pieces: &[Piece]) -> io::Result<Option<Gain>> {
+    let mut mixer = mixer(job, pieces)?;
+    let mut heard = Listener::default();
+    let mut mix = vec![[0.0; 2]; BLOCK * 8];
+    let mut at = 0;
+    while at < mixer.length {
+        let n = (mixer.length - at).min(mix.len() as i64) as usize;
+        mixer.fill(at, &mut mix[..n])?;
+        heard.add(&mix[..n]);
+        at += n as i64;
+    }
+    Ok(heard.even())
+}
+
+/// Encodes the whole video, and again until it has the wanted size.
+fn create(job: &Job, pieces: &[Piece], codec: gpu::Codec, seconds: f64, even: &Option<Gain>, out: &Path, watch: &mut Watch) -> io::Result<Done> {
+    let mut plan = Plan::new(job, pieces, codec, seconds)?;
     if job.max_bytes == 0 {
-        return encode(job, &pieces, &plan, out, &mut |d| watch.at(d));
+        return encode(job, pieces, &plan, even, out, &mut |d| watch.at(d));
     }
     // The encoder decides itself where the bits go, so the size is only known at the end. Then it is done once more.
     let mut tries = 0;
     loop {
         let base = 1.0 - 0.5f64.powi(tries);
-        let d = encode(job, &pieces, &plan, out, &mut |d| watch.at(base + d * (1.0 - base) * 0.9))?;
+        let d = encode(job, pieces, &plan, even, out, &mut |d| watch.at(base + d * (1.0 - base) * 0.9))?;
         let share = d.bytes as f64 / job.max_bytes as f64;
         let small = share < 0.85 && tries == 0 && plan.kbps < plan.most;
         if share <= 1.0 && !small {
@@ -298,6 +342,7 @@ fn strength(pieces: &[Piece], i: usize, at: i64, how: Join) -> f32 {
 /// How the video is encoded
 #[derive(Debug, Clone, PartialEq)]
 struct Plan {
+    codec: gpu::Codec,
     size: Size,
     fps: (u32, u32),
     kbps: u32,
@@ -334,8 +379,22 @@ fn rate(t: &Track) -> f64 {
     t.packets.iter().map(|p| p.size as u64).sum::<u64>() as f64 * 8e4 / t.length().max(1) as f64
 }
 
+/// The nearest size that every card stores in AV1 as it is: AMD's makes 1082 rows of 1080, the last two black. The shape
+/// changes by less than anybody sees.
+fn whole((w, h): Size) -> Size {
+    let shape = h as f64 / w as f64;
+    let size = |wide: u32| (wide * 64, ((wide * 64) as f64 * shape / 16.0).round().max(1.0) as u32 * 16);
+    let off = |(a, b): Size| 4.0 * (b as f64 / a as f64 / shape).ln().abs() + (a as f64 / w as f64).ln().abs();
+    let sizes = (w / 64).saturating_sub(3).max(1)..=(w / 64 + 3).min(64);
+    sizes
+        .map(size)
+        .filter(|s| s.1 <= 4096)
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+        .unwrap_or((w, h))
+}
+
 impl Plan {
-    fn new(job: &Job, pieces: &[Piece], seconds: f64) -> io::Result<Self> {
+    fn new(job: &Job, pieces: &[Piece], codec: gpu::Codec, seconds: f64) -> io::Result<Self> {
         let first = pieces[0].clip.picture()?;
         let (w, h) = first.size;
         if w < 16 || h < 16 {
@@ -344,12 +403,17 @@ impl Plan {
         let shape = |short: u32| -> Size {
             let short = short.clamp(144, 2160) & !1;
             let even = |v: f64| ((v / 2.0).round() as u32 * 2).min(4096);
-            if job.tall {
+            let size = if job.tall {
                 (short, even(short as f64 * 16.0 / 9.0))
             } else if w >= h {
                 (even(w as f64 * short as f64 / h as f64), short)
             } else {
                 (short, even(h as f64 * short as f64 / w as f64))
+            };
+            if codec == gpu::Codec::Av1 {
+                whole(size)
+            } else {
+                size
             }
         };
         let mut fps = if job.fps > 0 { (job.fps.clamp(10, 120), 1) } else { pace(first) };
@@ -370,8 +434,12 @@ impl Plan {
                 return Err(io::Error::other("the video is too long for this size. Make it shorter."));
             }
             // Smaller and slower until every pixel gets enough
-            if left < good(size, fps) as f64 * 0.5 {
-                let steps = [(5000.0, 1080, 60), (2800.0, 720, 60), (1800.0, 720, 30), (900.0, 480, 30)];
+            let (least, steps) = match codec {
+                // Measured with VMAF: less detail in all of the picture looks worse than a few blocks in fast moments.
+                gpu::Codec::Av1 => (0.1, [(1300.0, 1080, 60), (800.0, 720, 60), (450.0, 720, 30), (250.0, 480, 30)]),
+                _ => (0.5, [(5000.0, 1080, 60), (2800.0, 720, 60), (1800.0, 720, 30), (900.0, 480, 30)]),
+            };
+            if left < good(size, fps) as f64 * least {
                 let step = steps.iter().find(|s| left >= s.0).unwrap_or(&(0.0, 360, 30));
                 short = short.min(step.1);
                 if fps.0 > fps.1 * step.2 {
@@ -385,6 +453,7 @@ impl Plan {
         let source = pieces.iter().filter_map(|p| p.clip.picture().ok()).map(rate).fold(0.0, f64::max);
         let most = (good(size, fps) as f64).max(source.min(80_000.0) * 1.1 * size.1 as f64 / h.max(size.1) as f64) as u32;
         Ok(Self {
+            codec,
             size,
             fps,
             kbps: if kbps == 0 { most } else { kbps.min(most) },
@@ -486,14 +555,14 @@ impl Mixer {
 }
 
 /// A sound track on its way into the file
-enum Voice {
+enum Voice<'a> {
     /// Packets of a clip as they are, from the first number to before the second. The third is where it started.
     Copy(Arc<Mp4>, Track, usize, usize, usize),
-    /// The mixer, the encoder until it has ended, and the frames that are done
-    Mix(Box<Mixer>, Option<Aac>, i64),
+    /// The mixer with its gain, the encoder until it has ended, and the frames that are done
+    Mix(Box<Mixer>, &'a Option<Gain>, Option<Aac>, i64),
 }
 
-impl Voice {
+impl<'a> Voice<'a> {
     fn copy(clip: &Arc<Mp4>, track: &Track, from: i64, length: i64) -> (Self, NewTrack) {
         let (from, length) = (frames(from) + track.start, frames(length));
         // One packet more in front, because each one also needs the one before.
@@ -511,7 +580,7 @@ impl Voice {
         (Self::Copy(clip.clone(), track.clone(), a, b, a), new)
     }
 
-    fn mix(mixer: Mixer, kbps: u32, name: &str) -> io::Result<(Self, NewTrack)> {
+    fn mix(mixer: Mixer, even: &'a Option<Gain>, kbps: u32, name: &str) -> io::Result<(Self, NewTrack)> {
         let new = NewTrack {
             kind: Kind::Sound,
             scale: RATE as u32,
@@ -521,7 +590,7 @@ impl Voice {
             skip: RUN_IN,
             length: Some(mixer.length),
         };
-        Ok((Self::Mix(Box::new(mixer), Some(Aac::new(kbps)?), 0), new))
+        Ok((Self::Mix(Box::new(mixer), even, Some(Aac::new(kbps)?), 0), new))
     }
 
     /// Writes the sound up to this frame, or all that is left.
@@ -534,12 +603,15 @@ impl Voice {
                     *at += 1;
                 }
             }
-            Self::Mix(mixer, aac, at) => {
+            Self::Mix(mixer, even, aac, at) => {
                 let mut packets = vec![];
                 let mut mix = vec![[0.0; 2]; BLOCK * 8];
                 while let (Some(a), true) = (aac.as_mut(), *at < until) {
                     let n = (mixer.length - *at).min(mix.len() as i64) as usize;
                     mixer.fill(*at, &mut mix[..n])?;
+                    if let Some(gain) = even {
+                        gain.apply(*at as usize, &mut mix[..n]);
+                    }
                     a.write(mix[..n].iter().map(sound::to_file), &mut packets)?;
                     *at += n as i64;
                     if *at >= mixer.length {
@@ -558,7 +630,7 @@ impl Voice {
 }
 
 /// The sound tracks of a video: one mix, or the tracks of a single clip as they are
-fn voices(job: &Job, pieces: &[Piece], kbps: u32) -> io::Result<Vec<(Voice, NewTrack)>> {
+fn voices<'a>(job: &Job, pieces: &[Piece], even: &'a Option<Gain>, kbps: u32) -> io::Result<Vec<(Voice<'a>, NewTrack)>> {
     if let ([p], None) = (pieces, &job.music) {
         let heard: Vec<_> = p
             .clip
@@ -570,17 +642,22 @@ fn voices(job: &Job, pieces: &[Piece], kbps: u32) -> io::Result<Vec<(Voice, NewT
             let voice = |(n, t): (usize, &Track)| {
                 // Packets cannot be copied to a place before their first one, so the mixer adds silence there.
                 let begun = frames(p.from) + t.start >= 0;
-                if begun && p.gain(n) == 1.0 && kbps == MIX_KBPS && t.scale as i64 == RATE && sound::even(t) {
+                if begun && even.is_none() && p.gain(n) == 1.0 && kbps == MIX_KBPS && t.scale as i64 == RATE && sound::even(t) {
                     Ok(Voice::copy(&p.clip, t, p.from, p.length))
                 } else {
-                    Voice::mix(Mixer::new(pieces, job.join, None, Some(n))?, kbps, &t.name)
+                    Voice::mix(Mixer::new(pieces, job.join, None, Some(n))?, even, kbps, &t.name)
                 }
             };
             return heard.into_iter().map(voice).collect();
         }
     }
+    Ok(vec![Voice::mix(mixer(job, pieces)?, even, kbps, "Sound")?])
+}
+
+/// Everything that is heard in the video
+fn mixer(job: &Job, pieces: &[Piece]) -> io::Result<Mixer> {
     let music = job.music.as_deref().map(|m| (m, job.music_gain.clamp(0.0, 4.0)));
-    Ok(vec![Voice::mix(Mixer::new(pieces, job.join, music, None)?, kbps, "Sound")?])
+    Mixer::new(pieces, job.join, music, None)
 }
 
 struct Card {
@@ -604,7 +681,9 @@ impl Card {
         let space = if paint { gpu::RGB } else { gpu::VIDEO };
         let way = self.scaler.path((from, gpu::VIDEO), (to, space), fps.0 / fps.1, true)?;
         let shape = ((part.right - part.left) as u32, (part.bottom - part.top) as u32);
-        self.scaler.place(&way, Some(&part), &gpu::fit(shape, to));
+        // Sizes for AV1 have a slightly other shape, and thin bars would look like a mistake.
+        let same = (shape.0 as f64 * to.1 as f64 / (shape.1 as f64 * to.0 as f64) - 1.0).abs() < 0.03;
+        self.scaler.place(&way, Some(&part), &if same { all(to) } else { gpu::fit(shape, to) });
         Ok(way)
     }
 }
@@ -620,7 +699,7 @@ fn all((w, h): Size) -> RECT {
 }
 
 /// Copies one clip from cut to cut. `None` when that is not possible.
-fn copy(job: &Job, piece: &Piece, out: &Path, watch: &mut Watch) -> io::Result<Option<Done>> {
+fn copy(job: &Job, piece: &Piece, even: &Option<Gain>, out: &Path, watch: &mut Watch) -> io::Result<Option<Done>> {
     let picture = piece.clip.picture()?;
     if picture.reordered() {
         return Ok(None);
@@ -654,7 +733,7 @@ fn copy(job: &Job, piece: &Piece, out: &Path, watch: &mut Watch) -> io::Result<O
         skip: 0,
         length: None,
     };
-    let (mut voices, new_tracks): (Vec<_>, Vec<_>) = voices(job, std::slice::from_ref(piece), MIX_KBPS)?.into_iter().unzip();
+    let (mut voices, new_tracks): (Vec<_>, Vec<_>) = voices(job, std::slice::from_ref(piece), even, MIX_KBPS)?.into_iter().unzip();
     let guess = packets.len() + voices.len() * (frames(piece.length) as usize / BLOCK + 8);
     let mut w = Writer::create(out, [vec![track], new_tracks].concat(), guess)?;
     for (i, p) in packets.iter().enumerate() {
@@ -742,9 +821,9 @@ impl Reel {
     fn open(card: &Card, piece: &Piece, plan: &Plan, tall: bool) -> io::Result<Self> {
         let (w, h) = piece.clip.picture()?.size;
         let mut part = all((w, h));
-        if tall && w * 16 > h * 9 {
+        if tall && w * plan.size.1 > h * plan.size.0 {
             // The whole height, and as much of the width as fits the shape
-            let wide = ((h * 9 / 16) & !1) as i32;
+            let wide = ((h * plan.size.0 / plan.size.1) & !1) as i32;
             part.left = ((w as i32 - wide) as f32 * piece.part.crop.unwrap_or(0.5).clamp(0.0, 1.0)) as i32 & !1;
             part.right = part.left + wide;
         }
@@ -779,7 +858,7 @@ struct Mux<'a> {
     out: &'a Path,
     plan: &'a Plan,
     count: i64,
-    voices: Vec<Voice>,
+    voices: Vec<Voice<'a>>,
     /// Until the first packet brings the format of the pictures
     tracks: Vec<NewTrack>,
     writer: Option<Writer>,
@@ -791,11 +870,14 @@ impl Mux<'_> {
         let (num, den) = (self.plan.fps.0 as i64, self.plan.fps.1 as i64);
         for p in packets.drain(..) {
             if self.writer.is_none() {
-                let sets = Sets::of_stream(&p.data).ok_or_else(|| io::Error::other("the encoder gave no parameters"))?;
+                let entry = match self.plan.codec {
+                    gpu::Codec::Av1 => Sequence::of_stream(&p.data).filter(|s| s.size == self.plan.size).map(|s| s.entry()),
+                    _ => Sets::of_stream(&p.data).map(|s| s.entry(self.plan.size)),
+                };
                 let picture = NewTrack {
                     kind: Kind::Picture,
                     scale: TICKS as u32,
-                    entry: sets.entry(self.plan.size),
+                    entry: entry.ok_or_else(|| io::Error::other("the encoder gave no parameters"))?,
                     name: "Video".into(),
                     size: self.plan.size,
                     skip: 0,
@@ -807,7 +889,11 @@ impl Mux<'_> {
             }
             let Some(w) = &mut self.writer else { continue };
             let tick = |n: i64| n * TICKS * den / num;
-            w.write(0, &h264::to_mp4(&p.data)?, (tick(self.written + 1) - tick(self.written)) as u32, p.key)?;
+            let data = match self.plan.codec {
+                gpu::Codec::Av1 => av1::to_mp4(&p.data)?,
+                _ => h264::to_mp4(&p.data)?,
+            };
+            w.write(0, &data, (tick(self.written + 1) - tick(self.written)) as u32, p.key)?;
             self.written += 1;
             if self.written % 30 == 0 {
                 for (n, v) in self.voices.iter_mut().enumerate() {
@@ -830,14 +916,21 @@ impl Mux<'_> {
     }
 }
 
-fn encode(job: &Job, pieces: &[Piece], plan: &Plan, out: &Path, progress: &mut dyn FnMut(f64) -> io::Result<()>) -> io::Result<Done> {
+fn encode(
+    job: &Job,
+    pieces: &[Piece],
+    plan: &Plan,
+    even: &Option<Gain>,
+    out: &Path,
+    progress: &mut dyn FnMut(f64) -> io::Result<()>,
+) -> io::Result<Done> {
     let card = Card::new()?;
     let (num, den) = (plan.fps.0 as i64, plan.fps.1 as i64);
     let length = pieces.last().map_or(0, Piece::end);
     let time = |n: i64| (n as i128 * (SECOND * den) as i128 / num as i128) as i64;
     let count = ((length as i128 * num as i128 + (SECOND * den / 2) as i128) / (SECOND * den) as i128).max(1) as i64;
     let e = Encoding {
-        codec: gpu::Codec::H264,
+        codec: plan.codec,
         size: plan.size,
         fps: plan.fps,
         kbps: plan.kbps,
@@ -852,7 +945,7 @@ fn encode(job: &Job, pieces: &[Piece], plan: &Plan, out: &Path, progress: &mut d
     } else {
         None
     };
-    let (voices, tracks) = voices(job, pieces, plan.sound_kbps)?.into_iter().unzip();
+    let (voices, tracks) = voices(job, pieces, even, plan.sound_kbps)?.into_iter().unzip();
     let mut mux = Mux {
         out,
         plan,
@@ -914,4 +1007,34 @@ fn encode(job: &Job, pieces: &[Piece], plan: &Plan, out: &Path, progress: &mut d
         encoded: count as u32,
         frames: count as u32,
     })
+}
+
+#[cfg(test)]
+mod sizes {
+    use super::whole;
+
+    #[test]
+    fn sizes_for_av1_are_whole_blocks_of_nearly_the_same_shape() {
+        assert_eq!(whole((1920, 1080)), (1920, 1088));
+        assert_eq!(whole((1080, 1920)), (1088, 1936));
+        assert_eq!(whole((1280, 720)), (1280, 720));
+        assert_eq!(whole((2560, 1440)), (2560, 1440));
+        for (w, h) in [
+            (1366, 768),
+            (854, 480),
+            (480, 854),
+            (640, 360),
+            (3440, 1440),
+            (4096, 1714),
+            (1440, 1080),
+            (256, 144),
+        ] {
+            let (a, b) = whole((w, h));
+            assert_eq!((a % 64, b % 16), (0, 0));
+            assert!(a <= 4096 && b <= 4096);
+            let shape = (a * h) as f64 / (b * w) as f64;
+            assert!((shape - 1.0).abs() < 0.03, "{w}x{h} becomes {a}x{b}");
+            assert!((0.85..1.15).contains(&(a as f64 / w as f64)), "{w}x{h} becomes {a}x{b}");
+        }
+    }
 }
