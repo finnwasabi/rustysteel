@@ -280,7 +280,7 @@ export async function share(c, seconds) {
         await idle();
         mine.runs = true;
         progress();
-        ready[s] ||= !mine.stopped && open && await run('Preparing the clip', () => shareJob(c, s), 'share', wantedName(c), v => { mine.done = v; progress(); });
+        ready[s] ||= !mine.stopped && open && await run('Preparing the clip', () => shareJob(c, s), 'share', wantedName(c), v => { mine.done = v; progress(); if (mine.stopped) invoke('stop_export'); /* the first one may have come before the work began */ });
         if (!ready[s] && !mine.stopped && open) failed[s] = true;
       } catch (e) { failed[s] = String(e.message || e); }
       job = undefined;

@@ -806,6 +806,7 @@ impl App {
         let mut role = None;
         let mut gauges = Gauges::default();
         let mut told = None;
+        let mut let_go = false;
         loop {
             let req = match conn.receive() {
                 Ok(Some(r)) => r,
@@ -826,6 +827,10 @@ impl App {
                 }
                 Request::Poll if self.stopping.load(SeqCst) || self.capture_should_stop(role) => Response::Stop,
                 Request::Poll if role == Some(Role::Capture) && self.save_clip.swap(false, SeqCst) => Response::SaveClip,
+                Request::Poll if role == Some(Role::Capture) && self.keys_are_free() != let_go => {
+                    let_go = !let_go;
+                    Response::Keys { free: let_go }
+                }
                 Request::Poll => news(&lock(&self.config).capture, &mut told).unwrap_or(Response::Ok),
                 Request::Status => Response::Status { status: self.status() },
                 Request::GetConfig => {

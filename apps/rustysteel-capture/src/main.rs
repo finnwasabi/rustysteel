@@ -9,6 +9,7 @@ mod eye;
 mod game;
 mod league;
 mod media;
+mod places;
 mod ring;
 mod source;
 mod valorant;
@@ -45,7 +46,7 @@ use windows::Win32::{
     },
     UI::{
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
-        Input::KeyboardAndMouse::RegisterHotKey,
+        Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
         Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
         WindowsAndMessaging::{MsgWaitForMultipleObjects, PeekMessageW, MSG, PM_REMOVE, QS_ALLINPUT, WM_HOTKEY},
     },
@@ -76,6 +77,7 @@ struct Tracks {
     picture: Arc<Mutex<Ring>>,
     /// With the names that they get in the file
     sound: Vec<(&'static str, Arc<Mutex<Ring>>)>,
+    desktop: bool,
 }
 
 fn main() -> ExitCode {
@@ -95,14 +97,8 @@ fn run() -> io::Result<()> {
         role: Role::Capture,
         pid: std::process::id(),
     })?;
-    let (mut cfg, profiles, heard) = match main.ask(&Request::GetConfig)? {
-        Response::Config { config, .. } => {
-            let heard = Heard {
-                routes: config.sound.routes,
-                enabled: config.sound.enabled,
-            };
-            (config.capture.checked(), config.sound.profiles.games, heard)
-        }
+    let (mut cfg, profiles) = match main.ask(&Request::GetConfig)? {
+        Response::Config { config, .. } => (config.capture.checked(), config.sound.profiles.games),
         r => return Err(io::Error::other(format!("no settings: {r:?}"))),
     };
     // SAFETY: process wide setup, done once before anything else.
@@ -117,10 +113,10 @@ fn run() -> io::Result<()> {
             _ => {}
         }
         if let Some(g) = game::find(&cfg, &profiles) {
-            return record(&mut main, &cfg, &profiles, &heard, Some(g));
+            return record(&mut main, &cfg, &profiles, Some(g));
         }
         if cfg.desktop {
-            return record(&mut main, &cfg, &profiles, &heard, None);
+            return record(&mut main, &cfg, &profiles, None);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -132,58 +128,8 @@ fn played(exe: &str) -> String {
     std::env::var("RUSTYSTEEL_PLAYS").ok().filter(|_| test).unwrap_or_else(|| exe.into())
 }
 
-/// How sound gets to the user, which decides what has to be recorded so that nothing is in a clip twice.
-struct Heard {
-    /// Channel by file name in small letters
-    routes: std::collections::BTreeMap<String, u32>,
-    /// All of it goes through RustySteel.
-    enabled: bool,
-}
-
-const MEDIA: u32 = 4;
-const AUX: u32 = 5;
-/// Number, name and device of the channels
-const CHANNELS: [(u32, &str, &str); 4] = [
-    (1, "Game", "SteelSeries Sonar - Gaming"),
-    (3, "Chat", "SteelSeries Sonar - Chat"),
-    (MEDIA, "Media", "SteelSeries Sonar - Media"),
-    (AUX, "Aux", "SteelSeries Sonar - Aux"),
-];
-const SONAR: &str = "SteelSeriesSonar.exe";
-
-impl Heard {
-    fn on(&self, exe: &str) -> Option<u32> {
-        let file = exe.rsplit('\\').next().unwrap_or_default();
-        self.routes.get(&file.to_lowercase()).copied()
-    }
-
-    /// The tracks of a clip beside the microphone. `game` is the number and the file of the program that is played.
-    fn tracks(&self, cfg: &Capture, game: Option<(u32, &str)>, sonar: bool) -> Vec<(&'static str, audio::Source)> {
-        let Some((pid, exe)) = game else {
-            // The programs play into the channels, and the mixer plays that again. All of what is heard would have both.
-            return if self.enabled || sonar {
-                CHANNELS.map(|(_, name, device)| (name, audio::Source::Channel(device))).into()
-            } else {
-                vec![
-                    ("Game", audio::Source::Rest(cfg.chat_apps.clone())),
-                    ("Chat", audio::Source::Named(cfg.chat_apps.clone())),
-                ]
-            };
-        };
-        // A chat program on one of the other two channels is recorded there. A game is not, so then its channel is left out.
-        let other = |exe: &str| self.on(exe).filter(|c| cfg.media && [MEDIA, AUX].contains(c));
-        let chat = cfg.chat_apps.iter().filter(|c| other(c).is_none()).cloned().collect();
-        let mut all = vec![("Game", audio::Source::Process(pid)), ("Chat", audio::Source::Named(chat))];
-        if cfg.media {
-            let free = CHANNELS[2..].iter().filter(|c| other(exe) != Some(c.0));
-            all.extend(free.map(|(_, name, device)| (*name, audio::Source::Channel(device))));
-        }
-        all
-    }
-}
-
 /// Records a game, or the screen until a game starts.
-fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], heard: &Heard, game: Option<game::Game>) -> io::Result<()> {
+fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<game::Game>) -> io::Result<()> {
     let name = game.as_ref().map_or("Desktop", |g| &g.name).to_string();
     log!("recording {name}, pid {}", game.as_ref().map_or(0, |g| g.pid));
     // SAFETY: called once, before any other Media Foundation call.
@@ -198,10 +144,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], heard: &Heard, g
     // Sound is kept longer: a clip starts up to one key frame interval early, and is copied a moment after the request.
     let new_ring = |extra: i64| Arc::new(Mutex::new(Ring::new(keep + longer + extra * clock::SECOND)));
 
-    let sonar = rustysteel_common::processes::root(&[SONAR.into()]).is_some();
-    let mut sources = heard.tracks(cfg, game.as_ref().map(|g| (g.pid, g.exe.as_str())), sonar);
+    let mut sources = places::follow(cfg, game.as_ref().map(|g| g.pid), &stop);
     if cfg.microphone {
-        sources.push(("Mic", audio::Source::Microphone));
+        sources.push(("Mic", audio::shared(audio::Source::Microphone)));
     }
     let mut sound = vec![];
     for (name, source) in sources {
@@ -249,7 +194,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], heard: &Heard, g
     });
 
     // Another program may hold a key, and may let go of it later.
-    let mut keys_left = vec![(SAVE, cfg.save_hotkey.clone()), (MIC, cfg.mic_hotkey.clone())];
+    let all_keys = || vec![(SAVE, cfg.save_hotkey.clone()), (MIC, cfg.mic_hotkey.clone())];
+    let mut keys_left = all_keys();
     register(&mut keys_left);
     // A message on the screen takes the place of the one before, so that of the start gives way to warnings.
     let mut warned = !keys_left.is_empty();
@@ -307,6 +253,11 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], heard: &Heard, g
                 log!("auto-clipping is {}", if a.enabled { "on" } else { "off" });
                 (auto, review) = (a, r);
             }
+            Ok(Response::Keys { free }) => {
+                release();
+                keys_left = if free { vec![] } else { all_keys() };
+                register(&mut keys_left);
+            }
             Ok(_) => {}
             Err(e) => break Err(e),
         }
@@ -344,6 +295,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], heard: &Heard, g
                         kind: ty.clone(),
                         picture: picture.clone(),
                         sound: sound.clone(),
+                        desktop: game.is_none(),
                     };
                     let (folder, name) = (folder.clone(), name.clone());
                     let title = plan.as_ref().map(|p| p.title.clone());
@@ -446,6 +398,14 @@ fn register(keys: &mut Vec<(usize, String)>) {
     });
 }
 
+/// Lets go of the hotkeys, so that the window can hear them.
+fn release() {
+    for id in [SAVE, MIC] {
+        // SAFETY: it only fails when this thread does not have the key.
+        let _ = unsafe { UnregisterHotKey(None, id as i32) };
+    }
+}
+
 /// A clip that is being written, and why when it was not asked for
 struct Save {
     thread: std::thread::JoinHandle<Result<Saved, String>>,
@@ -509,8 +469,8 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
         .filter_map(|(name, ring)| {
             let mut blocks = lock(ring, start - around);
             blocks.retain(|p| p.time < end + around);
-            // Hardly anybody uses this channel, and an empty track would only be in the way.
-            if *name == "Aux" && blocks.iter().all(|p| p.data.is_empty()) {
+            // Hardly anybody uses this channel, and an empty track would only be in the way. On the desktop it may have no source at all.
+            if (*name == "Aux" || *name == "Media" && tracks.desktop) && blocks.iter().all(|p| p.data.is_empty()) {
                 return None;
             }
             let encoder = named("sound", move || {
@@ -600,34 +560,6 @@ fn clip_folder(cfg: &Capture) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn no_sound_is_on_two_tracks() {
-        use audio::Source::{Named, Process};
-        let cfg = Capture {
-            chat_apps: vec!["Discord.exe".into(), "ts3.exe".into()],
-            media: true,
-            ..Capture::default()
-        };
-        let heard = |routes: &[(&str, u32)], enabled| Heard {
-            routes: routes.iter().map(|(exe, n)| (exe.to_string(), *n)).collect(),
-            enabled,
-        };
-        let names = |t: &[(&'static str, audio::Source)]| t.iter().map(|t| t.0).collect::<Vec<_>>();
-        let game = Some((7, r"C:\Games\My Game.exe"));
-        let all = heard(&[("discord.exe", 3)], true).tracks(&cfg, game, false);
-        assert_eq!(names(&all), ["Game", "Chat", "Media", "Aux"]);
-        assert_eq!((&all[0].1, &all[1].1), (&Process(7), &Named(cfg.chat_apps.clone())));
-        let moved = heard(&[("discord.exe", AUX), ("my game.exe", MEDIA)], true).tracks(&cfg, game, false);
-        assert_eq!(names(&moved), ["Game", "Chat", "Aux"]);
-        assert_eq!(moved[1].1, Named(vec!["ts3.exe".into()]));
-        // The desktop
-        for all in [heard(&[], true).tracks(&cfg, None, false), heard(&[], false).tracks(&cfg, None, true)] {
-            assert_eq!(names(&all), ["Game", "Chat", "Media", "Aux"]);
-            assert_eq!(all[0].1, audio::Source::Channel("SteelSeries Sonar - Gaming"));
-        }
-        assert_eq!(names(&heard(&[], false).tracks(&cfg, None, false)), ["Game", "Chat"]);
-    }
 
     #[test]
     fn two_clips_of_the_same_second_get_two_names() {

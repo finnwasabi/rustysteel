@@ -311,15 +311,23 @@ function taken(keys, set) {
   const before = hotkeys(state.config).filter(same);
   return keys && hotkeys(next).filter(same).length > before.length ? before[0]?.[0] : undefined;
 }
+/// The field that waits for keys. Those that RustySteel has already would act instead of coming here, so it lets go of them for that time.
+let waits, timer, last = Promise.resolve();
+function listen(field, on) {
+  if (!on && waits !== field) return; // another field waits by now
+  waits = on ? field : undefined;
+  // One after the other, or an old `false` could come last.
+  const tell = () => last = last.then(() => ask({ type: 'free_keys', on: !!waits })).catch(() => {});
+  clearInterval(timer);
+  if (on) timer = setInterval(() => field.isConnected ? tell() : listen(field, false), 1000);
+  tell();
+}
 /// Shows a hotkey, and takes a new one while it has the focus.
 export function hotkey(label, get, set) {
   const i = make('input', { type: 'text', readOnly: true, className: 'keys', ariaLabel: label, title: 'Click, then press the keys. Backspace clears it.' });
   i.show = () => { if (i !== document.activeElement) i.value = readable(get()).join('+') || 'None'; };
-  // Keys that RustySteel has already would act instead of coming here, so it lets go of them for that time.
-  let timer;
-  const free = on => { ask({ type: 'free_keys', on }).catch(() => {}); clearInterval(timer); timer = on && setInterval(() => i.isConnected ? free(true) : free(false), 1000); };
-  i.onfocus = () => { i.value = 'Press the keys'; free(true); };
-  i.onblur = () => { free(false); i.show(); };
+  i.onfocus = () => { i.value = 'Press the keys'; listen(i, true); };
+  i.onblur = () => { listen(i, false); i.show(); };
   i.onkeydown = e => {
     if (e.key === 'Tab') return;
     e.preventDefault();

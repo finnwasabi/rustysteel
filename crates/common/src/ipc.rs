@@ -218,6 +218,10 @@ pub enum Response {
     Stop,
     /// Answer to `Poll`: write the clip now.
     SaveClip,
+    /// Answer to `Poll`: the hotkeys are to be let go, or to be taken again.
+    Keys {
+        free: bool,
+    },
     /// Answer to `Poll`: settings that a running recording takes over without starting again
     Rules {
         auto: AutoClip,

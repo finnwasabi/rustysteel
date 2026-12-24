@@ -2416,6 +2416,7 @@ dependencies = [
 name = "rustysteel-capture"
 version = "0.4.0"
 dependencies = [
+ "rustysteel-audio",
  "rustysteel-common",
  "rustysteel-media",
  "serde_json",

@@ -62,6 +62,15 @@ pub enum Source {
     Rest(Vec<String>),
     /// Everything on the virtual channel with this name
     Channel(&'static str),
+    /// Its sound is on another track.
+    Nothing,
+}
+
+/// The source of a track, which can become another one at any time
+pub type Shared = Arc<Mutex<Source>>;
+
+pub fn shared(s: Source) -> Shared {
+    Arc::new(Mutex::new(s))
 }
 
 /// Adapter of the virtual channels
@@ -91,7 +100,7 @@ fn place(written: i64, at: i64) -> Step {
     }
 }
 
-pub fn start(name: &'static str, source: Source, ring: Arc<Mutex<Ring>>, stop: Arc<AtomicBool>) {
+pub fn start(name: &'static str, source: Shared, ring: Arc<Mutex<Ring>>, stop: Arc<AtomicBool>) {
     crate::named(name, move || {
         // SAFETY: COM is started for this thread and stays up until it ends.
         // It has little to do, but a busy game must not hold it up, or sound is lost.
@@ -99,7 +108,7 @@ pub fn start(name: &'static str, source: Source, ring: Arc<Mutex<Ring>>, stop: A
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         }
-        run(name, source, &ring, &stop);
+        run(name, &source, &ring, &stop);
     });
 }
 
@@ -136,7 +145,7 @@ pub fn encode(blocks: &[Packet]) -> Result<(media::Type, Vec<Packet>)> {
     Ok((media::Type(ty), out))
 }
 
-fn run(name: &str, source: Source, ring: &Mutex<Ring>, stop: &AtomicBool) {
+fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool) {
     let origin = clock::now();
     let frames_at = |t: i64| (t - origin) * RATE / clock::SECOND;
     let mut written = 0i64;
@@ -144,8 +153,15 @@ fn run(name: &str, source: Source, ring: &Mutex<Ring>, stop: &AtomicBool) {
     let mut input: Option<Input> = None;
     let mut retry = Instant::now();
     let mut said = String::new();
-    let mic = matches!(source, Source::Microphone);
+    let mut source = Source::Nothing;
     while !stop.load(Relaxed) {
+        let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+        if *wanted != source {
+            source = wanted.clone();
+            (input, retry) = (None, Instant::now());
+        }
+        drop(wanted);
+        let mic = source == Source::Microphone;
         // After a sleep of the PC, what was missed is not made up for.
         let now = frames_at(clock::now());
         if now - written - pcm.len() as i64 > ASLEEP {
@@ -250,6 +266,7 @@ impl Input {
             },
             Source::Rest(names) => Some(processes::root(names).unwrap_or_else(std::process::id)),
             Source::Microphone | Source::Channel(_) => None,
+            Source::Nothing => return Ok(None),
         };
         let left_out = match source {
             Source::Rest(names) if process == Some(std::process::id()) => names.clone(),

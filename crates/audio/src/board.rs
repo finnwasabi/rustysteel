@@ -242,27 +242,33 @@ impl Drop for Board {
     }
 }
 
+/// Devices in a row that may fail before the sounds end
+const TRIES: u32 = 10;
+
 /// Plays to the user until nothing is left, always on the device that is the right one then.
 fn listen(shared: &Shared) -> Result<()> {
     let _com = Com::new()?;
     let mut watch = device::Watch::new()?;
     let pick = || -> Result<Option<String>> { Ok(device::pick(&device::list()?, &lock(&shared.outputs)).map(|d| d.id.clone())) };
-    shared.moved.store(false, Relaxed);
-    watch.changed();
-    let mut now = pick()?;
-    while let Some(id) = now {
-        let mut next = None;
+    let mut failed = 0;
+    loop {
+        shared.moved.store(false, Relaxed);
+        watch.changed();
+        let Some(id) = pick()? else { break };
         let done = listen_on(shared, &id, || {
-            if !(shared.moved.swap(false, Relaxed) | watch.changed()) {
-                return Ok(false);
+            // The device plays on when Windows has no answer. Without a device at all the next round ends this.
+            shared.moved.swap(false, Relaxed) | watch.changed() && pick().is_ok_and(|next| next.as_ref() != Some(&id))
+        });
+        match done {
+            Ok(true) => return Ok(()),
+            Ok(false) => failed = 0,
+            // A device that was unplugged, or one that is not ready yet
+            Err(e) if failed == TRIES => return Err(e),
+            Err(_) => {
+                failed += 1;
+                std::thread::sleep(Duration::from_millis(100));
             }
-            next = pick()?;
-            Ok(next.as_ref() != Some(&id))
-        })?;
-        if done {
-            return Ok(());
         }
-        now = next;
     }
     let mut runs = lock(&shared.runs);
     shared.own.clear();
@@ -271,7 +277,7 @@ fn listen(shared: &Shared) -> Result<()> {
 }
 
 /// The same on one device. False when `moved` said that it has to be another one from now on.
-fn listen_on(shared: &Shared, id: &str, mut moved: impl FnMut() -> Result<bool>) -> Result<bool> {
+fn listen_on(shared: &Shared, id: &str, mut moved: impl FnMut() -> bool) -> Result<bool> {
     let c = client(id)?;
     // SAFETY: the format lives through the call, the client is initialised once, and each buffer has as many frames as asked for and
     // is not used after its release.
@@ -307,15 +313,16 @@ fn listen_on(shared: &Shared, id: &str, mut moved: impl FnMut() -> Result<bool>)
             if shared.stop.load(Relaxed) {
                 break;
             }
-            if moved()? {
-                c.Stop()?;
+            if moved() {
+                let _ = c.Stop();
                 return Ok(false);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         // The last of it is still on its way.
         std::thread::sleep(Duration::from_millis(LEAD as u64 * 1000 / RATE as u64));
-        c.Stop()?;
+        // Another thread may play by now, so an error must not end anything.
+        let _ = c.Stop();
     }
     Ok(true)
 }
