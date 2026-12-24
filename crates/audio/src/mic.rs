@@ -9,7 +9,7 @@ use crate::{
     engine::{client, format, lock, quick, sane, Event, Priority, CONVERT, RATE},
     line::Line,
 };
-use rustysteel_common::log;
+use rustysteel_common::{log, named};
 use rustysteel_dsp::voice::{Mic as Chain, Plan};
 use std::{
     sync::{
@@ -118,7 +118,7 @@ impl Mic {
         let s = shared.clone();
         Self {
             shared,
-            supervisor: Some(std::thread::spawn(move || supervise(&s))),
+            supervisor: Some(named("microphone", move || supervise(&s))),
         }
     }
 
@@ -174,7 +174,7 @@ impl Mic {
             Test::Playing => {
                 s.playing.store(true, Relaxed);
                 let s = s.clone();
-                std::thread::spawn(move || {
+                named("microphone test", move || {
                     if let Err(e) = play(&s) {
                         log!("microphone test: {e}");
                     }
@@ -344,7 +344,7 @@ fn supervise(shared: &Arc<Shared>) {
                 log!("microphone: {} ({})", setup.input.name, setup.input.adapter);
                 *lock(&shared.input) = Some(setup.input.id.clone());
                 let (s, now) = (shared.clone(), setup.clone());
-                session = Some((setup, std::thread::spawn(move || run(&s, &now))));
+                session = Some((setup, named("microphone voice", move || run(&s, &now))));
             }
         }
         // A test cannot go on, and must not start by itself later. The reason stays for a while, or nobody would see it.

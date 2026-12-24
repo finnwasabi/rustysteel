@@ -301,7 +301,7 @@ impl Keeper {
         let (stop, aux) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(aux)));
         let elsewhere = Arc::new(AtomicBool::new(false));
         let (dir, s, a, e) = (dir.to_path_buf(), stop.clone(), aux.clone(), elsewhere.clone());
-        let thread = std::thread::spawn(move || {
+        let thread = rustysteel_common::named("channels", move || {
             if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a, &problem, &e)) {
                 log!("channels: {e}");
             }
@@ -372,7 +372,7 @@ pub fn test_speakers(channel: u32, stop: Arc<AtomicBool>) -> io::Result<()> {
         let _com = Com::new()?;
         endpoint(channel)?
     };
-    std::thread::spawn(move || {
+    rustysteel_common::named("speaker test", move || {
         let played = Com::new().and_then(|_com| tones::play(&id, tones::QUIET, &stop));
         if let Err(e) = played {
             log!("speaker test: {e}");

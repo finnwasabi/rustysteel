@@ -1,6 +1,6 @@
 //! The small panel over everything else that shows a volume change or a saved clip. It takes no clicks and no focus,
 //! and its window only exists while something is shown.
-use rustysteel_common::{config::General, log};
+use rustysteel_common::{config::General, log, named};
 use std::{
     sync::{
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
@@ -53,7 +53,7 @@ pub fn show(note: Note, look: &General) {
     };
     let line = LINE.get_or_init(|| {
         let (tx, rx) = channel();
-        std::thread::spawn(move || run(&rx));
+        named("overlay", move || run(&rx));
         Mutex::new(tx)
     });
     let _ = line.lock().unwrap_or_else(|e| e.into_inner()).send(Shown {

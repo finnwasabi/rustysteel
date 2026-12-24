@@ -1,6 +1,9 @@
 //! Volumes and levels for the mixer page. They are sent to the page as they change, so that it never has to ask, and only while
 //! somebody can see them.
-use rustysteel_common::ipc::{connect, pipe_name, Conn, Request, Response, Strip};
+use rustysteel_common::{
+    ipc::{connect, pipe_name, Conn, Request, Response, Strip},
+    named,
+};
 use std::{
     sync::atomic::{AtomicU32, Ordering::Relaxed},
     thread::sleep,
@@ -33,7 +36,7 @@ pub struct Turn(AtomicU32);
 #[tauri::command]
 pub fn levels(window: WebviewWindow, turn: tauri::State<Turn>, to: Channel<Vec<Strip>>) {
     let mine = turn.0.fetch_add(1, Relaxed) + 1;
-    std::thread::spawn(move || run(&window, &to, || window.state::<Turn>().0.load(Relaxed) == mine));
+    named("levels", move || run(&window, &to, || window.state::<Turn>().0.load(Relaxed) == mine));
 }
 
 /// Nobody looks at the mixer any more.

@@ -19,7 +19,7 @@ use rustysteel_common::{
     config::Config,
     data_dir, instance,
     ipc::{connect, pipe_name, Request, Server},
-    log, logging,
+    log, logging, named,
     single::Single,
 };
 use std::{
@@ -117,7 +117,7 @@ fn main() {
         log!("autostart: {e}");
     }
     let copy = dir.clone();
-    std::thread::spawn(move || match rustysteel_audio::driver::keep(&copy) {
+    named("driver copy", move || match rustysteel_audio::driver::keep(&copy) {
         Ok(true) => log!("kept a copy of the driver of the channels"),
         Ok(false) => {}
         Err(e) => log!("no copy of the driver: {e}"),

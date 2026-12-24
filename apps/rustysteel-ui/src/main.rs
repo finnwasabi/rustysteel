@@ -11,7 +11,7 @@ use library::{Details, Library, Listing, Patch};
 use rustysteel_common::{
     clips, data_dir, instance,
     ipc::{connect, pipe_name, Conn, Request, Response, Role},
-    log, logging,
+    log, logging, named,
     single::Single,
 };
 use std::{
@@ -307,7 +307,7 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
 fn farewell(window: &WebviewWindow) {
     let _ = window.eval("dispatchEvent(new Event('closing'))");
     let window = window.clone();
-    std::thread::spawn(move || {
+    named("farewell", move || {
         std::thread::sleep(Duration::from_millis(1500));
         let _ = window.destroy();
     });
@@ -329,7 +329,7 @@ fn main() {
         }
         return;
     }
-    std::thread::spawn(editor::tidy);
+    named("tidy", editor::tidy);
     let r = tauri::Builder::default()
         .manage(Link(Mutex::new(None)))
         .manage(Library::default())
@@ -360,7 +360,7 @@ fn main() {
         })
         .register_asynchronous_uri_scheme_protocol("clip", |context, request, responder| {
             let app = context.app_handle().clone();
-            std::thread::spawn(move || responder.respond(app.state::<Library>().serve(&request)));
+            named("clip", move || responder.respond(app.state::<Library>().serve(&request)));
         })
         .invoke_handler(tauri::generate_handler![
             ask,

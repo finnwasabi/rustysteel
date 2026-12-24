@@ -15,6 +15,14 @@ use std::{
     time::Duration,
 };
 
+/// Starts a thread. Names show up in debuggers and in Process Explorer.
+pub fn named<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .expect("Windows has no thread left")
+}
+
 /// Suffix that keeps a test run apart from the installed app (pipe, mutex, autostart entry).
 pub fn instance() -> String {
     std::env::var("RUSTYSTEEL_INSTANCE").map(|v| format!("-{v}")).unwrap_or_default()

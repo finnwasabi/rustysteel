@@ -361,7 +361,7 @@ impl Graphics {
         let rt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dev.cast::<IDXGIDevice>()?)?.cast()? };
         let (rt, target) = (Parcel(rt), *target);
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        crate::named("capture start", move || {
             // SAFETY: COM for this thread, never ended, because the session goes on after it.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             // SAFETY: everything in there is free threaded.

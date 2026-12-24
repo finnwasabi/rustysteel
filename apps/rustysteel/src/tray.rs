@@ -6,7 +6,7 @@ use crate::{
 };
 use rustysteel_common::{
     config::{Config, General},
-    hotkey, log,
+    hotkey, log, named,
 };
 use std::{
     cell::RefCell,
@@ -243,10 +243,10 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     _ if wp.0 == RECORD || wp.0 == DESKTOP => app.flip_recording(wp.0 == DESKTOP),
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
                     // Away from the message loop: looking for devices can take a moment.
-                    _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(0, wp.0 == NEXT_OUTPUT))),
+                    _ if wp.0 >= NEXT_OUTPUT => drop(named("next output", move || app.next_output(0, wp.0 == NEXT_OUTPUT))),
                     _ if wp.0 >= DEVICES => {
                         let at = wp.0 - DEVICES;
-                        drop(std::thread::spawn(move || app.next_output(at as u32 / 2, at.is_multiple_of(2))))
+                        drop(named("next output", move || app.next_output(at as u32 / 2, at.is_multiple_of(2))))
                     }
                     MUTE => app.toggle(channel),
                     n => app.turn(channel, n == UP),
@@ -270,7 +270,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 log!("Windows is shutting down");
                 app.stop();
                 // On another thread, because this one is not ready for the calls in there.
-                let _ = std::thread::spawn(move || {
+                let _ = named("farewell", move || {
                     app.stop_sound();
                     app.save_volume();
                 })
@@ -393,7 +393,7 @@ fn profile(app: Arc<App>, number: usize) {
             None => return,
         },
     };
-    std::thread::spawn(move || {
+    named("profile", move || {
         if let Err(e) = app.use_profile(&exe, true) {
             log!("profile: {e}");
         }

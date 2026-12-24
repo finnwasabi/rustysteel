@@ -6,7 +6,7 @@ use crate::{
     device::{self, Choice, Com, Device, Programs, Slider},
     mix::{Source, LEAD, PACKET, SPARE},
 };
-use rustysteel_common::log;
+use rustysteel_common::{log, named};
 use rustysteel_dsp::{
     chain::Plan,
     level::Limiter,
@@ -135,7 +135,7 @@ impl Engine {
         let s = shared.clone();
         Self {
             shared,
-            supervisor: Some(std::thread::spawn(move || supervise(&s))),
+            supervisor: Some(named("sound", move || supervise(&s))),
             kept: Mutex::new(kept),
         }
     }
@@ -225,7 +225,7 @@ impl Session {
             missing,
             again: Instant::now() + SLOWEST,
             stop,
-            thread: std::thread::spawn(move || run(&s, &now, &end, &out, &q)),
+            thread: named("sound output", move || run(&s, &now, &end, &out, &q)),
             born: Instant::now(),
             queue,
             logged: LEAD as u32,
@@ -834,8 +834,9 @@ impl Nap {
     }
 
     fn until(&self, event: &Event) {
-        let due = -(Self::LIMIT.as_nanos() as i64 / 100); // negative: from now on
-                                                          // SAFETY: both handles are open, and the time lives through the call.
+        // Negative means from now on.
+        let due = -(Self::LIMIT.as_nanos() as i64 / 100);
+        // SAFETY: both handles are open, and the time lives through the call.
         unsafe {
             if SetWaitableTimer(self.0, &due, 0, None, None, false).is_ok() {
                 WaitForMultipleObjects(&[event.0, self.0], false, 100);
