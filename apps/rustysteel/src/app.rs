@@ -14,7 +14,7 @@ use rustysteel_common::{
     clips,
     config::{self, Config},
     ipc::{Conn, MicAction, Request, Response, Role, Server, Status},
-    log,
+    log, processes,
 };
 use std::{
     path::{Path, PathBuf},
@@ -837,7 +837,7 @@ impl App {
     /// Shows the clips of a match. Some games close their window and open another one, so this waits until the game itself is gone.
     fn game_over(&self, pid: u32) {
         let until = Instant::now() + MAX_DELAY;
-        while switcher::exists(pid) {
+        while processes::exists(pid) {
             if Instant::now() > until || self.stopping.load(SeqCst) {
                 return;
             }

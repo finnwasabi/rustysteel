@@ -1,5 +1,5 @@
 //! Which channel each program plays on, and keeping it there.
-use crate::{programs, sound, switcher};
+use crate::{programs, sound};
 use rustysteel_audio::{
     device::{self, Com, Watch},
     mic, presets,
@@ -7,7 +7,7 @@ use rustysteel_audio::{
 };
 use rustysteel_common::{
     ipc::{AppEntry, Response},
-    log,
+    log, processes,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -115,7 +115,7 @@ pub fn apps() -> io::Result<Response> {
 /// Moves a program that runs, and answers how many of its processes followed. COM must be ready on this thread.
 fn send(router: &Router, exe: &str, device: Option<&str>) -> usize {
     let mut pids = vec![];
-    switcher::processes(|name, pid| {
+    processes::each(|name, pid| {
         if name.eq_ignore_ascii_case(exe) {
             pids.push(pid);
         }
@@ -191,7 +191,7 @@ impl Keeper {
             return;
         }
         let mut here = vec![];
-        switcher::processes(|name, pid| {
+        processes::each(|name, pid| {
             if let Some(channel) = routes.get(&name.to_lowercase()).filter(|c| **c != presets::MIC) {
                 here.push((pid, *channel));
             }
@@ -203,6 +203,10 @@ impl Keeper {
         }
         for (pid, channel) in here {
             let Some(path) = programs::path(pid) else { continue };
+            // The number may belong to another program by now.
+            if routes.get(&file(&path)) != Some(&channel) {
+                continue;
+            }
             let Some(device) = self.due(&path, channel).cloned() else { continue };
             let moved = Router::new().and_then(|r| {
                 if r.device(pid)?.as_ref() != Some(&device) {

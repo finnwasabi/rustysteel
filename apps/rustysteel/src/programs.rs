@@ -1,16 +1,13 @@
 //! What a running program calls itself.
+pub use rustysteel_common::processes::path;
 use std::{
     collections::HashMap,
     path::Path,
     sync::{Mutex, OnceLock},
 };
 use windows::{
-    core::{HSTRING, PWSTR},
-    Win32::{
-        Foundation::CloseHandle,
-        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
-        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
-    },
+    core::HSTRING,
+    Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
 };
 
 /// `Google Chrome` for `chrome.exe`. The file is only read the first time.
@@ -25,19 +22,6 @@ pub fn name(pid: u32) -> Option<String> {
     let name = description(&path).filter(|d| !d.is_empty()).unwrap_or_else(stem);
     known.insert(path, name.clone());
     Some(name)
-}
-
-pub fn path(pid: u32) -> Option<String> {
-    let mut b = [0u16; 1024];
-    let mut n = b.len() as u32;
-    // SAFETY: the buffer and its length belong together, and the handle is closed here.
-    unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
-        let _ = CloseHandle(p);
-        r.ok()?;
-    }
-    Some(String::from_utf16_lossy(&b[..n as usize]))
 }
 
 /// The file description, in the first language that the file has.

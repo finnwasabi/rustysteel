@@ -11,7 +11,7 @@ use rustysteel_common::{
     config,
     games::Game,
     ipc::{self, MicAction, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
-    log,
+    log, processes,
 };
 use rustysteel_dsp::{
     chain::{surround_settings, Plan},
@@ -224,6 +224,7 @@ pub fn give_back(dir: &Path) {
         Ok(n) => log!("Sonar's effect is back on {n} channels"),
         Err(e) => log!("Sonar's effect did not come back: {e}"),
     }
+    processes::doubt(); // rare, and a wrong answer hides channels that are in use
     match takeover::hide(dir, switcher::sonar_runs()) {
         Ok(n) => log!("hid {n} channels again"),
         Err(e) => log!("cannot hide the channels again: {e}"),

@@ -5,7 +5,7 @@ use crate::{
     clock, media,
     ring::{Packet, Ring},
 };
-use rustysteel_common::log;
+use rustysteel_common::{log, processes};
 use rustysteel_media::sound::SteadyEncoder;
 use std::{
     collections::VecDeque,
@@ -20,11 +20,9 @@ use windows::{
     core::{implement, Interface, Ref, Result, HRESULT},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
-        Foundation::CloseHandle,
         Media::Audio::{Endpoints::IAudioEndpointVolume, *},
         System::{
             Com::{StructuredStorage::*, *},
-            Diagnostics::ToolHelp::*,
             Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL},
             Variant::VT_BLOB,
         },
@@ -246,11 +244,11 @@ impl Input {
             // Opening a process that has ended works, but stays silent.
             Source::Process(p) if crate::game::process_path(*p).is_none() => return Ok(None),
             Source::Process(p) => Some(*p),
-            Source::Named(names) => match root_process(names)? {
+            Source::Named(names) => match processes::root(names) {
                 Some(p) => Some(p),
                 None => return Ok(None),
             },
-            Source::Rest(names) => Some(root_process(names)?.unwrap_or_else(std::process::id)),
+            Source::Rest(names) => Some(processes::root(names).unwrap_or_else(std::process::id)),
             Source::Microphone | Source::Channel(_) => None,
         };
         let left_out = match source {
@@ -325,7 +323,7 @@ impl Input {
         self.asked = Instant::now();
         self.process.is_some_and(|p| crate::game::process_path(p).is_none())
             || self.device.is_some() && microphone().and_then(|d| name(&d)).is_ok_and(|now| Some(now) != self.device)
-            || !self.left_out.is_empty() && matches!(root_process(&self.left_out), Ok(Some(_)))
+            || !self.left_out.is_empty() && processes::root(&self.left_out).is_some()
     }
 
     /// Hands over one packet: samples, silent flag, frame count, time of the first frame. False when there is none.
@@ -489,34 +487,6 @@ fn name(d: &IMMDevice) -> Result<String> {
         CoTaskMemFree(Some(p.0.cast()));
         Ok(id)
     }
-}
-
-/// The oldest ancestor that still has one of the names, because apps like Discord run many processes.
-fn root_process(names: &[String]) -> Result<Option<u32>> {
-    let mut found = vec![];
-    // SAFETY: dwSize is set as required, and the snapshot is closed here.
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
-        let mut e = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(snap, &mut e).is_ok();
-        while more {
-            let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-            let exe = String::from_utf16_lossy(&e.szExeFile[..len]);
-            if let Some(rank) = names.iter().position(|n| n.eq_ignore_ascii_case(&exe)) {
-                found.push((e.th32ProcessID, e.th32ParentProcessID, rank));
-            }
-            more = Process32NextW(snap, &mut e).is_ok();
-        }
-        let _ = CloseHandle(snap);
-    }
-    Ok(found
-        .iter()
-        .filter(|(_, parent, _)| !found.iter().any(|(id, ..)| id == parent))
-        .min_by_key(|(.., rank)| *rank)
-        .map(|(id, ..)| *id))
 }
 
 #[implement(IActivateAudioInterfaceCompletionHandler)]
