@@ -1,7 +1,7 @@
 //! The clips on disk. Titles and stars are kept in `clips.json` beside the settings, the clips themselves are not changed.
 use crate::editor;
 use rustysteel_common::{
-    clips::{self, Note, Share},
+    clips::{self, Mark, Note, Share},
     config::{self, Capture},
     data_dir, log,
 };
@@ -51,6 +51,7 @@ pub struct Patch {
     trimmed: Option<bool>,
     /// A site to add to `shared`
     shared: Option<String>,
+    marks: Option<Vec<Mark>>,
     edit: Option<serde_json::Value>,
 }
 
@@ -146,6 +147,7 @@ pub fn annotate(path: &Path, what: Patch) -> io::Result<()> {
         note.starred = what.starred.unwrap_or(note.starred);
         note.trimmed = what.trimmed.unwrap_or(note.trimmed);
         note.tags = what.tags.unwrap_or(std::mem::take(&mut note.tags));
+        note.marks = what.marks.unwrap_or(std::mem::take(&mut note.marks));
         note.edit = what.edit.unwrap_or(std::mem::take(&mut note.edit));
         if note.edit.as_object().is_some_and(|e| e.is_empty()) {
             note.edit = serde_json::Value::Null;

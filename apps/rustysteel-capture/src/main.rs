@@ -14,9 +14,10 @@ mod source;
 mod valorant;
 mod video;
 
-use events::{Director, Plan, Title};
+use events::{Director, Plan, Recent, Title};
 use ring::Ring;
 use rustysteel_common::{
+    clips::Mark,
     config::Capture,
     data_dir,
     games::Game as Profile,
@@ -62,6 +63,8 @@ const STUCK_ALONE: u32 = 3;
 const SETTLED: u32 = 5;
 /// Whoever sees the game close and presses the hotkey then still gets a clip.
 const LINGER: Duration = Duration::from_millis(500);
+/// Longest time to write a clip, for as long as its events are kept
+const LATE: i64 = 30 * clock::SECOND;
 /// Longest wait for Windows to end what belongs to this process anyway
 const PARTING: Duration = Duration::from_millis(300);
 
@@ -130,9 +133,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let stop = Arc::new(AtomicBool::new(false));
     let keep = cfg.clip_seconds as i64 * clock::SECOND;
     let title = game.as_ref().and_then(|g| Title::of(&played(&g.exe)));
-    // Both can change while this records. The game is only watched while somebody wants to know.
+    // Both can change while this records. The game is watched anyway, because clips saved by key say what is in them too.
     let (mut auto, mut review) = (cfg.auto.clone(), cfg.review);
-    let wanted = Arc::new(AtomicBool::new(auto.enabled));
     // An automatic clip is written some time after its last picture.
     let longer = if title.is_some() { events::WAIT } else { 0 };
     // Sound is kept longer: a clip starts up to one key frame interval early, and is copied a moment after the request.
@@ -167,12 +169,12 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             named("look", move || eye::read(&looks, &tell));
         }
         Some(Title::League) => {
-            let (stop, wanted) = (stop.clone(), wanted.clone());
-            named("events", move || league::watch(&stop, &wanted, &tell));
+            let stop = stop.clone();
+            named("events", move || league::watch(&stop, &tell));
         }
         None => {}
     }
-    let mut director = title.map(|t| Director::new(t, keep));
+    let mut watching = title.map(|t| (Director::new(t, keep), Recent::new(t, keep + longer + LATE)));
 
     let picture = new_ring(1);
     let beat = Arc::new(AtomicU32::new(0));
@@ -188,7 +190,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         stop: stop.clone(),
         beat: beat.clone(),
         ready,
-        look: look.map(|to| (to, wanted.clone())),
+        look,
     };
     let video = named("picture", move || {
         // SAFETY: COM for this thread.
@@ -254,7 +256,6 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             Ok(Response::Rules { auto: a, review: r }) => {
                 log!("auto-clipping is {}", if a.enabled { "on" } else { "off" });
                 (auto, review) = (a, r);
-                wanted.store(auto.enabled, Relaxed);
             }
             Ok(_) => {}
             Err(e) => break Err(e),
@@ -279,9 +280,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             }
             over = Some(Instant::now());
         }
-        if let Some(d) = &mut director {
+        if let Some((d, recent)) = &mut watching {
             for e in happened.try_iter() {
                 plans.extend(d.add(&e, &auto).map(Some));
+                recent.add(e);
             }
             plans.extend(d.ready(if over.is_some() { i64::MAX } else { clock::now() }).map(Some));
         }
@@ -300,11 +302,11 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                     let thread = named("save", move || save_clip(&tracks, keep, span, &folder, &name));
                     saves.push(Save { thread, title });
                 }
-                None => report(main, Err("the recording has only just started".into()), None)?,
+                None => report(main, Err("the recording has only just started".into()), None, vec![])?,
             }
         }
         while let Some(i) = saves.iter().position(|s| s.thread.is_finished()) {
-            finish(main, saves.swap_remove(i))?;
+            finish(main, saves.swap_remove(i), &watching)?;
         }
         if let Some(since) = over {
             if saves.is_empty() && (stopped || since.elapsed() > LINGER) {
@@ -336,7 +338,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let gone = target.gone();
     stop.store(true, Relaxed);
     for s in saves {
-        let _ = finish(main, s);
+        let _ = finish(main, s, &watching);
     }
     if !clipped.is_empty() && !review {
         let _ = main.ask(&Request::Tell {
@@ -404,18 +406,26 @@ pub fn named<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'stat
 
 /// A clip that is being written, and why when it was not asked for
 struct Save {
-    thread: std::thread::JoinHandle<Result<String, String>>,
+    thread: std::thread::JoinHandle<Result<Saved, String>>,
     title: Option<String>,
 }
 
-fn finish(main: &mut Conn, save: Save) -> io::Result<()> {
+/// Path, start and end
+type Saved = (String, i64, i64);
+
+/// Only now, and not when the clip was asked for, because what happens is read a moment after its picture.
+fn finish(main: &mut Conn, save: Save, watching: &Option<(Director, Recent)>) -> io::Result<()> {
     let result = save.thread.join().unwrap_or_else(|_| Err("the save crashed, see the log".into()));
-    report(main, result, save.title)
+    let marks = match (&result, watching) {
+        (Ok((_, start, end)), Some((_, recent))) => recent.marks(*start, *end),
+        _ => vec![],
+    };
+    report(main, result.map(|r| r.0), save.title, marks)
 }
 
-fn report(main: &mut Conn, result: Result<String, String>, title: Option<String>) -> io::Result<()> {
-    log!("save: {result:?}, {title:?}");
-    main.ask(&Request::ClipSaved { result, title }).map(|_| ())
+fn report(main: &mut Conn, result: Result<String, String>, title: Option<String>, marks: Vec<Mark>) -> io::Result<()> {
+    log!("save: {result:?}, {title:?}, {} marks", marks.len());
+    main.ask(&Request::ClipSaved { result, title, marks }).map(|_| ())
 }
 
 /// Waits for a hotkey, but no longer than this many milliseconds.
@@ -435,7 +445,7 @@ fn wait_for_keys(longest: u32) -> Vec<usize> {
 }
 
 /// Runs on its own thread. The rings are only locked while the packet list is copied. Without a `span` it is the last `keep`.
-fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path, game: &str) -> Result<String, String> {
+fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path, game: &str) -> Result<Saved, String> {
     let lock = |r: &Mutex<Ring>, start: i64| r.lock().unwrap_or_else(|e| e.into_inner()).since(start);
     let last = tracks
         .picture
@@ -490,7 +500,7 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
     })?;
     rustysteel_common::patiently(|| std::fs::rename(&part, &path)).map_err(|e| e.to_string())?;
     log!("{seconds:.2} s written");
-    Ok(path.display().to_string())
+    Ok((path.display().to_string(), start, end))
 }
 
 fn free_name(folder: &Path, game: &str) -> PathBuf {

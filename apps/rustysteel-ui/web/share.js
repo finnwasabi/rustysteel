@@ -104,7 +104,8 @@ export async function saveTrim(c) {
   if (!made) return;
   const from = e.from || 0, items = (e.items || []).map(i => ({ ...i, from: Math.max(0, i.from - from), to: Math.min(i.to - from, made.seconds) })).filter(i => i.to > i.from);
   const next = { ...e, items, from: 0, to: 0 };
-  await invoke('edit_clip', { id: made.id, what: { title: c.title ? `${c.title}, trimmed` : undefined, edit: isEdited(next) ? next : undefined } });
+  const marks = c.marks?.map(m => ({ ...m, time: m.time - from })).filter(m => m.time >= 0 && m.time < made.seconds);
+  await invoke('edit_clip', { id: made.id, what: { title: c.title ? `${c.title}, trimmed` : undefined, marks, edit: isEdited(next) ? next : undefined } });
   toast('Trim saved', `${clock(made.seconds)} as a new clip. The original stays as it is.`);
   await show();
   return made;

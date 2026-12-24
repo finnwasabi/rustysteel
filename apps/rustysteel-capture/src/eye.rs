@@ -7,11 +7,7 @@ use crate::{
     valorant,
 };
 use rustysteel_media::gpu::{self, Path, Scaler};
-use std::sync::{
-    atomic::{AtomicBool, Ordering::Relaxed},
-    mpsc::{Receiver, Sender, SyncSender},
-    Arc,
-};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use windows::{
     core::Result,
     Win32::{
@@ -25,8 +21,6 @@ pub struct Look {
     pub time: i64,
     pub data: Vec<u8>,
     pub width: usize,
-    /// Nobody looked for a while, so nothing from before counts.
-    pub anew: bool,
     /// `View::soft`
     pub soft: i32,
 }
@@ -46,8 +40,6 @@ pub struct Eye {
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
     to: SyncSender<Look>,
-    wanted: Arc<AtomicBool>,
-    anew: bool,
     way: Option<Way>,
     next: i64,
     /// When the copy that is on its way was taken
@@ -69,13 +61,11 @@ fn part(all: RECT) -> (RECT, u32, f32) {
 }
 
 impl Eye {
-    pub fn new(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, to: SyncSender<Look>, wanted: Arc<AtomicBool>) -> Self {
+    pub fn new(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, to: SyncSender<Look>) -> Self {
         Self {
             dev: dev.clone(),
             ctx: ctx.clone(),
             to,
-            wanted,
-            anew: true,
             way: None,
             next: 0,
             waiting: None,
@@ -85,10 +75,6 @@ impl Eye {
     /// # Safety
     /// Only on the thread that owns the device context.
     pub unsafe fn look(&mut self, scaler: &Scaler, image: &Image) -> Result<()> {
-        if !self.wanted.load(Relaxed) {
-            (self.anew, self.waiting) = (true, None);
-            return Ok(());
-        }
         if let (Some(time), Some(way)) = (self.waiting, &self.way) {
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             match self
@@ -106,14 +92,12 @@ impl Eye {
             self.ctx.Unmap(&way.copy, 0);
             self.waiting = None;
             // When the reader is behind, this look is left out.
-            let sent = self.to.try_send(Look {
+            let _ = self.to.try_send(Look {
                 time,
                 data,
                 width: way.width as usize,
-                anew: self.anew,
                 soft: way.soft,
             });
-            self.anew &= sent.is_err();
         }
         let now = clock::now();
         if self.waiting.is_some() || now < self.next {
@@ -173,9 +157,6 @@ impl Eye {
 pub fn read(looks: &Receiver<Look>, tell: &Sender<Event>) {
     let mut watch = valorant::Watch::default();
     for l in looks {
-        if l.anew {
-            watch = valorant::Watch::default();
-        }
         let view = valorant::View {
             data: &l.data,
             stride: l.width * 4,
