@@ -148,6 +148,9 @@ export function popover(anchor, className, ...children) {
   return pop;
 }
 
+/// For when what the popup belongs to goes away without a click.
+export const shutPopup = () => { if (opened?.pop.matches(':popover-open')) opened.pop.hidePopover(); };
+
 /// Items are [label, icon, action, { bad, checked, off }], or nothing for a line between groups.
 export function menu(anchor, items, className = '') {
   const pop = popover(anchor, className, ...items.map(item => {

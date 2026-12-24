@@ -199,6 +199,16 @@ pub fn recycle(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// It leaves a tiny file in the recycle bin, so it only runs when asked for.
+    #[test]
+    #[ignore]
+    fn a_clip_goes_to_the_bin() {
+        let p = std::env::temp_dir().join(format!("rustysteel-bin-{}.mp4", std::process::id()));
+        fs::write(&p, "x").unwrap();
+        recycle(&p).unwrap();
+        assert!(!p.exists() && recycle(&p).is_err());
+    }
+
     #[test]
     fn only_old_automatic_clips_without_a_star_are_too_many() {
         let d = std::env::temp_dir().join(format!("rustysteel-clips-{}", std::process::id()));

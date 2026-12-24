@@ -1,6 +1,6 @@
 // The frame: title bar, pages and theme.
 import { icon } from './icons.js';
-import { $, change, empty, invoke, menu, onRefresh, refresh, settled, state, toast, unseen } from './ui.js';
+import { $, change, empty, invoke, menu, onRefresh, refresh, settled, shutPopup, state, toast, unseen } from './ui.js';
 import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as moments from './moments.js';
@@ -10,6 +10,7 @@ import { review } from './review.js';
 const pages = { home, sonar, moments, settings };
 
 export function go(name) {
+  shutPopup();
   $('viewer')?.close();
   for (const p in pages) $(p).hidden = p !== name;
   for (const b of document.querySelectorAll('#rail [data-page]')) b.ariaCurrent = b.dataset.page === name ? 'page' : null;
