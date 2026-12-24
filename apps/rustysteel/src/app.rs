@@ -33,6 +33,8 @@ fn time_to_stop(c: &config::Capture) -> Duration {
     Duration::from_secs(8 + c.clip_seconds as u64 / 20)
 }
 const MAX_DELAY: Duration = Duration::from_secs(30);
+/// Before a volume that could not be saved is tried again
+const AGAIN: Duration = Duration::from_secs(60);
 /// Time for the window to save what was changed, when nobody can be asked. It takes at most 1.5 s.
 const FAREWELL: Duration = Duration::from_millis(2500);
 
@@ -64,6 +66,10 @@ pub struct App {
     playing: Mutex<Option<Seen>>,
     /// The master volume has changed since the last save
     unsaved: AtomicBool,
+    /// Why it could not be saved, and when to try again
+    trouble: Mutex<Option<(String, Instant)>>,
+    /// Another user is at the PC now.
+    away: AtomicBool,
     /// Ends the speaker test that runs
     testing: Mutex<Arc<AtomicBool>>,
     /// Why the settings file could not be used
@@ -119,6 +125,8 @@ impl App {
             sound: Mutex::new(Sound::new(&dir)),
             playing: Mutex::new(None),
             unsaved: AtomicBool::new(false),
+            trouble: Mutex::default(),
+            away: AtomicBool::new(false),
             testing: Mutex::default(),
             problem,
             rescue: Mutex::default(),
@@ -208,6 +216,9 @@ impl App {
         if self.stopping.load(SeqCst) {
             return; // the channels go back to Sonar now, or are there already
         }
+        if self.away.load(SeqCst) {
+            return sound.stop();
+        }
         let config = self.config();
         sound.apply(&config.sound);
         sound.set_board(&config);
@@ -244,9 +255,19 @@ impl App {
         }
     }
 
+    /// The channels belong to the whole PC, so they go back while another user is at it, who may run this program too.
+    pub fn set_away(self: &Arc<Self>, away: bool) {
+        self.away.store(away, SeqCst);
+        let app = self.clone();
+        // Away from the message loop, because it takes a moment.
+        named("user switch", move || app.apply_sound());
+    }
+
     pub fn stop_sound(&self) {
         lock(&self.sound).stop();
         self.rescue();
+        // An update replaces our files as soon as this process is gone, so nobody may hold on to them.
+        lock(&self.rescue).dismiss();
     }
 
     /// Sees to it that a PC that loses its power now does not come back silent.
@@ -553,13 +574,22 @@ impl App {
         Ok(())
     }
 
-    pub fn save_volume(&self) {
-        if self.unsaved.swap(false, SeqCst) {
-            if let Err(e) = lock(&self.config).save(&self.dir) {
-                self.unsaved.store(true, SeqCst); // again later
-                log!("volume not saved: {e}");
-            }
+    /// Saves the volume when it has changed. After a failure it waits, because this runs on the message loop, unless it is the
+    /// `last` chance.
+    pub fn save_volume(&self, last: bool) {
+        let mut trouble = lock(&self.trouble);
+        if !last && trouble.as_ref().is_some_and(|t| Instant::now() < t.1) || !self.unsaved.swap(false, SeqCst) {
+            return;
         }
+        let Err(e) = lock(&self.config).save(&self.dir).map_err(|e| e.to_string()) else {
+            *trouble = None;
+            return;
+        };
+        self.unsaved.store(true, SeqCst);
+        if trouble.as_ref().is_none_or(|t| t.0 != e) {
+            log!("volume not saved: {e}");
+        }
+        *trouble = Some((e, Instant::now() + AGAIN));
     }
 
     fn edit_preset(&self, id: &str, edit: impl FnOnce(&Sound) -> std::io::Result<()>) -> std::io::Result<Response> {
@@ -939,6 +969,10 @@ impl App {
                 Request::ImportSonar => tell(self.import_sonar()),
                 Request::Games => crate::sound::games(),
                 Request::UseProfile { exe } => done(self.use_profile(&exe, false)),
+                // Whoever starts the program now has to wait until this one is gone. A window of ours would go with us.
+                Request::OpenUi if self.stopping.load(SeqCst) || tray::quits() => Response::Error {
+                    message: "RustySteel is closing".into(),
+                },
                 Request::OpenUi => done(self.open_ui()),
                 Request::Quit => {
                     self.quit(false); // the installer cannot wait for an answer
@@ -1118,6 +1152,26 @@ mod tests {
         let notes = clips::notes(&dir);
         assert!(!notes["key.mp4"].auto && notes["key.mp4"].marks == marks, "it must never be cleared away");
         assert!(notes["auto.mp4"].auto && notes["auto.mp4"].title == "Ace" && notes["auto.mp4"].marks == marks);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_volume_that_cannot_be_saved_is_not_tried_all_the_time() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-volume-{}", std::process::id()));
+        std::fs::write(&dir, "a file where the folder should be").unwrap();
+        let app = App::new(dir.clone(), Config::default(), None);
+        app.save_volume(false);
+        assert!(lock(&app.trouble).is_none(), "nothing has changed");
+        app.unsaved.store(true, SeqCst);
+        app.save_volume(false);
+        let next = lock(&app.trouble).clone().unwrap().1;
+        app.save_volume(false);
+        assert_eq!(lock(&app.trouble).as_ref().unwrap().1, next);
+        std::fs::remove_file(&dir).unwrap();
+        app.save_volume(false);
+        assert!(app.unsaved.load(SeqCst), "it is not time yet");
+        app.save_volume(true);
+        assert!(!app.unsaved.load(SeqCst) && lock(&app.trouble).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -370,7 +370,9 @@ impl Keeper {
     }
 
     fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool, problem: &Mutex<Option<String>>, away: &AtomicBool) -> windows::core::Result<()> {
-        let mut watch = device::Watch::new()?;
+        let Some(mut watch) = Watch::patient(|| stop.load(SeqCst)) else {
+            return Ok(());
+        };
         let mut due = Due::default();
         let mut absence = Absence::default();
         let mut said = String::new();
@@ -525,6 +527,8 @@ pub struct Sound {
     own: f32,
     /// How loud each channel is next to Master: its number, that part, and the volume it was given
     shares: Vec<(u32, f32, f32)>,
+    /// Outputs and microphones that Windows used before the channels
+    usual: (Vec<String>, Vec<String>),
 }
 
 impl Sound {
@@ -542,13 +546,20 @@ impl Sound {
             untuned: None,
             own: 0.0,
             shares: vec![],
+            usual: Default::default(),
         }
+    }
+
+    /// A copy for tests that plays nothing must not move the volumes of this PC either.
+    fn hands_off(&self) -> bool {
+        self.engine.is_none() && !rustysteel_common::instance().is_empty()
     }
 
     pub fn set_board(&mut self, config: &config::Config) {
         self.own = within(config.board.own, 1.0);
         let s = &config.sound;
         let outputs = Choice {
+            usual: self.usual.0.clone(),
             wanted: s.outputs.clone(),
             excluded: s.excluded.clone(),
             strict: !s.fallback,
@@ -622,16 +633,6 @@ impl Sound {
                 }
             })
             .collect();
-        let outputs = Choice {
-            wanted: config.outputs.clone(),
-            excluded: config.excluded.clone(),
-            strict: !config.fallback,
-        };
-        let inputs = Choice {
-            wanted: config.inputs.clone(),
-            excluded: config.excluded_inputs.clone(),
-            strict: !config.fallback,
-        };
         self.filters = used;
         if let Some(k) = &self.keeper {
             k.aux.store(config.with_aux, SeqCst);
@@ -648,6 +649,22 @@ impl Sound {
             self.problem = Arc::new(Mutex::new(problem));
             self.keeper = Some(Keeper::start(&self.dir, config.with_aux, self.problem.clone()));
         }
+        // Now it is written down what was there before the channels.
+        if let Ok(_com) = Com::new() {
+            self.usual = takeover::before(&self.dir);
+        }
+        let outputs = Choice {
+            wanted: config.outputs.clone(),
+            excluded: config.excluded.clone(),
+            usual: self.usual.0.clone(),
+            strict: !config.fallback,
+        };
+        let inputs = Choice {
+            wanted: config.inputs.clone(),
+            excluded: config.excluded_inputs.clone(),
+            usual: self.usual.1.clone(),
+            strict: !config.fallback,
+        };
         let voice = self.own_voice(&config);
         match &self.mic {
             Some(m) => {
@@ -835,12 +852,18 @@ impl Sound {
     }
 
     pub fn set_volume(&self, channel: u32, volume: f32) -> io::Result<()> {
+        if self.hands_off() {
+            return Ok(());
+        }
         let _com = Com::new()?;
         Ok(device::set_volume(&endpoint(channel)?, volume)?)
     }
 
     /// Moves all channels but the microphone along with Master, so that each stays as loud next to the others.
     pub fn follow_master(&mut self, from: f32, to: f32) -> io::Result<()> {
+        if self.hands_off() {
+            return Ok(());
+        }
         let _com = Com::new()?;
         for d in device::list()?.into_iter().filter(|d| number(d) != 0) {
             let (n, now) = (number(&d), device::volume(&d.id)?.0);
@@ -855,6 +878,9 @@ impl Sound {
 
     /// Switches the channels on, and puts all but the microphone on one volume.
     pub fn level(&self, volume: f32, aux: bool) -> io::Result<()> {
+        if self.hands_off() {
+            return Ok(());
+        }
         let _com = Com::new()?;
         claim(&self.dir, aux)?;
         for d in device::list()?.iter().filter(|d| number(d) != 0) {
@@ -872,6 +898,9 @@ impl Sound {
 
     /// Moves every channel by as much as this one moves.
     pub fn set_volumes(&self, channel: u32, volume: f32) -> io::Result<()> {
+        if self.hands_off() {
+            return Ok(());
+        }
         let _com = Com::new()?;
         let mut now = vec![];
         for d in device::list()?.into_iter().filter(|d| number(d) != 0) {
@@ -891,6 +920,9 @@ impl Sound {
     }
 
     pub fn set_mute(&self, channel: u32, muted: bool) -> io::Result<()> {
+        if self.hands_off() {
+            return Ok(());
+        }
         let _com = Com::new()?;
         Ok(device::set_mute(&endpoint(channel)?, muted)?)
     }

@@ -7,6 +7,7 @@ use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
+use toml::{Table, Value};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 pub const FILE: &str = "config.toml";
@@ -446,19 +447,26 @@ impl Config {
             }
         };
         let found = str::from_utf8(&data).map_err(|e| e.to_string());
-        match found.and_then(|t| toml::from_str(t).map_err(|e| e.to_string())) {
-            Ok(c) => (c, None),
+        let error = match found.and_then(|t| toml::from_str(t).map_err(|e| e.to_string())) {
+            Ok(c) => return (c, None),
+            Err(e) => e,
+        };
+        let note = match crate::set_aside(&path) {
+            Ok(kept) => format!("kept as {}", kept.display()),
             Err(e) => {
-                let note = match crate::set_aside(&path) {
-                    Ok(kept) => format!("kept as {}", kept.display()),
-                    Err(e) => {
-                        KEEP.store(true, Relaxed);
-                        format!("and could not be set aside: {e}")
-                    }
-                };
-                (Self::default(), Some(format!("settings file is broken, {note}: {e}")))
+                KEEP.store(true, Relaxed);
+                format!("and could not be set aside: {e}")
             }
+        };
+        let Some((c, dropped)) = str::from_utf8(&data).ok().and_then(salvage) else {
+            return (Self::default(), Some(format!("settings file is broken, {note}: {error}")));
+        };
+        let mut said = format!("settings file is broken, {note}. All of it is used but {}", dropped.join(", "));
+        // The file has another name now, so without this the next start would know nothing.
+        if let (false, Err(e)) = (KEEP.load(Relaxed), c.save(dir)) {
+            said += &format!(". The rest could not be saved: {e}");
         }
+        (c, Some(said))
     }
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {
@@ -469,6 +477,53 @@ impl Config {
         }
         fs::create_dir_all(dir)?;
         crate::write(&dir.join(FILE), toml::to_string_pretty(self).map_err(io::Error::other)?.as_bytes())
+    }
+}
+
+/// Everything that can be used in a file with a value of a wrong kind in it, and the names of what cannot. `None` when it is no
+/// TOML at all.
+fn salvage(text: &str) -> Option<(Config, Vec<String>)> {
+    let mut dropped = vec![];
+    let fits = |v: &Value| Config::deserialize(v.clone()).is_ok();
+    let good = mend(Value::Table(toml::from_str(text).ok()?), "", &fits, &mut dropped)?;
+    Some((Config::deserialize(good).ok()?, dropped))
+}
+
+/// Takes out of a value what does not fit, down to the last table and list.
+fn mend(value: Value, name: &str, fits: &dyn Fn(&Value) -> bool, dropped: &mut Vec<String>) -> Option<Value> {
+    if fits(&value) {
+        return Some(value);
+    }
+    match value {
+        Value::Table(all) if fits(&Table::new().into()) => {
+            let mut good = Table::new();
+            for (key, value) in all {
+                let with = |v: &Value| {
+                    let mut t = good.clone();
+                    t.insert(key.clone(), v.clone());
+                    fits(&t.into())
+                };
+                let name = if name.is_empty() { key.clone() } else { format!("{name}.{key}") };
+                if let Some(v) = mend(value, &name, &with, dropped) {
+                    good.insert(key, v);
+                }
+            }
+            Some(good.into())
+        }
+        Value::Array(all) if fits(&Value::Array(vec![])) => {
+            let mut good = vec![];
+            for (n, value) in all.into_iter().enumerate() {
+                let with = |v: &Value| fits(&Value::Array(good.iter().chain([v]).cloned().collect()));
+                if let Some(v) = mend(value, &format!("{name} {}", n + 1), &with, dropped) {
+                    good.push(v);
+                }
+            }
+            Some(good.into())
+        }
+        _ => {
+            dropped.push(name.into());
+            None
+        }
     }
 }
 
@@ -529,6 +584,68 @@ mod tests {
         assert_eq!(c, Config::default());
         assert!(w.is_some());
         assert_eq!(fs::read_to_string(d.join("config.broken-1.toml")).unwrap(), "not toml [");
+    }
+
+    #[test]
+    fn one_wrong_value_costs_only_itself() {
+        let d = dir("salvage");
+        let text = r#"
+            [general]
+            theme = "dark"
+            own_default = "yes"
+            [capture]
+            fps = -30
+            clip_seconds = 45
+            chat_apps = ["a.exe", 5, "b.exe"]
+            [sound]
+            mic = "none"
+            enabled = true
+            routes = { "x.exe" = 4, "y.exe" = "Chat" }
+            [sound.game]
+            preset = "mine"
+            up = 7
+            [[sound.profiles.games]]
+            name = "One"
+            key = 1
+            [[sound.profiles.games]]
+            name = "Two"
+            [board]
+            sounds = 3
+        "#;
+        fs::write(d.join(FILE), text).unwrap();
+        let (c, w) = Config::load(&d);
+        let mut want = Config::default();
+        want.general.theme = "dark".into();
+        want.capture.clip_seconds = 45;
+        want.capture.chat_apps = vec!["a.exe".into(), "b.exe".into()];
+        want.sound.enabled = true;
+        want.sound.game.preset = "mine".into();
+        want.sound.routes.insert("x.exe".into(), 4);
+        want.sound.profiles.games = ["One", "Two"]
+            .map(|name| Game {
+                name: name.into(),
+                ..Game::default()
+            })
+            .into();
+        assert_eq!(c, want);
+        let w = w.unwrap();
+        let mut dropped: Vec<_> = w.split(" but ").nth(1).unwrap().split(", ").collect();
+        dropped.sort();
+        let all = [
+            "board.sounds",
+            "capture.chat_apps 2",
+            "capture.fps",
+            "general.own_default",
+            "sound.game.up",
+            "sound.mic",
+            "sound.profiles.games 1.key",
+            "sound.routes.y.exe",
+        ];
+        assert_eq!(dropped, all);
+        assert_eq!(w.lines().count(), 1, "the window shows the first line");
+        // The old file is kept, and the next start finds the good part.
+        assert_eq!(fs::read_to_string(d.join("config.broken-1.toml")).unwrap(), text);
+        assert_eq!(Config::load(&d), (want, None));
     }
 
     #[test]

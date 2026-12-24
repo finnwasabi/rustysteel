@@ -1,4 +1,5 @@
 //! Render endpoints: Sonar's virtual channels, and the real devices to play on.
+use rustysteel_common::log;
 use windows::{
     core::{implement, Interface, Ref, Result, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
     Win32::{
@@ -224,6 +225,12 @@ impl Watch {
         })
     }
 
+    /// The same, but right after signing in the sound of Windows may not be ready, so this tries until it is. `None` when `stop`
+    /// says so first.
+    pub fn patient(stop: impl Fn() -> bool) -> Option<Self> {
+        insist(Self::new, stop, Duration::from_secs(1))
+    }
+
     /// True when it is time to list the devices again.
     pub fn changed(&mut self) -> bool {
         let rung = self.rung.swap(false, Relaxed);
@@ -239,6 +246,21 @@ impl Watch {
     pub fn doubt(&mut self) {
         self.sweep.looked = None;
     }
+}
+
+/// Tries until it works, or until `stop` says so. Waking the thread ends a `pause`.
+fn insist<T>(mut what: impl FnMut() -> Result<T>, stop: impl Fn() -> bool, pause: Duration) -> Option<T> {
+    let mut said = false;
+    while !stop() {
+        match what() {
+            Ok(t) => return Some(t),
+            Err(e) if !said => log!("the sound of Windows is not ready yet: {e}"),
+            Err(_) => {}
+        }
+        said = true;
+        std::thread::park_timeout(pause);
+    }
+    None
 }
 
 impl Drop for Watch {
@@ -648,18 +670,21 @@ pub struct Choice {
     pub wanted: Vec<String>,
     /// Never used, not even when nothing else is there
     pub excluded: Vec<String>,
+    /// What Windows used before our channels, best first. For when none of the wanted ones is there.
+    pub usual: Vec<String>,
     /// Only the first wanted device will do. Without it the sound waits instead of moving to another device.
     pub strict: bool,
 }
 
-/// The first wanted device that is there, else any real device. Never a virtual channel: that would feed back.
+/// The first wanted device that is there, else the usual one, else any real device. Never a virtual channel: that would feed back.
 pub fn pick<'a>(all: &'a [Device], choice: &Choice) -> Option<&'a Device> {
     let real = || all.iter().filter(|d| !d.is_virtual() && !choice.excluded.contains(&d.id));
-    let mut wanted = choice.wanted.iter().filter(|w| !choice.excluded.contains(w));
+    let wanted = choice.wanted.iter().filter(|w| !choice.excluded.contains(w));
     if let (true, Some(only)) = (choice.strict, wanted.clone().next()) {
         return real().find(|d| d.id == *only);
     }
-    wanted.find_map(|w| real().find(|d| d.id == *w)).or_else(|| real().next())
+    let mut best = wanted.chain(&choice.usual);
+    best.find_map(|w| real().find(|d| d.id == *w)).or_else(|| real().next())
 }
 
 #[cfg(test)]
@@ -690,6 +715,21 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_comes_too_early_is_tried_again() {
+        let tries = Cell::new(0);
+        let what = || {
+            tries.set(tries.get() + 1);
+            if tries.get() < 3 {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(-1)));
+            }
+            Ok("ready")
+        };
+        assert_eq!(insist(what, || false, Duration::ZERO), Some("ready"));
+        tries.set(-100);
+        assert_eq!(insist(what, || tries.get() >= -98, Duration::ZERO), None);
+    }
+
+    #[test]
     fn output_choice() {
         let d = |id: &str, adapter: &str| Device {
             id: id.into(),
@@ -703,6 +743,7 @@ mod tests {
                 wanted: ids(wanted),
                 excluded: ids(excluded),
                 strict,
+                ..Choice::default()
             };
             pick(&all, &choice).map(|d| d.id.as_str())
         };
@@ -711,6 +752,12 @@ mod tests {
         assert_eq!(id(&["v"], &[], false), Some("a"));
         assert_eq!(id(&[], &[], false), Some("a"));
         assert_eq!(pick(&all[..1], &Choice::default()), None);
+        let usual = Choice {
+            wanted: ids(&["gone"]),
+            usual: ids(&["v", "b"]),
+            ..Choice::default()
+        };
+        assert_eq!(pick(&all, &usual).map(|d| d.id.as_str()), Some("b"), "what Windows used, but no channel");
         // Left out for good
         assert_eq!(id(&["a", "b"], &["a"], false), Some("b"));
         assert_eq!(id(&[], &["a", "b"], false), None);

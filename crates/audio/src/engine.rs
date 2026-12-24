@@ -370,9 +370,8 @@ fn supervise(shared: &Arc<Shared>) {
     };
     let mut sessions: Vec<Session> = vec![];
     let mut waits: Vec<Wait> = vec![];
-    let mut watch = match device::Watch::new() {
-        Ok(w) => w,
-        Err(e) => return log!("sound: {e}"),
+    let Some(mut watch) = device::Watch::patient(|| shared.stop.load(Relaxed)) else {
+        return;
     };
     let mut all = vec![];
     let mut channels = vec![];
