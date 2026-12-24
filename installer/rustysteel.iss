@@ -33,6 +33,7 @@ Name: "{userprograms}\RustySteel GG"; Filename: "{app}\rustysteel.exe"
 [Registry]
 ; Written by the app when the user turns it on. Listed here only so that uninstalling removes it.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "RustySteelGG"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueType: none; ValueName: "RustySteelGG"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
 Filename: "{app}\rustysteel.exe"; Description: "Start RustySteel GG"; Flags: nowait postinstall skipifsilent

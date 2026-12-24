@@ -24,8 +24,8 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
             Shell::{
-                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
-                NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
+                Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT,
+                NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
             },
             WindowsAndMessaging::*,
         },
@@ -54,6 +54,8 @@ const DESKTOP: usize = 95;
 const PROFILES: usize = 100;
 /// Milliseconds between two looks at the hotkeys and the unsaved volume
 const CHORES: u32 = 1000;
+/// Looks after which a key counts as taken. The recorder may only be about to let go of it.
+const TAKEN: u32 = 5;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// Somebody asked to quit, maybe before there was a window
@@ -63,8 +65,12 @@ struct State {
     app: Arc<App>,
     icon: NOTIFYICONDATAW,
     taskbar_created: u32,
+    /// The icon is there.
+    shown: bool,
     /// Text of the hotkeys that are registered now, by number
     keys: HashMap<usize, String>,
+    /// Hotkeys that Windows refuses, and how often it has
+    refused: HashMap<usize, (String, u32)>,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -79,6 +85,30 @@ pub fn quit() {
     unsafe {
         let _ = PostMessageW(Some(HWND(WINDOW.load(SeqCst) as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
+}
+
+/// Asks the window of this process to close, as its own button does, and lets it come to the front for a question.
+pub fn close_window(process: u32) -> Option<isize> {
+    let mut window = None;
+    loop {
+        // SAFETY: plain window calls, a stale handle only makes them fail.
+        unsafe {
+            let next = FindWindowExW(None, window, w!("Tauri Window"), w!("RustySteel GG")).ok()?;
+            let mut owner = 0;
+            GetWindowThreadProcessId(next, Some(&mut owner));
+            if owner == process {
+                let _ = AllowSetForegroundWindow(process);
+                PostMessageW(Some(next), WM_CLOSE, WPARAM(0), LPARAM(0)).ok()?;
+                return Some(next.0 as isize);
+            }
+            window = Some(next);
+        }
+    }
+}
+
+pub fn hangs(window: isize) -> bool {
+    // SAFETY: a stale handle only makes this answer no.
+    unsafe { IsHungAppWindow(HWND(window as *mut _)).as_bool() }
 }
 
 /// Says that a clip was saved, or why not. Safe to call from any thread.
@@ -142,12 +172,17 @@ pub fn run(app: &Arc<App>) -> Result<()> {
         for (d, s) in icon.szTip.iter_mut().zip("RustySteel GG".encode_utf16()) {
             *d = s;
         }
-        add(&icon);
+        let shown = add(&icon);
+        if !shown {
+            log!("no taskbar yet");
+        }
         STATE.set(Some(State {
             app: app.clone(),
             icon,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            shown,
             keys: Default::default(),
+            refused: Default::default(),
         }));
         WINDOW.store(hwnd.0 as isize, SeqCst);
         if QUITTING.load(SeqCst) {
@@ -165,16 +200,28 @@ pub fn run(app: &Arc<App>) -> Result<()> {
     Ok(())
 }
 
-/// At sign-in the taskbar may not exist yet. The TaskbarCreated message brings us back here.
-fn add(icon: &NOTIFYICONDATAW) {
+/// At sign-in the taskbar may not exist yet, or be too busy to answer. The timer and the TaskbarCreated message bring us back
+/// here. A busy taskbar can have added the icon after all, and then only a change of it works.
+fn add(icon: &NOTIFYICONDATAW) -> bool {
     // SAFETY: `icon` is fully initialised with its size.
     unsafe {
-        if Shell_NotifyIconW(NIM_ADD, icon).as_bool() {
+        let there = Shell_NotifyIconW(NIM_ADD, icon).as_bool() || Shell_NotifyIconW(NIM_MODIFY, icon).as_bool();
+        if there {
             let _ = Shell_NotifyIconW(NIM_SETVERSION, icon);
-        } else {
-            log!("no taskbar yet");
         }
+        there
     }
+}
+
+/// Adds the icon when `when` says so. The state is free meanwhile, because Windows can call us while the taskbar thinks.
+fn put_icon(when: impl Fn(&State) -> bool) {
+    let icon = STATE.with_borrow(|s| s.as_ref().filter(|s| when(s)).map(|s| s.icon));
+    let Some(shown) = icon.map(|i| add(&i)) else { return };
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.shown = shown;
+        }
+    });
 }
 
 extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -209,8 +256,10 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
         WM_TIMER => {
             hotkeys(hwnd);
+            put_icon(|s| !s.shown);
             if let Some(app) = find(&|s| Some(s.app.clone())) {
                 app.save_volume();
+                app.rescue();
             }
             LRESULT(0)
         }
@@ -235,22 +284,18 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             LRESULT(0)
         }
         _ => {
-            STATE.with_borrow(|s| {
-                if let Some(s) = s.as_ref().filter(|s| s.taskbar_created == msg) {
-                    add(&s.icon);
-                }
-            });
+            put_icon(|s| s.taskbar_created == msg);
             // SAFETY: forwards the untouched arguments.
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
     }
 }
 
-/// Registers the volume keys. Another program may hold them, so this is tried again until it works.
+/// Registers the volume keys. Another program may hold them, so this is tried again until it works, and the user hears of it.
 fn hotkeys(hwnd: HWND) {
     STATE.with_borrow_mut(|s| {
         let Some(s) = s else { return };
-        let Config { capture, sound: c, .. } = s.app.config();
+        let Config { general, capture, sound: c } = s.app.config();
         let all = [
             (0, c.master_up, c.master_down, c.master_mute),
             (1, c.game.up.clone(), c.game.down.clone(), c.game.mute.clone()),
@@ -274,6 +319,7 @@ fn hotkeys(hwnd: HWND) {
         // Profiles that are gone leave their key behind.
         let gone = s.keys.keys().filter(|k| all.iter().all(|(id, _)| id != *k));
         all.extend(gone.map(|k| (*k, String::new())).collect::<Vec<_>>());
+        let mut wanted = vec![];
         for (id, text) in all {
             let text = if c.enabled || id == RECORD || id == DESKTOP {
                 text
@@ -286,8 +332,19 @@ fn hotkeys(hwnd: HWND) {
             // SAFETY: called on the thread that owns the window.
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), id as i32);
-                s.keys.remove(&id);
-                let Some((mods, key)) = hotkey::parse(&text) else { continue };
+            }
+            s.keys.remove(&id);
+            wanted.push((id, text));
+        }
+        // Only now, because a key may have moved from one of them to another.
+        let mut taken = vec![];
+        for (id, text) in wanted {
+            let Some((mods, key)) = hotkey::parse(&text) else {
+                s.refused.remove(&id);
+                continue;
+            };
+            // SAFETY: as above.
+            unsafe {
                 // Holding the key, or turning a knob, must repeat.
                 let mods = if id >= DEVICES || id % 3 == MUTE {
                     mods
@@ -296,10 +353,34 @@ fn hotkeys(hwnd: HWND) {
                 };
                 if RegisterHotKey(Some(hwnd), id as i32, mods, key).is_ok() {
                     s.keys.insert(id, text);
+                    s.refused.remove(&id);
+                } else if refuse(&mut s.refused, id, &text) {
+                    taken.push(text);
                 }
             }
         }
+        if !taken.is_empty() {
+            taken.dedup();
+            let keys = taken.join(", ");
+            log!("hotkeys that are taken: {keys}");
+            let note = Note::Clip {
+                title: format!("{keys} {} taken", if taken.len() == 1 { "is" } else { "are" }),
+                detail: "Another program holds the key".into(),
+                good: false,
+            };
+            overlay::show(note, &general);
+        }
     });
+}
+
+/// Counts one more refusal. True once for each key, when it is time to tell the user.
+fn refuse(refused: &mut HashMap<usize, (String, u32)>, id: usize, text: &str) -> bool {
+    let r = refused.entry(id).or_default();
+    if r.0 != text {
+        *r = (text.into(), 0);
+    }
+    r.1 = r.1.saturating_add(1);
+    r.1 == TAKEN
 }
 
 /// Away from the message loop: a new preset can take a moment.
@@ -325,7 +406,7 @@ fn open(app: &App) {
     }
 }
 
-fn menu(hwnd: HWND, app: &App) {
+fn menu(hwnd: HWND, app: &Arc<App>) {
     let auto = app.config().general.start_with_windows;
     // SAFETY: the menu is created, shown and destroyed here, on the window's own thread.
     let picked = unsafe {
@@ -356,7 +437,22 @@ fn menu(hwnd: HWND, app: &App) {
                 log!("settings not saved: {e}");
             }
         }
-        QUIT => quit(),
+        QUIT => app.quit(true),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_key_is_told_once() {
+        let mut r = HashMap::new();
+        let told = |r: &mut _, text| (0..20).filter(|_| refuse(r, 1, text)).count();
+        assert_eq!(told(&mut r, "Alt+S"), 1);
+        assert_eq!(told(&mut r, "Alt+S"), 0);
+        assert_eq!(told(&mut r, "F9"), 1, "another key");
+        assert!(!refuse(&mut r, 2, "F9"), "not at once, somebody may only be about to let go");
     }
 }

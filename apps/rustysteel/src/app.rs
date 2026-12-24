@@ -1,18 +1,18 @@
 //! State shared by the tray, the pipe and the capture supervisor.
 use crate::{
-    autostart,
+    autostart::{self, Rescue},
     children::Job,
+    keys,
     overlay::{self, Note},
     routes,
     sound::{Gauges, Sound},
     switcher::{self, Seen},
     tray,
 };
-use rustysteel_audio::{device::Com, presets};
+use rustysteel_audio::{device::Com, presets, takeover};
 use rustysteel_common::{
     clips,
     config::{self, Config},
-    hotkey,
     ipc::{Conn, MicAction, Request, Response, Role, Server, Status},
     log,
 };
@@ -31,6 +31,8 @@ const TICK: Duration = Duration::from_millis(100);
 /// Time for the capture process to end. It may still have a clip to write.
 const STOP: Duration = Duration::from_secs(8);
 const MAX_DELAY: Duration = Duration::from_secs(30);
+/// Time for the window to save what was changed, when nobody can be asked. It takes at most 1.5 s.
+const FAREWELL: Duration = Duration::from_millis(2500);
 
 pub struct App {
     dir: PathBuf,
@@ -56,34 +58,15 @@ pub struct App {
     unsaved: AtomicBool,
     /// Ends the speaker test that runs
     testing: Mutex<Arc<AtomicBool>>,
+    /// Why the settings file could not be used
+    problem: Option<String>,
+    rescue: Mutex<Rescue>,
+    /// Quit was chosen, and the window is still there
+    leaving: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn check_keys(new: &Config) -> std::io::Result<()> {
-    for key in [
-        &new.capture.save_hotkey,
-        &new.sound.master_up,
-        &new.sound.master_down,
-        &new.sound.master_mute,
-        &new.sound.next_output,
-        &new.sound.previous_output,
-        &new.sound.profiles.desktop_key,
-    ]
-    .into_iter()
-    .chain(new.sound.profiles.games.iter().map(|g| &g.key))
-    .chain(
-        [&new.sound.game, &new.sound.mic, &new.sound.chat, &new.sound.media, &new.sound.aux]
-            .into_iter()
-            .flat_map(|c| [&c.up, &c.down, &c.mute, &c.next_output, &c.previous_output]),
-    ) {
-        if !key.is_empty() && hotkey::parse(key).is_none() {
-            return Err(std::io::Error::other(format!("not a hotkey: {key}")));
-        }
-    }
-    Ok(())
 }
 
 /// The settings without those that the capture process never reads. Starting it again would cost the last minute.
@@ -95,13 +78,16 @@ fn recording(c: &config::Capture) -> config::Capture {
 }
 
 impl App {
-    pub fn new(dir: PathBuf, config: Config) -> Self {
+    pub fn new(dir: PathBuf, config: Config, problem: Option<String>) -> Self {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
         Self {
             sound: Mutex::new(Sound::new(&dir)),
             playing: Mutex::new(None),
             unsaved: AtomicBool::new(false),
             testing: Mutex::default(),
+            problem,
+            rescue: Mutex::default(),
+            leaving: AtomicBool::new(false),
             dir,
             config: Mutex::new(config),
             job,
@@ -139,14 +125,17 @@ impl App {
         let mut cur = lock(&self.config);
         let mut new = cur.clone();
         let result = edit(&mut new)?;
-        check_keys(&new)?;
         if new == *cur {
             return Ok(result);
         }
+        keys::check(&cur, &new)?;
         // Saved first, so memory and disk never disagree.
         new.save(&self.dir)?;
         if new.general.start_with_windows != cur.general.start_with_windows {
             autostart::apply(new.general.start_with_windows)?;
+            if new.general.start_with_windows {
+                autostart::allow()?;
+            }
         }
         let exes = |c: &Config| c.sound.profiles.games.iter().map(|g| g.exe.clone()).collect::<Vec<_>>();
         if recording(&new.capture) != recording(&cur.capture) || exes(&new) != exes(&cur) {
@@ -173,6 +162,13 @@ impl App {
 
     pub fn stop_sound(&self) {
         lock(&self.sound).stop();
+        self.rescue();
+    }
+
+    /// Sees to it that a PC that loses its power now does not come back silent.
+    pub fn rescue(&self) {
+        let starts = lock(&self.config).general.start_with_windows;
+        lock(&self.rescue).keep(takeover::taken(&self.dir), starts);
     }
 
     fn set_volume(&self, channel: u32, volume: f32) -> std::io::Result<()> {
@@ -492,6 +488,7 @@ impl App {
         let loudest = lock(&self.sound).loudest().ok().filter(|v| *v > 0.0);
         let mut profiles = 0;
         self.update(|config| {
+            let old = config.clone();
             let s = &mut config.sound;
             for (number, id) in &found.selected {
                 if let Some(c) = crate::sound::channel(s, *number).filter(|c| c.preset.is_empty()) {
@@ -515,6 +512,7 @@ impl App {
                     s.profiles.desktop = desktop;
                 }
             }
+            keys::settle(&old, config);
             Ok(())
         })?;
         Ok(Response::Imported {
@@ -568,6 +566,40 @@ impl App {
         Ok(())
     }
 
+    /// Ends the app once the window has saved what was changed. When `ask` is set and an export runs, the window asks about it
+    /// first, and a no keeps everything as it is. Choosing Quit again does not wait any more.
+    pub fn quit(self: &Arc<Self>, ask: bool) {
+        let again = self.leaving.swap(true, SeqCst);
+        let app = self.clone();
+        std::thread::spawn(move || {
+            if again || app.close_ui(ask) {
+                tray::quit();
+            }
+        });
+    }
+
+    /// True when the window is gone, or cannot be waited for.
+    fn close_ui(&self, ask: bool) -> bool {
+        let runs = || {
+            let mut ui = lock(&self.ui);
+            ui.as_mut().and_then(|c| matches!(c.try_wait(), Ok(None)).then(|| c.id()))
+        };
+        let Some(window) = runs().and_then(tray::close_window) else {
+            return true;
+        };
+        let since = Instant::now();
+        while runs().is_some() {
+            if !self.leaving.load(SeqCst) {
+                return false;
+            }
+            if (!ask && since.elapsed() > FAREWELL) || tray::hangs(window) {
+                return true;
+            }
+            std::thread::sleep(TICK);
+        }
+        true
+    }
+
     fn start(&self, exe: &str) -> std::io::Result<Child> {
         let path = std::env::current_exe()?.with_file_name(exe);
         let child = std::process::Command::new(path).spawn()?;
@@ -591,6 +623,7 @@ impl App {
             sound: lock(&self.sound).status(),
             sonar: switcher::sonar_runs(),
             profile: lock(&self.playing).as_ref().map(|s| s.game.clone()),
+            problem: self.problem.clone(),
         }
     }
 
@@ -708,7 +741,11 @@ impl App {
                 Request::UseProfile { exe } => done(self.use_profile(&exe, false)),
                 Request::OpenUi => done(self.open_ui()),
                 Request::Quit => {
-                    tray::quit();
+                    self.quit(false); // the installer cannot wait for an answer
+                    Response::Ok
+                }
+                Request::Stay => {
+                    self.leaving.store(false, SeqCst);
                     Response::Ok
                 }
             };

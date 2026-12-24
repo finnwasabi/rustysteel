@@ -325,6 +325,8 @@ fn main() {
                 let Some(page) = window.get_webview_window(window.label()) else { return };
                 api.prevent_close();
                 if window.state::<Exports>().busy() {
+                    // Quit in the tray asks this too, whatever the window is doing.
+                    let _ = window.unminimize().and_then(|()| window.set_focus());
                     let _ = page.eval("dispatchEvent(new Event('leave'))");
                 } else {
                     farewell(&page);
