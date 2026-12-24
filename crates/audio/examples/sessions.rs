@@ -65,6 +65,7 @@ fn main() -> Result<()> {
     let id = device::list()?.into_iter().find(|d| d.name == name).expect("the device is there").id;
     let mut programs = Programs::watched(&id)?;
     println!("{:?}, woken: {}", programs.list()?, programs.wakes());
+    #[expect(clippy::zombie_processes, reason = "it ends with its input")]
     let mut child = Command::new(std::env::current_exe().expect("a path"))
         .args(["play", &id])
         .stdin(Stdio::piped())
