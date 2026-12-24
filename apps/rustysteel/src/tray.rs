@@ -6,7 +6,7 @@ use crate::{
 };
 use rustysteel_common::{
     config::{Config, General},
-    hotkey, log,
+    hotkey, log, named,
 };
 use std::{
     cell::RefCell,
@@ -249,10 +249,10 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     _ if wp.0 >= SOUNDS => app.sound_key(wp.0 - SOUNDS),
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
                     // Away from the message loop: looking for devices can take a moment.
-                    _ if wp.0 >= NEXT_OUTPUT => drop(std::thread::spawn(move || app.next_output(0, wp.0 == NEXT_OUTPUT))),
+                    _ if wp.0 >= NEXT_OUTPUT => drop(named("next output", move || app.next_output(0, wp.0 == NEXT_OUTPUT))),
                     _ if wp.0 >= DEVICES => {
                         let at = wp.0 - DEVICES;
-                        drop(std::thread::spawn(move || app.next_output(at as u32 / 2, at.is_multiple_of(2))))
+                        drop(named("next output", move || app.next_output(at as u32 / 2, at.is_multiple_of(2))))
                     }
                     MUTE => app.toggle(channel),
                     n => app.turn(channel, n == UP),
@@ -277,7 +277,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 log!("Windows is shutting down");
                 app.stop();
                 // On another thread, because this one is not ready for the calls in there.
-                let _ = std::thread::spawn(move || {
+                let _ = named("farewell", move || {
                     app.stop_sound();
                     app.save_volume();
                 })
@@ -323,9 +323,11 @@ fn hotkeys(hwnd: HWND) {
         let profiles = std::iter::once(c.profiles.desktop_key).chain(games).enumerate();
         let devices = [(1, &c.game), (2, &c.mic), (3, &c.chat), (4, &c.media), (5, &c.aux)]
             .map(|(n, c)| [(DEVICES + n * 2, c.next_output.clone()), (DEVICES + n * 2 + 1, c.previous_output.clone())]);
-        let all = all
-            .chain(devices.into_iter().flatten())
-            .chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output), (VOICE, c.voice.key)]);
+        let all = all.chain(devices.into_iter().flatten()).chain([
+            (NEXT_OUTPUT, c.next_output),
+            (PREVIOUS_OUTPUT, c.previous_output),
+            (VOICE, c.voice.key),
+        ]);
         let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
         all.extend([(RECORD, capture.hotkey), (DESKTOP, capture.desktop_hotkey)]);
         let sounds = board.sounds.into_iter().map(|n| n.key);
@@ -412,7 +414,7 @@ fn profile(app: Arc<App>, number: usize) {
             None => return,
         },
     };
-    std::thread::spawn(move || {
+    named("profile", move || {
         if let Err(e) = app.use_profile(&exe, true) {
             log!("profile: {e}");
         }

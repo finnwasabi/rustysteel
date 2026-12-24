@@ -1,17 +1,21 @@
 //! Render endpoints: Sonar's virtual channels, and the real devices to play on.
 use windows::{
-    core::{implement, Interface, Result, HSTRING, PCWSTR, PWSTR},
+    core::{implement, Interface, Ref, Result, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
         Foundation::{CloseHandle, PROPERTYKEY},
         Media::Audio::{
-            eCapture, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow, ERole,
+            eCapture, eMultimedia, eRender, AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive, AudioSessionStateExpired,
+            EDataFlow, ERole,
             Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl, IAudioMeterInformation},
-            IAudioClient, IAudioClient3, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+            IAudioClient, IAudioClient3, IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl,
+            IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
             IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
+        System::SystemInformation::GetTickCount64,
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
+        System::WindowsProgramming::QueryUnbiasedInterruptTime,
     },
 };
 
@@ -149,25 +153,64 @@ impl IMMNotificationClient_Impl for Bell_Impl {
         self.ring()
     }
     fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
-        Ok(())
+        self.ring()
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
         self.ring()
     }
 }
 
-/// Says when devices came, went or changed, because listing them takes long. Windows tells about it.
+/// When to look again although Windows said nothing, in case it forgot to.
+#[derive(Default)]
+struct Sweep {
+    looked: Option<Instant>,
+    /// Time that the PC has slept since it started
+    slept: Duration,
+    woke: Option<Instant>,
+}
+
+impl Sweep {
+    const SURE: Duration = Duration::from_secs(60);
+    /// The same for a minute after a sleep, when devices come back one after the other
+    const WAKING: Duration = Duration::from_secs(10);
+
+    fn due(&mut self, rung: bool, slept: Duration, now: Instant) -> bool {
+        // The two clocks behind `slept` tick at different moments.
+        let woke = slept > self.slept + Duration::from_secs(1);
+        if woke {
+            self.woke = self.looked.map(|_| now);
+        }
+        self.slept = slept;
+        let waking = self.woke.is_some_and(|w| now - w < Self::SURE);
+        let sure = if waking { Self::WAKING } else { Self::SURE };
+        let due = rung || woke || self.looked.is_none_or(|t| now - t > sure);
+        if due {
+            self.looked = Some(now);
+        }
+        due
+    }
+}
+
+/// Time that the PC has spent asleep since it started, give or take a tick
+fn slept() -> Duration {
+    let mut awake = 0;
+    // SAFETY: plain calls, the first one writes the number.
+    let all = unsafe {
+        let _ = QueryUnbiasedInterruptTime(&mut awake);
+        GetTickCount64()
+    };
+    Duration::from_millis(all).saturating_sub(Duration::from_micros(awake / 10))
+}
+
+/// Says when devices came, went or changed, or the default one did, because listing them takes long. Windows tells about it.
 pub struct Watch {
     all: IMMDeviceEnumerator,
     bell: IMMNotificationClient,
     rung: Arc<AtomicBool>,
-    looked: Option<Instant>,
+    sweep: Sweep,
 }
 
 impl Watch {
-    /// Look again after this time anyway, in case Windows forgot to tell.
-    const SURE: Duration = Duration::from_secs(10);
-
     pub fn new() -> Result<Self> {
         let rung = Arc::new(AtomicBool::new(false));
         let (all, bell) = (enumerator()?, Bell(rung.clone()).into());
@@ -177,23 +220,24 @@ impl Watch {
             all,
             bell,
             rung,
-            looked: None,
+            sweep: Sweep::default(),
         })
     }
 
     /// True when it is time to list the devices again.
     pub fn changed(&mut self) -> bool {
         let rung = self.rung.swap(false, Relaxed);
-        let look = rung || self.looked.is_none_or(|t| t.elapsed() > Self::SURE);
-        if look {
-            self.looked = Some(Instant::now());
-        }
-        look
+        self.sweep.due(rung, slept(), Instant::now())
+    }
+
+    /// Whether Windows has told of something since the last `changed`
+    pub fn rung(&self) -> bool {
+        self.rung.load(Relaxed)
     }
 
     /// Makes the next `changed` say yes.
     pub fn doubt(&mut self) {
-        self.looked = None;
+        self.sweep.looked = None;
     }
 }
 
@@ -278,13 +322,35 @@ impl Gauge {
     }
 }
 
+/// Wakes a thread, and notes why.
+#[derive(Clone)]
+struct Waker {
+    thread: std::thread::Thread,
+    rung: Arc<AtomicBool>,
+}
+
+impl Waker {
+    /// For the current thread
+    fn new() -> Self {
+        Self {
+            thread: std::thread::current(),
+            rung: Arc::default(),
+        }
+    }
+
+    fn ring(&self) -> Result<()> {
+        self.rung.store(true, Relaxed);
+        self.thread.unpark();
+        Ok(())
+    }
+}
+
 #[implement(IAudioEndpointVolumeCallback)]
-struct Turned(std::thread::Thread);
+struct Turned(Waker);
 
 impl IAudioEndpointVolumeCallback_Impl for Turned_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        self.0.unpark();
-        Ok(())
+        self.0.ring()
     }
 }
 
@@ -292,20 +358,29 @@ impl IAudioEndpointVolumeCallback_Impl for Turned_Impl {
 pub struct Slider {
     gauge: Gauge,
     bell: IAudioEndpointVolumeCallback,
+    turned: Arc<AtomicBool>,
     engine: IAudioClient3,
 }
 
 impl Slider {
     pub fn new(id: &str) -> Result<Self> {
-        let (gauge, bell) = (Gauge::new(id)?, Turned(std::thread::current()).into());
+        let waker = Waker::new();
+        let turned = waker.rung.clone();
+        let (gauge, bell) = (Gauge::new(id)?, Turned(waker).into());
         // SAFETY: plain COM activation.
         let engine = unsafe { open(id)?.Activate(CLSCTX_ALL, None)? };
         // SAFETY: `bell` is taken back when this value goes.
         unsafe { gauge.volume.RegisterControlChangeNotify(&bell)? };
-        Ok(Self { gauge, bell, engine })
+        Ok(Self { gauge, bell, turned, engine })
+    }
+
+    /// Whether the volume was changed since the last time that this was asked
+    pub fn turned(&self) -> bool {
+        self.turned.swap(false, Relaxed)
     }
 
     /// Frames in one round of the Windows mixer on this device. A program can ask for shorter rounds.
+    /// This takes milliseconds.
     pub fn round(&self) -> Result<u32> {
         let (mut format, mut frames) = (std::ptr::null_mut(), 0);
         // SAFETY: on success the format is ours to free.
@@ -402,25 +477,104 @@ pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
     Programs::new(id)?.list()
 }
 
-/// The programs of one device, kept open for whoever asks several times a second
-pub struct Programs(IAudioSessionManager2);
+#[implement(IAudioSessionNotification, IAudioSessionEvents)]
+struct Came(Waker);
+
+impl IAudioSessionNotification_Impl for Came_Impl {
+    fn OnSessionCreated(&self, _: Ref<IAudioSessionControl>) -> Result<()> {
+        self.0.ring()
+    }
+}
+
+/// Windows allows next to nothing in here, but waking a thread is fine.
+impl IAudioSessionEvents_Impl for Came_Impl {
+    fn OnStateChanged(&self, _: AudioSessionState) -> Result<()> {
+        self.0.ring()
+    }
+    fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> Result<()> {
+        self.0.ring()
+    }
+    fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnIconPathChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnSimpleVolumeChanged(&self, _: f32, _: BOOL, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnChannelVolumeChanged(&self, _: u32, _: *const f32, _: u32, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnGroupingParamChanged(&self, _: *const GUID, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The programs of one device, kept open for whoever asks again and again
+pub struct Programs {
+    all: IAudioSessionManager2,
+    bell: Option<(IAudioSessionNotification, IAudioSessionEvents)>,
+    /// Sessions that ring the bell when they start or stop, by the name that Windows gives each of them
+    heard: Vec<(String, IAudioSessionControl2)>,
+    /// One of them would not take the bell.
+    deaf: bool,
+    rung: Arc<AtomicBool>,
+}
 
 impl Programs {
     pub fn new(id: &str) -> Result<Self> {
         // SAFETY: plain COM calls on an interface that lives through this block.
-        unsafe { Ok(Self(open(id)?.Activate(CLSCTX_ALL, None)?)) }
+        let all = unsafe { open(id)?.Activate(CLSCTX_ALL, None)? };
+        Ok(Self {
+            all,
+            bell: None,
+            heard: vec![],
+            deaf: false,
+            rung: Arc::default(),
+        })
+    }
+
+    /// Also wakes the thread that made it whenever a program comes, starts, stops or goes. That works from the first `list` on.
+    pub fn watched(id: &str) -> Result<Self> {
+        let mut this = Self::new(id)?;
+        let waker = Waker::new();
+        this.rung = waker.rung.clone();
+        let bell: IAudioSessionNotification = Came(waker).into();
+        // SAFETY: `bell` is taken back when this value goes.
+        if unsafe { this.all.RegisterSessionNotification(&bell) }.is_ok() {
+            let events = bell.cast()?;
+            this.bell = Some((bell, events));
+        }
+        Ok(this)
+    }
+
+    /// Whether the thread is woken. Otherwise it has to look by itself.
+    pub fn wakes(&self) -> bool {
+        self.bell.is_some() && !self.deaf
+    }
+
+    /// Whether something has happened since the last time that this was asked. `list` has to follow, for the new ones.
+    pub fn rung(&self) -> bool {
+        self.rung.swap(false, Relaxed)
     }
 
     /// See `sessions`.
-    pub fn list(&self) -> Result<Vec<(u32, bool)>> {
+    pub fn list(&mut self) -> Result<Vec<(u32, bool)>> {
+        self.deaf = false;
+        let mut here = vec![];
         // SAFETY: plain COM calls on interfaces that live through this block.
         unsafe {
-            let all = self.0.GetSessionEnumerator()?;
+            let all = self.all.GetSessionEnumerator()?;
             let mut out = vec![];
             for i in 0..all.GetCount()? {
                 let Ok(s) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else {
                     continue;
                 };
+                // Before the state is read, so that no change is missed in between.
+                if self.bell.is_some() {
+                    here.extend(self.hear(&s));
+                }
                 let state = s.GetState()?;
                 // The pid is 0 for the system sounds.
                 let pid = s.GetProcessId().unwrap_or_default();
@@ -428,7 +582,46 @@ impl Programs {
                     out.push((pid, state == AudioSessionStateActive));
                 }
             }
+            if let Some((_, events)) = &self.bell {
+                self.heard.retain(|(name, s)| {
+                    let stays = here.contains(name) && s.GetState().is_ok_and(|s| s != AudioSessionStateExpired);
+                    if !stays {
+                        let _ = s.UnregisterAudioSessionNotification(events);
+                    }
+                    stays
+                });
+            }
             Ok(out)
+        }
+    }
+
+    /// Hangs the bell on a session that has none yet, and returns its name.
+    fn hear(&mut self, s: &IAudioSessionControl2) -> Option<String> {
+        let (_, events) = self.bell.as_ref()?;
+        // SAFETY: the name is ours to free, and the bell is taken back before the session goes.
+        let hung = unsafe {
+            s.GetSessionInstanceIdentifier().map(|n| take(n)).and_then(|name| {
+                if !self.heard.iter().any(|(n, _)| *n == name) {
+                    s.RegisterAudioSessionNotification(events)?;
+                    self.heard.push((name.clone(), s.clone()));
+                }
+                Ok(name)
+            })
+        };
+        self.deaf |= hung.is_err();
+        hung.ok()
+    }
+}
+
+impl Drop for Programs {
+    fn drop(&mut self) {
+        let Some((bell, events)) = &self.bell else { return };
+        // SAFETY: all of them were registered here.
+        unsafe {
+            for (_, s) in &self.heard {
+                let _ = s.UnregisterAudioSessionNotification(events);
+            }
+            let _ = self.all.UnregisterSessionNotification(bell);
         }
     }
 }
@@ -472,6 +665,29 @@ pub fn pick<'a>(all: &'a [Device], choice: &Choice) -> Option<&'a Device> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_again_now_and_then_and_after_a_sleep() {
+        let (mut s, start) = (Sweep::default(), Instant::now());
+        let slept = Duration::from_secs(7000); // before this program started
+        let mut due = |rung, slept, at| s.due(rung, slept, start + Duration::from_secs(at));
+        assert!(due(false, slept, 0));
+        assert!(!due(false, slept, 59) && due(false, slept, 61));
+        assert!(due(true, slept, 62) && !due(false, slept, 63));
+        // The clocks do not tick together.
+        assert!(!due(false, slept + Duration::from_millis(30), 64) && !due(false, slept, 65));
+        let slept = slept + Duration::from_secs(300);
+        assert!(due(false, slept, 400));
+        assert!(!due(false, slept, 409) && due(false, slept, 411));
+        assert!(due(false, slept, 455) && !due(false, slept, 480) && due(false, slept, 516));
+    }
+
+    #[test]
+    fn the_time_asleep_stands_still_while_awake() {
+        let before = slept();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(slept().abs_diff(before) < Duration::from_millis(100));
+    }
 
     #[test]
     fn output_choice() {

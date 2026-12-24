@@ -16,6 +16,7 @@ mod video;
 
 use events::{Director, Plan, Recent, Title};
 use ring::Ring;
+pub use rustysteel_common::named;
 use rustysteel_common::{
     clips::Mark,
     config::Capture,
@@ -400,14 +401,6 @@ fn register(keys: &mut Vec<(usize, String)>) {
             false
         }
     });
-}
-
-/// Names show up in debuggers and in Process Explorer.
-pub fn named<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
-    std::thread::Builder::new()
-        .name(name.into())
-        .spawn(f)
-        .expect("Windows has no thread left")
 }
 
 /// A clip that is being written, and why when it was not asked for

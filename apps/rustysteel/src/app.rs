@@ -14,7 +14,7 @@ use rustysteel_common::{
     clips,
     config::{self, Config},
     ipc::{Conn, MicAction, Request, Response, Role, Server, Status},
-    log,
+    log, named, processes,
 };
 use std::{
     path::{Path, PathBuf},
@@ -208,7 +208,7 @@ impl App {
     pub fn sound_key(self: &Arc<Self>, number: usize) {
         let app = self.clone();
         // Away from the message loop: the disk may have to wake up.
-        std::thread::spawn(move || {
+        rustysteel_common::named("chore", move || {
             if number == 0 {
                 return lock(&app.sound).stop_sounds();
             }
@@ -463,7 +463,7 @@ impl App {
 
     /// Looks for games for as long as this process runs.
     pub fn follow_games(self: Arc<Self>) {
-        std::thread::spawn(move || {
+        named("games", move || {
             // Starting up counts as coming back to the desktop: the last run may have ended during a game.
             let mut first = true;
             let com = Com::new();
@@ -662,7 +662,7 @@ impl App {
     fn tune(self: &Arc<Self>) -> std::io::Result<()> {
         lock(&self.sound).tune(&self.config().sound)?;
         let app = self.clone();
-        std::thread::spawn(move || {
+        rustysteel_common::named("chore", move || {
             let begun = Instant::now();
             // Longer than the recording, because the microphone may have to start first.
             while begun.elapsed() < Duration::from_secs(16) && lock(&app.sound).tuning() {
@@ -712,7 +712,7 @@ impl App {
     pub fn quit(self: &Arc<Self>, ask: bool) {
         let again = self.leaving.swap(true, SeqCst);
         let app = self.clone();
-        std::thread::spawn(move || {
+        named("quit", move || {
             if again || app.close_ui(ask) {
                 tray::quit();
             }
@@ -770,11 +770,11 @@ impl App {
 
     pub fn serve(self: &Arc<Self>, mut server: Server) {
         let app = self.clone();
-        std::thread::spawn(move || loop {
+        named("pipe", move || loop {
             match server.accept() {
                 Ok(conn) => {
                     let app = app.clone();
-                    std::thread::spawn(move || app.talk(conn));
+                    named("client", move || app.talk(conn));
                 }
                 Err(e) => {
                     log!("pipe: {e}");
@@ -860,7 +860,7 @@ impl App {
                 }
                 Request::GameOver { pid } => {
                     let app = self.clone();
-                    std::thread::spawn(move || app.game_over(pid));
+                    named("game over", move || app.game_over(pid));
                     Response::Ok
                 }
                 Request::Reviewed => {
@@ -878,7 +878,7 @@ impl App {
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
                 Request::Inputs => tell(crate::sound::inputs()),
-                Request::Mic { action: ipc::MicAction::Tune } => done(self.tune()),
+                Request::Mic { action: MicAction::Tune } => done(self.tune()),
                 Request::Voices => Response::Voices {
                     voices: crate::sound::voices(),
                 },
@@ -930,7 +930,7 @@ impl App {
     /// Shows the clips of a match. Some games close their window and open another one, so this waits until the game itself is gone.
     fn game_over(&self, pid: u32) {
         let until = Instant::now() + MAX_DELAY;
-        while switcher::exists(pid) {
+        while processes::exists(pid) {
             if Instant::now() > until || self.stopping.load(SeqCst) {
                 return;
             }
@@ -968,7 +968,7 @@ impl App {
         }
         let old = clips::too_many(&self.dir, keep as usize);
         // On its own thread, because the shell can take its time.
-        std::thread::spawn(move || {
+        named("old clips", move || {
             for clip in old {
                 match clips::recycle(&clip) {
                     Ok(()) => log!("old automatic clip moved to the recycle bin: {}", clip.display()),
@@ -989,7 +989,7 @@ impl App {
         if lock(&self.config).capture.gg_notes || !rustysteel_common::instance().is_empty() || !database.exists() {
             return;
         }
-        std::thread::spawn(move || {
+        named("moments", move || {
             let done = moments::bring(&self.dir, &database).and_then(|(n, folder)| {
                 log!("notes of {n} clips taken over from SteelSeries Moments");
                 self.update(|c| {
@@ -1008,7 +1008,7 @@ impl App {
 
     /// Keeps the capture process running while it is enabled. Repeated crashes wait longer each time.
     pub fn supervise_capture(self: Arc<Self>) -> JoinHandle<()> {
-        std::thread::spawn(move || {
+        named("capture watch", move || {
             let mut delay = Duration::from_millis(500);
             while !self.stopping.load(SeqCst) {
                 if !lock(&self.config).capture.enabled {

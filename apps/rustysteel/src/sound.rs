@@ -12,7 +12,7 @@ use rustysteel_common::{
     board, config,
     games::Game,
     ipc::{self, MicAction, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
-    log,
+    log, processes,
 };
 use rustysteel_dsp::{
     chain::{surround_settings, Plan},
@@ -186,7 +186,9 @@ fn sound_of(s: &Studio) -> bool {
     let fine = |v: f64, from: f64, to: f64| (from..=to).contains(&v);
     fine(s.highpass, 20.0, 300.0)
         && fine(s.gain, 0.0, 30.0)
-        && s.bands.iter().all(|b| fine(b.hz, 20.0, 20_000.0) && fine(b.db, -20.0, 20.0) && fine(b.q, 0.1, 20.0))
+        && s.bands
+            .iter()
+            .all(|b| fine(b.hz, 20.0, 20_000.0) && fine(b.db, -20.0, 20.0) && fine(b.q, 0.1, 20.0))
 }
 
 /// What suits the voice in this recording
@@ -268,6 +270,7 @@ pub fn give_back(dir: &Path) {
         Ok(n) => log!("Sonar's effect is back on {n} channels"),
         Err(e) => log!("Sonar's effect did not come back: {e}"),
     }
+    processes::doubt(); // rare, and a wrong answer hides channels that are in use
     match takeover::hide(dir, switcher::sonar_runs()) {
         Ok(n) => log!("hid {n} channels again"),
         Err(e) => log!("cannot hide the channels again: {e}"),
@@ -344,7 +347,7 @@ impl Keeper {
         let (stop, aux) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(aux)));
         let elsewhere = Arc::new(AtomicBool::new(false));
         let (dir, s, a, e) = (dir.to_path_buf(), stop.clone(), aux.clone(), elsewhere.clone());
-        let thread = std::thread::spawn(move || {
+        let thread = rustysteel_common::named("channels", move || {
             if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a, &problem, &e)) {
                 log!("channels: {e}");
             }
@@ -415,7 +418,7 @@ pub fn test_speakers(channel: u32, stop: Arc<AtomicBool>) -> io::Result<()> {
         let _com = Com::new()?;
         endpoint(channel)?
     };
-    std::thread::spawn(move || {
+    rustysteel_common::named("speaker test", move || {
         let played = Com::new().and_then(|_com| tones::play(&id, tones::QUIET, &stop));
         if let Err(e) = played {
             log!("speaker test: {e}");
@@ -727,7 +730,12 @@ impl Sound {
                 plosive: s.plosive,
                 level: s.level,
             },
-            studio: s.found.as_ref().filter(|_| s.on).and_then(|f| Studio::deserialize(f).ok()).filter(sound_of),
+            studio: s
+                .found
+                .as_ref()
+                .filter(|_| s.on)
+                .and_then(|f| Studio::deserialize(f).ok())
+                .filter(sound_of),
             ..plan
         }
     }

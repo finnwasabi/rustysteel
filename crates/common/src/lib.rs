@@ -6,6 +6,7 @@ pub mod games;
 pub mod hotkey;
 pub mod ipc;
 pub mod logging;
+pub mod processes;
 pub mod single;
 
 use std::{
@@ -14,6 +15,14 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+/// Starts a thread. Names show up in debuggers and in Process Explorer.
+pub fn named<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .expect("Windows has no thread left")
+}
 
 /// Suffix that keeps a test run apart from the installed app (pipe, mutex, autostart entry).
 pub fn instance() -> String {

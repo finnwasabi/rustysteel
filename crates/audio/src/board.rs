@@ -187,7 +187,7 @@ impl Board {
         self.shared.own.add(id, sound, gain);
         if !std::mem::replace(&mut *runs, true) {
             let s = self.shared.clone();
-            std::thread::spawn(move || {
+            rustysteel_common::named("soundboard", move || {
                 if let Err(e) = listen(&s) {
                     log!("soundboard: {e}");
                     let mut runs = lock(&s.runs);

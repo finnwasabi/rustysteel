@@ -1,7 +1,7 @@
 //! The clip in the hand while it is dragged: a small card that hangs from the mouse, swings when it is moved, and flies back to
 //! where it was when nobody takes it. Windows can only show a stiff picture, so this is a window of its own, through which the
 //! mouse still reaches the programs below. It has a thread of its own too, because the thread of the window is busy until the drop.
-use rustysteel_common::log;
+use rustysteel_common::{log, named};
 use std::{
     sync::{
         atomic::{AtomicU8, Ordering::Relaxed},
@@ -150,7 +150,7 @@ impl Carry {
     pub fn start(card: Card) -> Self {
         let state = Arc::new(AtomicU8::new(HELD));
         let s = state.clone();
-        let thread = std::thread::spawn(move || {
+        let thread = named("carry", move || {
             if let Err(e) = carry(&card, &s) {
                 log!("the dragged clip is not shown: {e}");
             }

@@ -149,10 +149,10 @@ pub fn serve(input: impl io::Read + Send + 'static, out: impl io::Write) {
         io::BufRead::read_line(&mut input, &mut line)?;
         let job: Job = serde_json::from_str(&line)?;
         let ended = stop.clone();
-        std::thread::spawn(move || {
+        std::thread::Builder::new().name("export stop".into()).spawn(move || {
             let _ = io::copy(&mut input, &mut io::sink());
             ended.store(true, Relaxed);
-        });
+        })?;
         crate::start()?;
         let mut last = std::time::Instant::now();
         run(
