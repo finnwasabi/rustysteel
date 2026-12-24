@@ -756,14 +756,14 @@ impl App {
                     }
                     Response::Ok
                 }
-                Request::ClipSaved { result, title } => {
+                Request::ClipSaved { result, title, marks } => {
                     log!("clip: {result:?}");
                     let config = self.config();
                     if config.capture.notify {
                         tray::tell_clip(&result, &config.general, config.capture.notify_volume);
                     }
-                    if let (Ok(path), Some(title)) = (&result, title) {
-                        self.keep_automatic(path, title, config.capture.auto.keep);
+                    if let Ok(path) = &result {
+                        self.note_clip(path, title, marks, config.capture.auto.keep);
                     }
                     if let (Ok(path), true) = (&result, lock(&self.game).as_deref() != Some("Desktop")) {
                         lock(&self.fresh).push(path.clone());
@@ -830,7 +830,6 @@ impl App {
         }
     }
 
-    /// Writes down why a clip was made, and sends the oldest automatic ones away when there are more than `keep`.
     /// Shows the clips of a match. Some games close their window and open another one, so this waits until the game itself is gone.
     fn game_over(&self, pid: u32) {
         let until = Instant::now() + MAX_DELAY;
@@ -851,15 +850,23 @@ impl App {
         }
     }
 
-    fn keep_automatic(&self, path: &str, title: String, keep: u32) {
+    /// Writes down what happened in a clip and why it was made. An automatic one, which has a `title`, sends the oldest of them away
+    /// when there are more than `keep`.
+    fn note_clip(&self, path: &str, title: Option<String>, marks: Vec<clips::Mark>, keep: u32) {
+        let auto = title.is_some();
+        if !auto && marks.is_empty() {
+            return;
+        }
         let noted = clips::edit(&self.dir, Path::new(path), |n| {
-            n.title = title;
-            n.auto = true;
+            if let Some(title) = title {
+                (n.title, n.auto) = (title, true);
+            }
+            n.marks = marks;
         });
         if let Err(e) = noted {
-            return log!("clip title not saved: {e}");
+            return log!("note of the clip not saved: {e}");
         }
-        if keep == 0 {
+        if !auto || keep == 0 {
             return;
         }
         let old = clips::too_many(&self.dir, keep as usize);
@@ -965,6 +972,25 @@ impl App {
 mod tests {
     use super::*;
     use config::Capture;
+
+    #[test]
+    fn what_happened_is_noted_for_every_clip() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-marks-{}", std::process::id()));
+        let app = App::new(dir.clone(), Config::default(), None);
+        let marks = vec![clips::Mark {
+            kind: "kill".into(),
+            name: "Kill".into(),
+            time: 3.5,
+        }];
+        app.note_clip("nothing.mp4", None, vec![], 0);
+        assert!(clips::notes(&dir).is_empty());
+        app.note_clip("key.mp4", None, marks.clone(), 0);
+        app.note_clip("auto.mp4", Some("Ace".into()), marks.clone(), 0);
+        let notes = clips::notes(&dir);
+        assert!(!notes["key.mp4"].auto && notes["key.mp4"].marks == marks, "it must never be cleared away");
+        assert!(notes["auto.mp4"].auto && notes["auto.mp4"].title == "Ace" && notes["auto.mp4"].marks == marks);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn new_rules_are_told_once_and_cost_no_recording() {

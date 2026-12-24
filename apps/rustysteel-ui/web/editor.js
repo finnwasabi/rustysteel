@@ -1,7 +1,7 @@
 // The player and editor of one clip. Its order is the one of SteelSeries Moments: facts on top, the video, what belongs to the
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
-import { choose, fail, invoke, make, menu, popover, segments, slider, square, text, toast } from './ui.js';
+import { choose, fail, invoke, make, menu, popover, redraw, segments, slider, square, text, toast } from './ui.js';
 import { address, clock, details, discard, edit, fill, found, megabytes, retitle, reveal, saved, star } from './moments.js';
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTrim, share, siteName } from './share.js';
@@ -86,7 +86,7 @@ export async function play(c) {
     const was = e.crop, room = film.clientWidth - canvas.clientWidth;
     drag(ev, dx => { if (room > 0) { e.crop = limit(was + dx / room, 0, 1); shape(); } }, changed);
   };
-  const outside = new ResizeObserver(shape);
+  const outside = new ResizeObserver(() => { shape(); mark(); });
   outside.observe(screen);
   // The colours of the sounds depend on the theme.
   const themed = new MutationObserver(() => waves.forEach(w => w.paint?.()));
@@ -172,7 +172,8 @@ export async function play(c) {
   // The timeline
 
   const time = make('output'), whole = text('dim'), ruler = make('div', { className: 'ruler' }), head = make('i', { className: 'head' }), left = make('div', { className: 'names' }), lanes = make('div', { className: 'lanes' });
-  const strip = make('canvas', { className: 'strip' }), timeline = make('div', { className: 'timeline' }, left, lanes);
+  const strip = make('canvas', { className: 'strip' }), marked = !!c.marks?.length;
+  const marks = make('div', { className: 'marks', role: 'group', ariaLabel: 'Events' }), timeline = make('div', { className: `timeline${marked ? ' marked' : ''}` }, left, lanes);
   const share01 = t => seconds ? t / seconds : 0;
   function paint() {
     const t = video.currentTime;
@@ -209,7 +210,7 @@ export async function play(c) {
   const waves = [];
   function rows() {
     const names = info.sounds.map((s, i) => ({ channel: kind(s, i), i }));
-    left.replaceChildren(make('div', { className: 'number' }, time, whole), make('div', { className: 'name' }, 'Clip'),
+    left.replaceChildren(...[make('div', { className: 'number' }, time, whole), marked && text('events', 'Events'), make('div', { className: 'name of-clip' }, 'Clip'),
       ...names.map(({ channel, i }) => {
         const loud = slider({ least: 0, most: 1.5, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: `Volume of ${NAMES[channel] || 'the sound'}`, write: percent, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
         loud.ondblclick = () => { loud.set(1); loud.oninput(); };
@@ -219,8 +220,8 @@ export async function play(c) {
         show();
         return make('div', { className: 'name sound', data: { channel } }, make('div', {}, text('cut', NAMES[channel] || `Sound ${i + 1}`), loud.out), make('div', {}, quiet, loud));
       }),
-      ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), adding, file);
-    lanes.replaceChildren(ruler, make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
+      ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), adding, file].filter(Boolean));
+    lanes.replaceChildren(ruler, ...marked ? [marks] : [], make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
       ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i])),
       ...e.items.map(i => {
         const bar = make('div', { className: 'bar', data: { id: i.id }, tabIndex: 0, ariaLabel: `${itemName(i)}, when it is shown. Arrow keys move it.` }, make('b'), text('cut', itemName(i)), make('b'));
@@ -239,6 +240,19 @@ export async function play(c) {
         return make('div', { className: 'lane thin' }, bar);
       }), head);
     range();
+  }
+  /// What happened in the game, in seconds of the whole clip, so that a trim changes nothing. What would cover each other is one sign:
+  /// that of the best thing, which the list has last.
+  const BEST = ['death', 'round', 'kill', 'headshot', 'low_health', 'victory', 'kills', 'steal', 'clutch', 'ace'], EARLIER = 2;
+  function mark() {
+    if (!marked || !seconds || !lanes.clientWidth) return;
+    const near = 24 / lanes.clientWidth * seconds, groups = [];
+    for (const m of c.marks.filter(m => m.time <= seconds)) { const g = groups.at(-1); if (g && m.time - g[0].time < near) g.push(m); else groups.push([m]); }
+    redraw(marks, ...groups.map(g => {
+      const at = g[0].time, best = g.reduce((a, b) => BEST.indexOf(b.kind) > BEST.indexOf(a.kind) ? b : a), label = g.map(m => `${m.name} at ${clock(m.time)}`).join(', ');
+      return make('button', { className: 'plain', icon: BEST.includes(best.kind) ? best.kind : 'moments', ariaLabel: label, title: label, css: { left: `${share01(at) * 100}%` },
+        onpointerdown: ev => ev.stopPropagation(), onclick: () => jump(Math.max(at < e.from ? 0 : e.from, at - EARLIER)) });
+    }));
   }
   function rule() {
     const every = [1, 2, 5, 10, 15, 30, 60, 120].find(n => seconds / n <= 8) || 300;
@@ -400,6 +414,7 @@ export async function play(c) {
   }
   rows();
   rule();
+  mark();
   shape();
   drawItems();
   if (e.from && video.currentTime < e.from) jump(e.from);

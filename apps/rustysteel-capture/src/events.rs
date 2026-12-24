@@ -1,6 +1,6 @@
 //! What can happen in a game that is worth a clip, and the clip that comes of it.
 use crate::clock::SECOND;
-use rustysteel_common::config::AutoClip;
+use rustysteel_common::{clips::Mark, config::AutoClip};
 use std::collections::VecDeque;
 
 /// How much is kept before and after what happened
@@ -26,6 +26,24 @@ pub enum Kind {
     Steal(&'static str),
     Clutch,
     Ace,
+}
+
+impl Kind {
+    /// For the note of a clip. The page knows these.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Death => "death",
+            Self::RoundWon => "round",
+            Self::Kill => "kill",
+            Self::Headshot => "headshot",
+            Self::LowHealth => "low_health",
+            Self::Victory => "victory",
+            Self::Kills(_) => "kills",
+            Self::Steal(_) => "steal",
+            Self::Clutch => "clutch",
+            Self::Ace => "ace",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,17 +109,20 @@ impl Event {
 }
 
 /// What happened lately, so that every clip can say what is in it, whoever asked for it
-#[cfg_attr(not(test), expect(dead_code, reason = "the recorder does not keep the marks of a clip yet"))]
 pub struct Recent {
+    title: Title,
     all: VecDeque<Event>,
     keep: i64,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "as above"))]
 impl Recent {
-    /// `keep` is how long the picture is kept.
-    pub fn new(keep: i64) -> Self {
-        Self { all: VecDeque::new(), keep }
+    /// `keep` has to be longer than the picture is kept, because a clip is asked about when it is written.
+    pub fn new(title: Title, keep: i64) -> Self {
+        Self {
+            title,
+            all: VecDeque::new(),
+            keep,
+        }
     }
 
     pub fn add(&mut self, e: Event) {
@@ -112,8 +133,21 @@ impl Recent {
     }
 
     /// Everything from `start` up to, but not including, `end`, oldest first
-    pub fn within(&self, start: i64, end: i64) -> Vec<Event> {
-        self.all.iter().filter(|e| (start..end).contains(&e.time)).cloned().collect()
+    fn within(&self, start: i64, end: i64) -> impl Iterator<Item = &Event> {
+        self.all.iter().filter(move |e| (start..end).contains(&e.time))
+    }
+
+    /// The same for the user, with times from `start` on. A kill is left out when there is more to say about it.
+    pub fn marks(&self, start: i64, end: i64) -> Vec<Mark> {
+        let more = |k: Kind| matches!(k, Kind::Headshot | Kind::LowHealth | Kind::Kills(_));
+        self.within(start, end)
+            .filter(|e| e.kind != Kind::Kill || !self.within(e.time, e.time + 1).any(|o| more(o.kind)))
+            .map(|e| Mark {
+                kind: e.kind.id().into(),
+                name: self.title.name(e.kind),
+                time: ((e.time - start) as f64 / SECOND as f64 * 100.0).round() / 100.0,
+            })
+            .collect()
     }
 }
 
@@ -260,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_clip_knows_what_is_in_it() {
-        let mut r = Recent::new(60 * S);
+        let mut r = Recent::new(Title::Valorant, 60 * S);
         for (kind, t) in [
             (Kind::Kill, 10),
             (Kind::Death, 20),
@@ -270,7 +304,7 @@ mod tests {
         ] {
             r.add(Event::new(kind, t * S));
         }
-        let kinds = |a: i64, b: i64| r.within(a * S, b * S).iter().map(|e| e.kind).collect::<Vec<_>>();
+        let kinds = |a: i64, b: i64| r.within(a * S, b * S).map(|e| e.kind).collect::<Vec<_>>();
         assert_eq!(
             kinds(0, 75),
             [Kind::Death, Kind::Kill, Kind::Headshot],
@@ -278,6 +312,19 @@ mod tests {
         );
         assert_eq!(kinds(65, 76), [Kind::Kill, Kind::Headshot, Kind::Clutch]);
         assert!(kinds(21, 65).is_empty());
+        r.add(Event::since(Kind::Kills(3), 10 * S, 75 * S));
+        let marks = r.marks(15 * S, 76 * S);
+        let marks: Vec<_> = marks.iter().map(|m| (m.kind.as_str(), m.name.as_str(), m.time)).collect();
+        assert_eq!(
+            marks,
+            [
+                ("death", "Death", 5.0),
+                ("headshot", "Headshot", 50.0),
+                ("clutch", "Clutch", 60.0),
+                ("kills", "3 kills", 60.0)
+            ],
+            "from the start of the clip, and the headshot stands for its kill"
+        );
     }
 
     #[test]

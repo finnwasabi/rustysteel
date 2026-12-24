@@ -1,5 +1,6 @@
 //! Named pipe protocol: one JSON object per line, the client asks and the main process answers.
 use crate::{
+    clips::Mark,
     config::{AutoClip, Config},
     games::Game,
 };
@@ -66,6 +67,9 @@ pub enum Request {
         /// What happened, for clips that were saved automatically
         #[serde(default)]
         title: Option<String>,
+        /// What happened in it, whoever asked for it
+        #[serde(default)]
+        marks: Vec<Mark>,
     },
     /// Sent by the capture process when the window of a game is gone
     GameOver {

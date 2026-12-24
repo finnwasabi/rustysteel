@@ -55,6 +55,17 @@ const SHAPES = {
   step: '<path d="M7 5.5v13"/><path class="f" d="M10.5 6v12l8-6z"/>',
   stepback: '<path d="M17 5.5v13"/><path class="f" d="M13.5 6v12l-8-6z"/>',
   leave: '<path d="M13.5 4.5h6v6M19.5 4.5l-8.5 8.5M17.5 14v3.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2H10"/>',
+  // What happens in a game
+  kill: '<circle cx="12" cy="12" r="6"/><path d="M12 2.5V8M12 16v5.5M2.5 12H8M16 12h5.5"/>',
+  headshot: '<circle class="f" cx="12" cy="8.2" r="4.7"/><path class="f" d="M3.5 21a8.5 7 0 0 1 17 0z"/>',
+  kills: '<path d="M5 12.5l7-7 7 7M5 19.5l7-7 7 7"/>',
+  death: '<path d="M8.5 17.2C5.8 16 4 13.6 4 10.8 4 6.7 7.6 3.5 12 3.5s8 3.2 8 7.3c0 2.8-1.8 5.2-4.5 6.4v3.3h-7z"/><circle class="f" cx="9" cy="11.3" r="1.7"/><circle class="f" cx="15" cy="11.3" r="1.7"/>',
+  round: '<path d="M6 21V4"/><path class="f" d="M6 4h13l-3.5 4.5L19 13H6z"/>',
+  ace: '<path class="f" d="M12 2.5L21 12l-9 9.5L3 12z"/>',
+  clutch: '<path d="M12 3l7.5 2.8v5.7c0 4.6-3.1 7.6-7.5 9.5-4.4-1.9-7.5-4.9-7.5-9.5V5.8z"/>',
+  low_health: '<path d="M12 20C6.5 16 3.5 12.8 3.5 9.2A4.5 4.5 0 0 1 12 7.2a4.5 4.5 0 0 1 8.5 2C20.5 12.8 17.5 16 12 20z"/>',
+  steal: '<path class="f" d="M13.5 2.5L5 13.5h6L10 21.5l8.5-11h-6z"/>',
+  victory: '<path d="M7.5 4h9v6a4.5 4.5 0 0 1-9 0zM7.5 5.5H4.2c0 3.2 1.2 5 3.5 5.3M16.5 5.5h3.3c0 3.2-1.2 5-3.5 5.3M12 14.5V20M8 20.5h8"/>',
   minimize: '<path d="M6.5 12h11"/>',
   maximize: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
 };

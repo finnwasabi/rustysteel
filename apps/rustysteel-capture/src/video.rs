@@ -53,7 +53,7 @@ pub struct Job {
     /// Gets the encoder's output type once it is known.
     pub ready: mpsc::Sender<media::Type>,
     /// Gets the part of the picture that shows what happened, a few times a second, while the flag is set.
-    pub look: Option<(mpsc::SyncSender<Look>, Arc<AtomicBool>)>,
+    pub look: Option<mpsc::SyncSender<Look>>,
 }
 
 /// Records until `stop` is set or the window closes. The result hears when Windows has ended the capture, which can take for ever.
@@ -89,7 +89,7 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
         let scaler = Scaler::new(&dev, &ctx)?;
         let mut path: Option<(Path, RECT, Turned)> = None;
         let mut resized: Option<i64> = None;
-        let mut eye = job.look.clone().map(|(to, wanted)| Eye::new(&dev, &ctx, to, wanted));
+        let mut eye = job.look.clone().map(|to| Eye::new(&dev, &ctx, to));
         let surfaces = (0..SURFACES).map(|_| gpu::surface(&dev, out)).collect::<Result<Vec<_>>>()?;
 
         let origin = clock::now();

@@ -36,6 +36,9 @@ pub struct Note {
     /// Made by saving a trim
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trimmed: bool,
+    /// What happened in it, oldest first
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
     /// Where it was given to, newest last
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<Share>,
@@ -45,6 +48,18 @@ pub struct Note {
     /// What the editor changed: trim, sound, pictures. Only the page knows what is in it.
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub edit: serde_json::Value,
+}
+
+/// Something that happened in the game
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mark {
+    /// Such as `headshot`. The page has a sign for each.
+    pub kind: String,
+    /// For the user, such as "3 kills"
+    pub name: String,
+    /// Seconds since the start of the file, whatever the editor trims
+    pub time: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -244,6 +259,20 @@ mod tests {
         edit(&d, &d.join("5.mp4"), |n| *n = Note::default()).unwrap();
         assert_eq!(notes(&d).len(), 5);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn marks_are_optional() {
+        let mut n: Note = serde_json::from_str(r#"{"title":"Ace","auto":true}"#).unwrap();
+        assert!(n.marks.is_empty());
+        assert!(!serde_json::to_string(&n).unwrap().contains("marks"));
+        n.marks.push(Mark {
+            kind: "kills".into(),
+            name: "3 kills".into(),
+            time: 12.5,
+        });
+        let text = serde_json::to_string(&n).unwrap();
+        assert_eq!(serde_json::from_str::<Note>(&text).unwrap(), n);
     }
 
     #[test]
