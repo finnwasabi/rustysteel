@@ -585,6 +585,9 @@ impl Sound {
             bands: Plan::default().bands,
             gain: 1.0,
             echo: false,
+            changer: None,
+            polish: rustysteel_dsp::polish::Settings::OFF,
+            studio: None,
         };
         if id.is_empty() {
             return plain;
