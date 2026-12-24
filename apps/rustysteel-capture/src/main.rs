@@ -58,6 +58,8 @@ const MIC: usize = 2;
 
 /// A window that is gone and a recording without a sign of life for so many questions: 0.6 s
 const STUCK_ALONE: u32 = 3;
+/// Looks, one a second, that must find another game in front before that one is recorded
+const SETTLED: u32 = 5;
 /// Whoever sees the game close and presses the hotkey then still gets a clip.
 const LINGER: Duration = Duration::from_millis(500);
 /// Longest wait for Windows to end what belongs to this process anyway
@@ -189,18 +191,21 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         video::record(&job)
     });
 
-    for (id, text) in [(SAVE, &cfg.save_hotkey), (MIC, &cfg.mic_hotkey)] {
-        match hotkey::parse(text) {
-            // SAFETY: registers for this thread, which reads the messages below.
-            Some((mods, key)) => match unsafe { RegisterHotKey(None, id as i32, mods, key) } {
-                Ok(()) => {}
-                Err(e) => log!("hotkey {text} is taken: {e}"),
-            },
-            None if text.is_empty() => {}
-            None => log!("cannot read the hotkey {text:?}"),
-        }
-    }
+    // Another program may hold a key, and may let go of it later.
+    let mut keys_left = vec![(SAVE, cfg.save_hotkey.clone()), (MIC, cfg.mic_hotkey.clone())];
+    register(&mut keys_left);
     main.ask(&Request::Recording { game: Some(name.clone()) })?;
+    for (id, text) in &keys_left {
+        log!("hotkey {text} is taken");
+        main.ask(&Request::Tell {
+            title: format!("{text} is taken"),
+            detail: match *id {
+                SAVE => "Another program holds the key that saves a clip",
+                _ => "Another program holds the key of the microphone",
+            }
+            .into(),
+        })?;
+    }
     let folder = clip_folder(cfg);
     if let Some(free) = disk::free(&folder).filter(|f| *f < disk::LOW) {
         main.ask(&Request::Tell {
@@ -213,6 +218,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut saves: Vec<Save> = vec![];
     let mut clipped: Vec<String> = vec![];
     let mut looked = Instant::now();
+    let mut other = 0;
     let (mut last_beat, mut silent) = (0, 0);
     let mut over: Option<Instant> = None;
     let ended = loop {
@@ -287,11 +293,24 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             }
             continue;
         }
-        if game.is_none() && looked.elapsed() > Duration::from_secs(1) {
+        if looked.elapsed() > Duration::from_secs(1) {
             looked = Instant::now();
-            if game::find(cfg, profiles).is_some() {
-                log!("a game has started");
-                break Ok(());
+            register(&mut keys_left);
+            match &game {
+                None if game::find(cfg, profiles).is_some() => {
+                    log!("a game has started");
+                    break Ok(());
+                }
+                None => {}
+                // The first one may only be hidden, or still be open behind this one. Its window alone would never tell.
+                Some(g) => {
+                    let another = game::in_front(cfg, profiles).filter(|o| o.pid != g.pid);
+                    other = if another.is_some() { other + 1 } else { 0 };
+                    if let Some(o) = another.filter(|_| other >= SETTLED && saves.is_empty()) {
+                        log!("{} is played now", o.name);
+                        break Ok(());
+                    }
+                }
             }
         }
     };
@@ -340,6 +359,20 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         let _ = unsafe { TerminateProcess(GetCurrentProcess(), result.is_err() as u32) };
     }
     result
+}
+
+/// Takes the hotkeys that are free, and leaves the others in the list.
+fn register(keys: &mut Vec<(usize, String)>) {
+    keys.retain(|(id, text)| match hotkey::parse(text) {
+        // SAFETY: registers for this thread, which reads the messages.
+        Some((mods, key)) => unsafe { RegisterHotKey(None, *id as i32, mods, key) }.is_err(),
+        None => {
+            if !text.is_empty() {
+                log!("cannot read the hotkey {text:?}");
+            }
+            false
+        }
+    });
 }
 
 /// Names show up in debuggers and in Process Explorer.

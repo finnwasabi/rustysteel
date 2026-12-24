@@ -33,7 +33,7 @@ const FOLDERS: [&str; 8] = [
     r"\battlestate games\",
 ];
 /// Store programs that live in those folders.
-const NOT_GAMES: [&str; 7] = [
+const NOT_GAMES: [&str; 10] = [
     r"\riot client\",
     r"\leagueclient",
     r"\epic games\launcher\",
@@ -41,6 +41,10 @@ const NOT_GAMES: [&str; 7] = [
     r"\riot vanguard\",
     r"\steamworks shared\",
     r"\redist",
+    // Tools that Steam sells next to its games
+    r"\steamapps\common\soundpad\",
+    r"\steamapps\common\dsx\",
+    r"\steamapps\common\wallpaper_engine\",
 ];
 
 fn file_name(path: &str) -> &str {
@@ -112,9 +116,14 @@ fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> O
     })
 }
 
-pub fn find(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
+/// The game in the window that the user looks at
+pub fn in_front(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
     // SAFETY: no preconditions.
-    if let Some(g) = check(unsafe { GetForegroundWindow() }, true, cfg, profiles) {
+    check(unsafe { GetForegroundWindow() }, true, cfg, profiles)
+}
+
+pub fn find(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
+    if let Some(g) = in_front(cfg, profiles) {
         return Some(g);
     }
     if cfg.extra_games.is_empty() {
@@ -173,6 +182,9 @@ mod tests {
             r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"D:\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe",
+            r"D:\Steam\steamapps\common\wallpaper_engine\bin\ui32.exe",
+            r"D:\Steam\steamapps\common\Soundpad\Soundpad.exe",
+            r"D:\Steam\steamapps\common\DSX\DSX.exe",
         ] {
             assert!(!is_game(no, true, &c, &[]), "{no}");
         }

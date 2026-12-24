@@ -108,7 +108,12 @@ pub struct Engine {
 impl Engine {
     /// `master` is linear.
     pub fn start(channels: Vec<Channel>, outputs: Choice, master: f32) -> Self {
-        let kept = channels.iter().filter_map(|c| c.plan.surround.clone()).collect();
+        let mut kept: Vec<Arc<Filters>> = vec![];
+        for f in channels.iter().filter_map(|c| c.plan.surround.as_ref()) {
+            if !kept.iter().any(|k| Arc::ptr_eq(k, f)) {
+                kept.push(f.clone());
+            }
+        }
         let shared = Arc::new(Shared {
             peaks: channels.iter().map(|_| Default::default()).collect(),
             sliders: channels.iter().map(|_| AtomicU32::new(0)).collect(),
@@ -129,13 +134,19 @@ impl Engine {
     pub fn set(&self, channels: Vec<Channel>, outputs: Choice) {
         let mut kept = lock(&self.kept);
         kept.retain(|f| Arc::strong_count(f) > 1);
-        kept.extend(channels.iter().filter_map(|c| c.plan.surround.clone()));
+        for f in channels.iter().filter_map(|c| c.plan.surround.as_ref()) {
+            // Twice in the list, and the count above would never fall to one.
+            if !kept.iter().any(|k| Arc::ptr_eq(k, f)) {
+                kept.push(f.clone());
+            }
+        }
         let route = |c: &[Channel]| c.iter().map(|c| c.output.clone()).collect::<Vec<_>>();
+        // One lock at a time, here and in `supervise`, so that the two can never wait for each other.
+        let before = std::mem::replace(&mut *lock(&self.shared.outputs), outputs.clone());
         let mut now = lock(&self.shared.channels);
-        let moved = route(&now) != route(&channels) || *lock(&self.shared.outputs) != outputs;
+        let moved = route(&now) != route(&channels) || before != outputs;
         *now = channels;
         drop(now);
-        *lock(&self.shared.outputs) = outputs;
         self.shared.version.fetch_add(1, Relaxed);
         if let (true, Some(t)) = (moved, &self.supervisor) {
             t.thread().unpark();
@@ -179,6 +190,10 @@ impl Drop for Engine {
 
 struct Session {
     setup: Setup,
+    /// Channels that could not be opened. The others play without them.
+    missing: Arc<Mutex<Vec<(usize, String)>>>,
+    /// When to try those again
+    again: Instant,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Result<()>>,
     born: Instant,
@@ -187,13 +202,25 @@ struct Session {
 impl Session {
     fn start(shared: &Arc<Shared>, setup: Setup) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let (s, now, end) = (shared.clone(), setup.clone(), stop.clone());
+        let missing = Arc::new(Mutex::new(vec![]));
+        let (s, now, end, out) = (shared.clone(), setup.clone(), stop.clone(), missing.clone());
         Self {
             setup,
+            missing,
+            again: Instant::now() + SLOWEST,
             stop,
-            thread: std::thread::spawn(move || run(&s, &now, &end)),
+            thread: std::thread::spawn(move || run(&s, &now, &end, &out)),
             born: Instant::now(),
         }
+    }
+
+    /// True once a channel that was missing can be opened again, for example after a program let go of it.
+    fn incomplete(&mut self, channels: &[Channel]) -> bool {
+        if Instant::now() < self.again {
+            return false;
+        }
+        self.again = Instant::now() + SLOWEST;
+        lock(&self.missing).iter().any(|(i, id)| Input::new(*i, id, &channels[*i]).is_ok())
     }
 
     /// Why it failed, if it did.
@@ -227,7 +254,7 @@ fn supervise(shared: &Arc<Shared>) {
         Err(e) => return log!("sound: {e}"),
     };
     let mut all = vec![];
-    let mut sliders: Vec<(usize, Slider)> = vec![];
+    let mut sliders: Vec<(usize, String, Slider)> = vec![];
     let mut said = String::new();
     let mut say = |s: String| {
         if s != said {
@@ -236,7 +263,8 @@ fn supervise(shared: &Arc<Shared>) {
         }
     };
     while !shared.stop.load(Relaxed) {
-        let (outputs, channels) = (lock(&shared.outputs).clone(), lock(&shared.channels).clone());
+        let outputs = lock(&shared.outputs).clone();
+        let channels = lock(&shared.channels).clone();
         let changed = watch.changed();
         if changed {
             match device::list() {
@@ -250,20 +278,24 @@ fn supervise(shared: &Arc<Shared>) {
             }
         }
         let (wanted, main) = (setups(&all, &channels, &outputs), device::pick(&all, &outputs).map(|d| d.id.clone()));
-        if changed {
-            let sources = wanted.iter().flat_map(|w| &w.sources);
-            sliders = sources.filter_map(|(i, id)| Some((*i, Slider::new(id).ok()?))).collect();
+        // Also when only our own choice of devices changed: a channel without its slider plays at full volume.
+        let sources = || wanted.iter().flat_map(|w| &w.sources);
+        if changed || !sources().map(|(i, id)| (i, id)).eq(sliders.iter().map(|(i, id, _)| (i, id))) {
+            sliders = sources().filter_map(|(i, id)| Some((*i, id.clone(), Slider::new(id).ok()?))).collect();
         }
-        for (i, slider) in &sliders {
+        for (i, _, slider) in &sliders {
             if let Ok(db) = slider.decibels() {
                 shared.sliders[*i].store(db.to_bits(), Relaxed);
             }
         }
         let before = sessions.len();
-        let (keep, gone) = sessions.into_iter().partition(|s| !s.thread.is_finished() && wanted.contains(&s.setup));
+        let (keep, gone) = sessions
+            .into_iter()
+            .partition(|s| !s.thread.is_finished() && wanted.contains(&s.setup));
         sessions = keep;
+        let mut gone: Vec<Session> = gone;
+        gone.extend(sessions.extract_if(.., |s| s.incomplete(&channels)));
         let mut changed = sessions.len() != before;
-        let gone: Vec<Session> = gone;
         gone.iter().for_each(|s| s.stop.store(true, Relaxed)); // all at once, so that nobody waits for another
         for s in gone {
             let (device, long) = (s.setup.output.id.clone(), s.born.elapsed() > SLOWEST);
@@ -553,7 +585,7 @@ fn full_speed() {
 }
 
 /// One session, on its own thread. Ends without an error only when asked to.
-fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
+fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(usize, String)>>) -> Result<()> {
     let _com = Com::new()?;
     let mut task = 0;
     // SAFETY: `task` lives through the call. Without the priority sound still works, just less safely.
@@ -566,8 +598,22 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool) -> Result<()> {
     let mut seen = shared.version.load(Relaxed);
     let mut inputs = {
         let channels = lock(&shared.channels);
-        let all: Result<Vec<_>> = setup.sources.iter().map(|(i, id)| Input::new(*i, id, &channels[*i])).collect();
-        all?
+        let (mut inputs, mut failed) = (vec![], None);
+        for (i, id) in &setup.sources {
+            match Input::new(*i, id, &channels[*i]) {
+                Ok(input) => inputs.push(input),
+                // A program may keep one channel to itself. That is no reason to silence the others.
+                Err(e) => {
+                    log!("sound: cannot open {}: {e}", channels[*i].name);
+                    lock(missing).push((*i, id.clone()));
+                    failed = Some(e);
+                }
+            }
+        }
+        match failed {
+            Some(e) if inputs.is_empty() => return Err(e),
+            _ => inputs,
+        }
     };
 
     let mut out = client(&setup.output.id)?;

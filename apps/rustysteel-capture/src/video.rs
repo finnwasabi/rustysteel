@@ -109,6 +109,7 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                 late += missed;
             }
             enc.collect(|p| packets.push(p))?;
+            enc.below(SURFACES - 1, |p| packets.push(p))?;
             let mut image = source.next()?;
             while image.is_none() && used == 0 && !stop.load(Relaxed) && !job.target.gone() {
                 job.beat.fetch_add(1, Relaxed);

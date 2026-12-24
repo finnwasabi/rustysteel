@@ -112,11 +112,14 @@ fn find(flow: EDataFlow, state: DEVICE_STATE) -> Result<Vec<Device>> {
         let all = enumerator()?.EnumAudioEndpoints(flow, state)?;
         let mut out = vec![];
         for i in 0..all.GetCount()? {
-            let d = all.Item(i)?;
-            let store = d.OpenPropertyStore(STGM_READ)?;
+            // A device can go while it is being listed. The others are still there.
+            let Ok(d) = all.Item(i) else { continue };
+            let (Ok(store), Ok(id)) = (d.OpenPropertyStore(STGM_READ), d.GetId()) else {
+                continue;
+            };
             let text = |k: &PROPERTYKEY| store.GetValue(k).map(|v| v.to_string()).unwrap_or_default();
             out.push(Device {
-                id: take(d.GetId()?),
+                id: take(id),
                 name: text(&PKEY_Device_DeviceDesc),
                 adapter: text(&PKEY_DeviceInterface_FriendlyName),
             });

@@ -212,6 +212,8 @@ struct Input {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     process: Option<u32>,
+    /// The microphone, when it is one
+    device: Option<String>,
     /// Programs that are to be left out as soon as one of them runs
     left_out: Vec<String>,
     asked: Instant,
@@ -252,11 +254,11 @@ impl Input {
                 cbSize: 0,
             };
             let convert = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            let (client, flags) = match process {
-                Some(p) => (process_client(p, mode)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert),
+            let (client, flags, device) = match process {
+                Some(p) => (process_client(p, mode)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, None),
                 None => {
-                    let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                    (all.GetDefaultAudioEndpoint(eCapture, eConsole)?.Activate(CLSCTX_ALL, None)?, convert)
+                    let d = microphone()?;
+                    (d.Activate(CLSCTX_ALL, None)?, convert, Some(name(&d)?))
                 }
             };
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, KEPT, 0, &format, None)?;
@@ -266,19 +268,21 @@ impl Input {
                 client,
                 capture,
                 process,
+                device,
                 left_out,
                 asked: Instant::now(),
             }))
         }
     }
 
-    /// Process capture goes quiet without an error when the app ends.
+    /// Process capture goes quiet without an error when the app ends. The user may also choose another microphone.
     fn gone(&mut self) -> bool {
         if self.asked.elapsed() < Duration::from_secs(1) {
             return false;
         }
         self.asked = Instant::now();
         self.process.is_some_and(|p| crate::game::process_path(p).is_none())
+            || self.device.is_some() && microphone().and_then(|d| name(&d)).is_ok_and(|now| Some(now) != self.device)
             || !self.left_out.is_empty() && matches!(root_process(&self.left_out), Ok(Some(_)))
     }
 
@@ -318,6 +322,25 @@ impl Drop for Input {
         unsafe {
             let _ = self.client.Stop();
         }
+    }
+}
+
+/// The microphone that Windows gives to programs
+fn microphone() -> Result<IMMDevice> {
+    // SAFETY: COM is up on this thread.
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        all.GetDefaultAudioEndpoint(eCapture, eConsole)
+    }
+}
+
+fn name(d: &IMMDevice) -> Result<String> {
+    // SAFETY: the text is copied, then freed once.
+    unsafe {
+        let p = d.GetId()?;
+        let id = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0.cast()));
+        Ok(id)
     }
 }
 

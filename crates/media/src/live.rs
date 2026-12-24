@@ -108,6 +108,21 @@ impl Encoder {
         Ok(())
     }
 
+    /// Waits until the encoder holds fewer pictures than this, so that one it has not read yet is not painted over.
+    pub fn below(&mut self, most: usize, mut f: impl FnMut(Packet)) -> Result<()> {
+        // The one of Windows holds on to the textures by itself, and asks for a picture when it wants one.
+        let Way::Amd(enc, _) = &mut self.way else { return Ok(()) };
+        let start = Instant::now();
+        while enc.inside() >= most as u64 {
+            match enc.take()? {
+                Some(p) => f(p),
+                None if start.elapsed() > PATIENCE => return Err(Error::new(E_FAIL, "AMD's encoder has stopped")),
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        Ok(())
+    }
+
     /// Gives a picture to the encoder, which reads it later. Only after `collect`.
     pub fn give(&mut self, picture: &ID3D11Texture2D, time: i64, f: impl FnMut(Packet)) -> Result<()> {
         match &mut self.way {
