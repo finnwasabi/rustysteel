@@ -414,8 +414,11 @@ pub fn icon(path: &str) -> io::Result<Vec<u8>> {
         let got = GetIconInfo(icons[0], &mut parts);
         let _ = DestroyIcon(icons[0]);
         got?;
-        let _ = DeleteObject(parts.hbmMask.into());
-        to_bmp(parts.hbmColor, true)
+        // Both first, because reading one releases it.
+        let (mask, picture) = (Rows::read(parts.hbmMask), Rows::read(parts.hbmColor));
+        let mut picture = picture?;
+        picture.see_through(mask.ok().as_ref());
+        Ok(picture.bmp(true))
     }
 }
 
@@ -426,58 +429,78 @@ fn picture(path: &Path, size: SIZE, how: SIIGBF) -> io::Result<Vec<u8>> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None)?;
         let picture = item.cast::<IShellItemImageFactory>()?.GetImage(size, how)?;
-        to_bmp(picture, false)
+        Ok(Rows::read(picture)?.bmp(false))
     }
 }
 
-/// Writes a BMP file into memory and releases the bitmap. With `clear` it can be seen through.
-fn to_bmp(picture: HBITMAP, clear: bool) -> io::Result<Vec<u8>> {
-    // SAFETY: the buffer has the size that the header promises, and the screen DC is released.
-    unsafe {
-        let mut b = BITMAP::default();
-        GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some((&raw mut b).cast()));
-        let bytes = b.bmWidth as usize * b.bmHeight as usize * 4;
-        let mut info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: b.bmWidth,
-                biHeight: b.bmHeight,
-                biPlanes: 1,
-                biBitCount: 32,
-                biSizeImage: bytes as u32,
+/// A picture in memory: rows from the bottom up, each dot as blue, green, red and alpha
+struct Rows {
+    wide: i32,
+    high: i32,
+    dots: Vec<u8>,
+}
+
+impl Rows {
+    /// Releases the bitmap, too.
+    fn read(picture: HBITMAP) -> io::Result<Self> {
+        // SAFETY: the buffer has the size that the header promises, and the screen DC is released.
+        unsafe {
+            let mut b = BITMAP::default();
+            GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some((&raw mut b).cast()));
+            let mut dots = vec![0u8; b.bmWidth as usize * b.bmHeight as usize * 4];
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: b.bmWidth,
+                    biHeight: b.bmHeight,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biSizeImage: dots.len() as u32,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        };
-        let start = 14 + size_of::<BITMAPV4HEADER>();
-        let mut out = vec![0u8; start + bytes];
-        let screen = GetDC(None);
-        let lines = GetDIBits(
-            screen,
-            picture,
-            0,
-            b.bmHeight as u32,
-            Some(out[start..].as_mut_ptr().cast()),
-            &mut info,
-            DIB_RGB_COLORS,
-        );
-        ReleaseDC(None, screen);
-        let _ = DeleteObject(picture.into());
-        if lines == 0 {
-            return Err(io::Error::other("no picture"));
+            };
+            let screen = GetDC(None);
+            let to = Some(dots.as_mut_ptr().cast());
+            let lines = GetDIBits(screen, picture, 0, b.bmHeight as u32, to, &mut info, DIB_RGB_COLORS);
+            ReleaseDC(None, screen);
+            let _ = DeleteObject(picture.into());
+            if lines == 0 {
+                return Err(io::Error::other("no picture"));
+            }
+            Ok(Self {
+                wide: b.bmWidth,
+                high: b.bmHeight,
+                dots,
+            })
         }
-        out[..2].copy_from_slice(b"BM");
-        let total = out.len() as u32;
-        out[2..6].copy_from_slice(&total.to_le_bytes());
-        out[10..14].copy_from_slice(&(start as u32).to_le_bytes());
+    }
+
+    /// Old icons have no alpha at all, which would make them invisible. Their shape is in the `mask`, where white is what is left out.
+    fn see_through(&mut self, mask: Option<&Self>) {
+        if self.dots.as_chunks::<4>().0.iter().any(|d| d[3] != 0) {
+            return;
+        }
+        let mask = mask
+            .filter(|m| (m.wide, m.high) == (self.wide, self.high))
+            .map(|m| m.dots.as_chunks::<4>().0);
+        let mut out = mask.into_iter().flatten().map(|m| m[0] != 0);
+        for dot in self.dots.as_chunks_mut::<4>().0 {
+            dot[3] = if out.next().unwrap_or_default() { 0 } else { 255 };
+        }
+    }
+
+    /// The picture as a BMP file. With `clear` it can be seen through.
+    fn bmp(&self, clear: bool) -> Vec<u8> {
+        let start = 14 + size_of::<BITMAPV4HEADER>();
         let header = BITMAPV4HEADER {
             bV4Size: size_of::<BITMAPV4HEADER>() as u32,
-            bV4Width: b.bmWidth,
-            bV4Height: b.bmHeight,
+            bV4Width: self.wide,
+            bV4Height: self.high,
             bV4Planes: 1,
             bV4BitCount: 32,
             bV4V4Compression: BI_BITFIELDS,
-            bV4SizeImage: bytes as u32,
+            bV4SizeImage: self.dots.len() as u32,
             bV4RedMask: 0xff_0000,
             bV4GreenMask: 0xff00,
             bV4BlueMask: 0xff,
@@ -485,9 +508,15 @@ fn to_bmp(picture: HBITMAP, clear: bool) -> io::Result<Vec<u8>> {
             bV4CSType: 0x7352_4742, // sRGB
             ..Default::default()
         };
-        let header = std::slice::from_raw_parts((&raw const header).cast::<u8>(), size_of::<BITMAPV4HEADER>());
-        out[14..start].copy_from_slice(header);
-        Ok(out)
+        // SAFETY: the header is plain numbers and lives through the copy.
+        let header = unsafe { std::slice::from_raw_parts((&raw const header).cast::<u8>(), size_of::<BITMAPV4HEADER>()) };
+        let mut out = b"BM".to_vec();
+        out.extend(((start + self.dots.len()) as u32).to_le_bytes());
+        out.extend([0; 4]);
+        out.extend((start as u32).to_le_bytes());
+        out.extend(header);
+        out.extend(&self.dots);
+        out
     }
 }
 
@@ -568,6 +597,28 @@ unsafe fn chosen(d: &IFileDialog, owner: HWND) -> io::Result<Option<PathBuf>> {
     file_of(&d.GetResult()?).map(Some)
 }
 
+/// Looks whether a folder can be used, and says why not. With `create` it is for new clips: it is made, and a file is written to it.
+pub fn check_folder(folder: &str, create: bool) -> io::Result<()> {
+    let path = PathBuf::from(folder.replace('/', "\\"));
+    let no = |why: String| Err(io::Error::other(why));
+    if !path.is_absolute() {
+        return no("Type the whole path, such as D:\\Clips.".into());
+    }
+    if let Some(root) = path.ancestors().last().filter(|r| !r.exists()) {
+        return no(format!("{} is not there. Connect that drive, or choose another one.", root.display()));
+    }
+    if path.is_file() {
+        return no("This is a file, not a folder.".into());
+    }
+    if !create {
+        return if path.is_dir() { Ok(()) } else { no("There is no such folder.".into()) };
+    }
+    fs::create_dir_all(&path)?;
+    let probe = path.join(format!("rustysteel-{}.tmp", std::process::id()));
+    fs::write(&probe, "")?;
+    fs::remove_file(probe)
+}
+
 pub fn open_folder(folder: &str) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     std::process::Command::new("explorer.exe")
@@ -590,6 +641,53 @@ mod tests {
         for (r, n) in [("bytes=10-", 10), ("bytes=5-2", 10), ("bytes=x", 10), ("bytes=0-", 0)] {
             assert_eq!(wanted(Some(r), n), None, "{r} of {n}");
         }
+    }
+
+    #[test]
+    fn icons_without_alpha_take_their_shape_from_the_mask() {
+        let rows = |dots: &[[u8; 4]]| Rows {
+            wide: dots.len() as i32,
+            high: 1,
+            dots: dots.concat(),
+        };
+        let alpha = |r: &Rows| r.dots.chunks(4).map(|d| d[3]).collect::<Vec<_>>();
+        let mask = rows(&[[0; 4], [255, 255, 255, 0]]);
+        let mut old = rows(&[[1, 2, 3, 0], [4, 5, 6, 0]]);
+        old.see_through(Some(&mask));
+        assert_eq!(alpha(&old), [255, 0]);
+        let mut alone = rows(&[[1, 2, 3, 0], [4, 5, 6, 0]]);
+        alone.see_through(Some(&rows(&[[255; 4]])));
+        assert_eq!(alpha(&alone), [255, 255], "a mask of another size says nothing");
+        let mut new = rows(&[[1, 2, 3, 0], [4, 5, 6, 9]]);
+        new.see_through(Some(&mask));
+        assert_eq!(alpha(&new), [0, 9]);
+        let file = new.bmp(true);
+        assert_eq!(&file[..2], b"BM");
+        assert_eq!(file.len(), u32::from_le_bytes(file[2..6].try_into().unwrap()) as usize);
+        assert_eq!(&file[file.len() - 8..], &new.dots[..]);
+    }
+
+    #[test]
+    fn a_folder_for_clips_is_made_or_refused() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-folder-{}", std::process::id()));
+        let inside = dir.join("a").join("b");
+        let ask = |p: &Path, create| check_folder(&p.display().to_string(), create);
+        assert!(ask(&inside, false).is_err());
+        assert!(!dir.exists());
+        ask(&inside, true).unwrap();
+        ask(&inside, false).unwrap();
+        assert_eq!(fs::read_dir(&inside).unwrap().count(), 0, "the trial file is gone");
+        fs::write(dir.join("file"), "").unwrap();
+        for create in [false, true] {
+            assert!(ask(&dir.join("file"), create).is_err());
+            assert!(check_folder("Clips", create).is_err());
+        }
+        let free = ('A'..='Z').map(|c| format!("{c}:\\")).find(|d| !Path::new(d).exists());
+        if let Some(drive) = free {
+            let e = check_folder(&format!("{drive}x/y"), true).unwrap_err().to_string();
+            assert!(e.starts_with(&drive), "{e}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

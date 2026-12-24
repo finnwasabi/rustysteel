@@ -1,8 +1,8 @@
 // The player and editor of one clip. Its order is the one of SteelSeries Moments: facts on top, the video, what belongs to the
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
-import { choose, fail, invoke, make, menu, popover, redraw, segments, slider, square, text, toast } from './ui.js';
-import { address, clock, details, discard, edit, fill, found, megabytes, retitle, reveal, saved, star } from './moments.js';
+import { choose, fail, invoke, make, menu, popover, redraw, segments, shutPopup, slider, square, text, toast } from './ui.js';
+import { address, clock, details, discard, edit, fill, found, lost, megabytes, reach, retitle, reveal, saved, star } from './moments.js';
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTrim, share, siteName } from './share.js';
 
@@ -32,7 +32,7 @@ export async function play(c) {
   e.gains ||= [];
   e.muted ||= [];
   e.items ||= [];
-  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false;
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false, broken = false;
 
   const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
@@ -67,7 +67,14 @@ export async function play(c) {
     sound?.volume(player.muted ? 0 : player.volume);
   };
   const mix = i => sound?.gain(i, e.muted[i] ? 0 : e.gains[i] ?? 1);
-  video.onerror = () => !closed && toast('This clip cannot be played', video.error?.message, true);
+  video.onerror = async () => {
+    if (closed) return;
+    const gone = await lost(c);
+    if (closed) return;
+    if (!gone) return toast('This clip cannot be played', 'The file is broken, or Windows cannot play its format.', true);
+    toast('This clip is gone', 'Its file was deleted or moved.', true);
+    close();
+  };
 
   // The video, and what lies on it
 
@@ -89,7 +96,7 @@ export async function play(c) {
     const was = e.crop, room = film.clientWidth - canvas.clientWidth;
     drag(ev, dx => { if (room > 0) { e.crop = limit(was + dx / room, 0, 1); shape(); } }, changed);
   };
-  const outside = new ResizeObserver(() => { shape(); mark(); });
+  const outside = new ResizeObserver(() => { shape(); rule(); mark(); });
   outside.observe(screen);
   // The colours of the sounds depend on the theme.
   const themed = new MutationObserver(() => waves.forEach(w => w.paint?.()));
@@ -142,7 +149,8 @@ export async function play(c) {
     paint();
   }
   function add(i) {
-    const long = i.to ? i.to - i.from : 4, from = i.to ? i.from : limit(video.currentTime, e.from, Math.max(e.from, end() - 0.5));
+    // Near the end it begins earlier, so that there is time to read it.
+    const long = i.to ? i.to - i.from : Math.min(4, end() - e.from), from = i.to ? i.from : limit(video.currentTime, e.from, end() - long);
     const item = { x: 0.5, y: 0.5, ...i, id: crypto.randomUUID(), from, to: Math.min(from + long, seconds) };
     e.items.push(item);
     chosen = item;
@@ -192,7 +200,7 @@ export async function play(c) {
   // The timeline
 
   const time = make('output'), whole = text('dim'), ruler = make('div', { className: 'ruler' }), head = make('i', { className: 'head' }), left = make('div', { className: 'names' }), lanes = make('div', { className: 'lanes' });
-  const strip = make('canvas', { className: 'strip' }), marked = !!c.marks?.length;
+  const strip = make('canvas', { className: 'frames' }), marked = !!c.marks?.length;
   const marks = make('div', { className: 'marks', role: 'group', ariaLabel: 'Events' }), timeline = make('div', { className: `timeline${marked ? ' marked' : ''}` }, left, lanes);
   const share01 = t => seconds ? t / seconds : 0;
   function paint() {
@@ -279,8 +287,11 @@ export async function play(c) {
     }));
   }
   function rule() {
+    if (!seconds) return;
+    // Two times need this much room beside each other. The last one ends where the clip does.
+    const room = (clock(seconds).length * 14 + 6) / (lanes.clientWidth || 1000) * seconds;
     const every = [1, 2, 5, 10, 15, 30, 60, 120].find(n => seconds / n <= 8) || 300;
-    ruler.replaceChildren(...Array.from({ length: Math.ceil(seconds / every) }, (_, i) => i * every).filter(t => !t || seconds - t > every / 3).map(t => make('span', { textContent: clock(t), css: { left: `${share01(t) * 100}%` } })), make('span', { className: 'last', textContent: clock(seconds) }));
+    ruler.replaceChildren(...Array.from({ length: Math.ceil(seconds / every) }, (_, i) => i * every).filter(t => !t || seconds - t > room).map(t => make('span', { textContent: clock(t), css: { left: `${share01(t) * 100}%` } })), make('span', { className: 'last', textContent: clock(seconds) }));
   }
   function wave(canvas, bars) {
     const w = canvas.width = Math.round((lanes.clientWidth || 1000) * devicePixelRatio), h = canvas.height = 96, c = canvas.getContext('2d');
@@ -348,7 +359,7 @@ export async function play(c) {
   };
   const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: 'Trim the clip first', onclick: async () => { await flush(); await saveTrim(c); } }, 'Save trim');
   const shareIt = async () => { video.pause(); await flush(); await share(c, seconds); };
-  const more = square('more', 'More', () => menu(more, [['Share to...', 'share', shareIt], ['Export', 'bring', async () => { await flush(); exportClip(c, seconds); }], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', async () => { await retitle(c); title.value = c.label; }], ['Open file location', 'folder', () => reveal(c)], null,
+  const more = square('more', 'More', () => menu(more, [['Share to...', 'share', shareIt, { off: broken }], ['Export', 'bring', async () => { await flush(); exportClip(c, seconds); }, { off: broken }], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', async () => { await retitle(c); title.value = c.label; }], ['Open file location', 'folder', () => reveal(c)], null,
     ['Undo all edits', 'reset', wipe, { off: !isEdited(e) }], ['Delete', 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
   const title = make('input', { type: 'text', value: c.label, ariaLabel: 'Title', maxLength: 80 });
   title.onchange = () => edit(c, { title: title.value.trim() }).then(() => { title.value = c.label; });
@@ -372,6 +383,7 @@ export async function play(c) {
 
   function leave() {
     if (closed) return;
+    shutPopup();
     flush();
     closed = true;
     video.pause();
@@ -385,8 +397,10 @@ export async function play(c) {
     document.getElementById('moments').inert = false;
   }
   const close = () => { leave(); fill(); dispatchEvent(new Event('watched')); };
+  /// Back to the clip in the library, for whoever uses the keyboard
+  const back = () => { close(); if (!document.querySelector('dialog[open]')) reach(c.id); };
   const box = make('div', { id: 'viewer', role: 'dialog', ariaLabel: c.label, tabIndex: -1, className: localStorage.folded ? 'folded' : '' },
-    make('header', {}, nav('previous', 'Previous clip', -1), nav('next', 'Next clip', 1), text('', c.date.toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: 'Open file location', onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', 'Close', close)),
+    make('header', {}, nav('previous', 'Previous clip', -1), nav('next', 'Next clip', 1), text('', c.date.toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: 'Open file location', onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', 'Close', back)),
     screen, fold, aside,
     make('div', { className: 'controls' }, make('div', { className: 'left' }, loud, loud.out),
       make('div', {}, snapshot, mute, square('back', 'Go to start', () => jump(e.from)), square('stepback', 'Step back one frame (,)', () => frame(-1)), go, square('step', 'Step forward one frame (.)', () => frame(1)), square('forward', 'Go to end', () => { video.pause(); jump(end() - 0.5 / fps); }), full),
@@ -397,9 +411,11 @@ export async function play(c) {
   box.clip = c;
   const turn = n => { player.volume = limit(Math.round((player.volume + n) * 20) / 20, 0, 1); player.muted = false; level(); };
   box.onkeydown = ev => {
+    // Keys belong to the popup, although its button keeps the focus. Escape closes that and not the clip.
+    if (document.querySelector('.pop:popover-open') || broken && !['Escape', 'PageUp', 'PageDown'].includes(ev.key)) return;
     if (ev.ctrlKey || ev.altKey || ev.target.matches('input:not([type=range]), textarea, select') || ev.key === ' ' && ev.target.matches('button, summary') || ev.target.matches('input[type=range]') && ev.key.startsWith('Arrow')) return;
     const act = { ' ': toggle, k: toggle, ArrowLeft: () => jump(video.currentTime - 5), ArrowRight: () => jump(video.currentTime + 5), j: () => jump(video.currentTime - 10), l: () => jump(video.currentTime + 10), ',': () => frame(-1), '.': () => frame(1), Home: () => jump(0), End: () => { video.pause(); jump(seconds); },
-      ArrowUp: () => turn(0.05), ArrowDown: () => turn(-0.05), m: () => mute.click(), f: () => full.click(), i: () => trim('from', number() / fps), o: () => trim('to', (number() + 1) / fps), Escape: () => chosen ? select() : close(), PageUp: () => step(-1), PageDown: () => step(1) }[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key]
+      ArrowUp: () => turn(0.05), ArrowDown: () => turn(-0.05), m: () => mute.click(), f: () => full.click(), i: () => trim('from', number() / fps), o: () => trim('to', (number() + 1) / fps), Escape: () => chosen ? select() : back(), PageUp: () => step(-1), PageDown: () => step(1) }[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key]
       || (/^\d$/.test(ev.key) && (() => jump(ev.key / 10 * seconds)));
     if (act) { ev.preventDefault(); act(); }
   };
@@ -433,7 +449,15 @@ export async function play(c) {
     if (closed) return;
     video.muted = player.muted;
     video.volume = player.volume;
-    if (!video.duration) await new Promise(ok => { video.onloadedmetadata = ok; });
+    if (!video.duration && !video.error) await new Promise(ok => { for (const e of ['loadedmetadata', 'error']) video.addEventListener(e, ok, { once: true }); });
+    if (closed) return;
+    if (!video.duration) {
+      // What is left is to see where it lies, and to delete it.
+      broken = true;
+      swap(go, 'play', 'Play');
+      for (const b of box.querySelectorAll('.controls button, .controls input, .names button, .segments button')) b.disabled = b !== more;
+      return;
+    }
     seconds = video.duration;
   }
   rows();

@@ -1,6 +1,6 @@
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
-import { ask, choose, dialog, fail, invoke, make, menu, segments, square, text, toast, toggle } from './ui.js';
-import { address, clock, edit, library, megabytes, renew, show } from './moments.js';
+import { ask, choose, dialog, fail, invoke, make, menu, once, readable, segments, square, text, toast, toggle } from './ui.js';
+import { address, clock, details, edit, library, megabytes, renew, show } from './moments.js';
 
 // Texts and pictures on a video
 
@@ -90,12 +90,13 @@ export async function run(label, build, purpose, name, seen) {
     box.remove();
   }
 }
-addEventListener('leave', async () => {
+// Whoever closes the window twice is asked once.
+addEventListener('leave', once(async () => {
   const yes = await dialog('', close => [make('h2', { textContent: 'Close and stop the export?' }), make('p', { textContent: `${running || 'An export'} is not done yet. Nothing of it is kept when you close now.` }),
     make('div', { className: 'buttons' }, make('button', { textContent: 'Keep going', onclick: () => close() }), make('button', { textContent: 'Close', className: 'danger', onclick: () => close(true) }))]);
   if (yes) invoke('window', { action: 'leave' });
   else ask({ type: 'stay' }).catch(() => {}); // or a Quit in the tray would still wait for the window
-});
+}));
 
 const wantedName = c => (c.title || c.name).slice(0, 80);
 const MB = 1048576, SIZES = [['0', 'Original'], ['10', '10 MB'], ['20', '20 MB'], ['50', '50 MB'], ['100', '100 MB']];
@@ -124,7 +125,15 @@ export async function saveTrim(c) {
   return made;
 }
 
-export function exportClip(c, seconds) {
+/// Says so when nothing can be made of a clip.
+async function unusable(c, seconds) {
+  if (seconds || await soundsOf(c) !== undefined) return false;
+  toast('This clip cannot be read', 'The file is broken or not finished.', true);
+  return true;
+}
+
+export const exportClip = once(async (c, seconds) => {
+  if (await unusable(c, seconds)) return;
   return dialog('', close => {
     let size = '0';
     const about = make('div', { className: 'dim' }), format = make('div', {}, formatChoice('export', () => paint())), words = text('dim');
@@ -137,7 +146,7 @@ export function exportClip(c, seconds) {
     const made = await run('Exporting', () => shareJob(c, size, formatFor('export')), 'export', wantedName(c));
     if (made) toast('Clip exported', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id })]);
   });
-}
+});
 
 // Sharing: the same places as in the original. The file is made here, and the user drops it there.
 
@@ -150,6 +159,9 @@ const SITES = {
   reddit: ['Reddit', 'Drag the clip into the images and video part of your post.'],
 };
 export const siteName = s => SITES[s]?.[0] || 'Another program';
+
+/// An empty place looks better than the sign of the browser for a picture that is not there.
+const noPicture = e => e.currentTarget.replaceWith(make('i', { className: 'blank' }));
 
 // The card in the hand
 
@@ -214,8 +226,8 @@ async function carry(e, box, id, img, title, detail) {
 }
 const limit = v => Math.max(0, Math.min(1, v));
 
-/// How many sound tracks a clip has. Other programs and sites play only the first one. 0 for a file that cannot be exported.
-const soundsOf = c => invoke('clip_tracks', { id: c.id }).then(t => t.sounds.length, () => 0);
+/// How many sound tracks a clip has. Other programs and sites play only the first one. Nothing for a file that cannot be exported.
+const soundsOf = c => invoke('clip_tracks', { id: c.id }).then(t => t.sounds.length, () => undefined);
 const shareJob = async (c, size, format) => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB, format: size === '0' ? 'everywhere' : format, even: isEven() });
 /// Drags a clip out of the library. One with several sound tracks is given as the file that was prepared of it, if there is one.
 export const grabClip = c => async e => {
@@ -238,17 +250,18 @@ function leaning(card) {
   card.onpointerleave = () => { card.style.removeProperty('--x'); card.style.removeProperty('--y'); };
 }
 
-export async function share(c, seconds) {
-  const whole = await soundsOf(c) < 2;
+export const share = once(async (c, seconds) => {
+  if (await unusable(c, seconds)) return;
+  const sounds = await soundsOf(c), whole = !(sounds > 1);
   let site = localStorage.site in SITES ? localStorage.site : 'discord';
   const ready = {}, sizes = {}, failed = {};
   let open = true, job; // what is being prepared, and the promise of it
   const answer = dialog('share', close => {
     const list = make('div', { className: 'sites', role: 'group', ariaLabel: 'Where to' }, ...Object.entries(SITES).map(([k, [name]]) => make('button', { icon: k, data: { site: k }, onclick: () => { localStorage.site = site = k; paint(); } }, name)));
-    const img = make('img', { crossOrigin: 'anonymous', src: address('thumb', c.id), alt: '', draggable: false }), size = text('dim number'), state = make('output'), bar = make('progress', { max: 1, value: 0, ariaLabel: 'Preparing the clip' });
+    const img = make('img', { crossOrigin: 'anonymous', src: address('thumb', c.id), alt: '', draggable: false, onerror: noPicture }), size = text('dim number'), state = make('output'), bar = make('progress', { max: 1, value: 0, ariaLabel: 'Preparing the clip' });
     const card = make('div', { className: 'print' }, make('div', { className: 'photo' }, img, make('time', { textContent: clock((c.edit?.to || seconds) - (c.edit?.from || 0)) }), make('div', { className: 'wait' }, state, bar)), make('footer', {}, text('cut', c.label), size));
     const slot = make('div', { className: 'place' }, card), how = text('how'), sizing = make('div'), choices = make('div', { className: 'choices' }), buttons = make('div', { className: 'buttons' });
-    const now = () => sizes[site] ?? SITES[site][2] ?? '0', key = () => `${now()} ${now() === '0' ? '' : formatFor(site)} ${isEven()}`, file = () => ready[key()] || (now() === '0' && whole && !isEven() && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
+    const now = () => sizes[site] ?? SITES[site][2] ?? '0', key = () => `${now()} ${now() === '0' ? '' : formatFor(site)} ${isEven()}`, file = () => ready[key()] || (now() === '0' && whole && !(sounds && isEven()) && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
     leaning(card);
     const given = async () => {
       await edit(c, { shared: site });
@@ -290,7 +303,7 @@ export async function share(c, seconds) {
         progress();
         ready[k] ||= !mine.stopped && open && await run('Preparing the clip', () => shareJob(c, s, format), 'share', wantedName(c), v => { mine.done = v; progress(); if (mine.stopped) invoke('stop_export'); /* the first one may have come before the work began */ });
         if (!ready[k] && !mine.stopped && open) failed[k] = true;
-      } catch (e) { failed[k] = String(e.message || e); }
+      } catch (e) { failed[k] = readable(e); }
       job = undefined;
       const made = ready[k];
       if (!open) return made && toast('Clip ready to share', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id }).catch(fail('Folder not opened'))]);
@@ -326,7 +339,7 @@ export async function share(c, seconds) {
   });
   answer.then(() => { open = false; });
   return answer;
-}
+});
 
 // A file that is dropped on the window would be opened instead of the page.
 for (const e of ['dragover', 'drop']) addEventListener(e, ev => { if (ev.dataTransfer.types.includes('Files')) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'none'; } });
@@ -344,8 +357,8 @@ export function montage(chosen) {
       go.disabled = list.length < 2;
       rows.replaceChildren(...list.map((c, i) => {
         const e = c.edit || {}, length = text('number dim', e.to || e.from ? 'Trimmed' : '');
-        invoke('clip_details', { id: c.id }).then(d => { if (d.seconds) length.textContent = clock((e.to || d.seconds) - (e.from || 0)); });
-        const li = make('li', { draggable: true, tabIndex: 0, ariaLabel: `${c.label}, ${i + 1} of ${list.length}. Arrow keys move it.` }, text('number', i + 1), make('img', { src: address('thumb', c.id), alt: '', draggable: false }), text('cut', c.label), length, square('close', `Leave out ${c.label}`, () => { list = list.filter(x => x !== c); paint(); }));
+        details(c.id).then(async d => { if (d.seconds) length.textContent = clock((e.to || d.seconds) - (e.from || 0)); else if (await soundsOf(c) === undefined) length.textContent = 'Cannot be read'; });
+        const li = make('li', { draggable: true, tabIndex: 0, ariaLabel: `${c.label}, ${i + 1} of ${list.length}. Arrow keys move it.` }, text('number', i + 1), make('img', { src: address('thumb', c.id), alt: '', draggable: false, onerror: noPicture }), text('cut', c.label), length, square('close', `Leave out ${c.label}`, () => { list = list.filter(x => x !== c); paint(); }));
         li.ondragstart = e => { held = c; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); };
         li.ondragover = e => { if (!held) return; e.preventDefault(); if (held !== c) { li.classList.add('here'); } };
         li.ondragleave = () => li.classList.remove('here');
@@ -371,7 +384,10 @@ export function montage(chosen) {
     if (!yes) return;
     const d = new Date(), two = n => String(n).padStart(2, '0');
     const name = `Montage ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`;
-    const made = await run('Creating the montage', async () => ({ ...job, parts: await Promise.all(list.map(c => part(c, c.edit || {}, false, job.tall))) }), 'montage', name);
+    const made = await run('Creating the montage', async () => ({ ...job, parts: await Promise.all(list.map(async c => {
+      if (await soundsOf(c) === undefined) throw `${c.label} cannot be read. Leave it out and try again.`;
+      return part(c, c.edit || {}, false, job.tall);
+    })) }), 'montage', name);
     if (!made) return;
     toast('Montage created', `${clock(made.seconds)}, ${megabytes(made.bytes)}`);
     await show();

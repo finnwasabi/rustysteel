@@ -1,5 +1,5 @@
 // Presets as pictures, and the dialog that picks one.
-import { ask, change, dialog, fail, make, question, search, square, state, text, toast } from './ui.js';
+import { ask, change, dialog, fail, make, once, question, search, square, state, text, toast } from './ui.js';
 
 export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 'media'], [5, 'Aux', 'aux'], [2, 'Mic', 'mic']];
 export const channel = number => CHANNELS.find(c => c[0] === number);
@@ -74,7 +74,7 @@ export async function fromFile(number) {
 }
 
 /// Answers the id that was picked, '' for none, or nothing.
-export async function pick(number, now, none) {
+export const pick = once(async (number, now, none) => {
   const all = await presets(number);
   return dialog('picker', close => {
     const list = make('div', { className: 'options' });
@@ -85,6 +85,6 @@ export async function pick(number, now, none) {
     setTimeout(() => list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'center' }));
     return [make('header', {}, make('h2', { textContent: `${channel(number)[1]} preset` }), square('close', 'Close', () => close())), search('Search presets', fill), list];
   });
-}
+});
 export const nameOf = async (number, id) => (await presets(number)).find(p => p.id === id)?.name;
 export { state };

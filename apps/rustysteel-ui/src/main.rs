@@ -40,7 +40,8 @@ fn ask(link: tauri::State<Link>, request: Request) -> Result<Response, String> {
     let mut slot = link.0.lock().unwrap_or_else(|e| e.into_inner());
     let run = |slot: &mut Option<Conn>| -> std::io::Result<Response> {
         if slot.is_none() {
-            let mut c = connect(&pipe_name(), Duration::from_millis(500))?;
+            let mut c = connect(&pipe_name(), Duration::from_millis(500))
+                .map_err(|_| std::io::Error::other("RustySteel GG does not answer. Start it again."))?;
             c.ask(&Request::Hello {
                 role: Role::Ui,
                 pid: std::process::id(),
@@ -86,6 +87,12 @@ fn delete_clip(library: State<Library>, id: &str) -> Result<(), String> {
 #[tauri::command(async)]
 fn reveal_clip(library: State<Library>, id: &str) -> Result<(), String> {
     text(library.reveal(id))
+}
+
+/// Fails with a reason when clips cannot be kept in this folder. With `create` it is made when it is missing.
+#[tauri::command(async)]
+fn check_folder(folder: &str, create: bool) -> Result<(), String> {
+    text(library::check_folder(folder, create))
 }
 
 #[tauri::command(async)]
@@ -456,6 +463,7 @@ fn main() {
             edit_clip,
             delete_clip,
             reveal_clip,
+            check_folder,
             open_folder,
             program_icon,
             clip_tracks,

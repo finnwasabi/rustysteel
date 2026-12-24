@@ -1,5 +1,5 @@
 // Game profiles: each game brings its own preset for the Game channel, like QuickSet.
-import { $, ask, change, dialog, empty, fail, hotkey, invoke, make, onRefresh, question, redraw, search, square, state, text, toggle } from './ui.js';
+import { $, ask, change, dialog, empty, fail, hotkey, invoke, make, once, onRefresh, question, redraw, search, square, state, text, toggle } from './ui.js';
 import { icon } from './icons.js';
 import { pick, presets, tile } from './presets.js';
 
@@ -59,11 +59,14 @@ async function remove() {
   const g = profile(state.config, chosen);
   if (await question({ title: `Remove ${g.name}?`, detail: 'The game keeps working, but it no longer changes your preset. The preset itself stays.', action: 'Remove profile', bad: true })) {
     chosen = '';
-    change(c => { c.sound.profiles.games = c.sound.profiles.games.filter(x => x.exe !== g.exe); });
+    await change(c => { c.sound.profiles.games = c.sound.profiles.games.filter(x => x.exe !== g.exe); });
+    await draw();
+    // Its button is gone, and the keyboard would begin at the top of the window.
+    if (document.activeElement === document.body) $('home').querySelector('.games button').focus();
   }
 }
 
-async function add() {
+const add = once(async () => {
   let found;
   try { found = (await ask({ type: 'games' })).games; } catch (e) { return fail('Games not found')(e); }
   found = found.filter(g => !profile(state.config, g.exe));
@@ -79,7 +82,7 @@ async function add() {
   if (!g) return;
   const id = await pick(1, '', 'No preset');
   chosen = g.exe;
-  change(c => { c.sound.profiles.games.push({ ...g, preset: id || '' }); });
-}
+  change(c => { if (!profile(c, g.exe)) c.sound.profiles.games.push({ ...g, preset: id || '' }); });
+});
 
 onRefresh(() => draw().catch(fail('Profiles not loaded')));
