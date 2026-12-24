@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -198,6 +198,62 @@ pub fn give_back(dir: &Path) {
     }
 }
 
+/// When to look after the channels: once it has been calm for a moment, or when it does not get calm. Monitors that switch on
+/// or off can ring for many seconds.
+#[derive(Default)]
+struct Due(Option<(Instant, Instant)>);
+
+impl Due {
+    /// GG hides its channels one after the other, so wait until it is done.
+    const CALM: Duration = Duration::from_secs(1);
+    const MOST: Duration = Duration::from_secs(2);
+
+    fn ring(&mut self, now: Instant) {
+        self.0 = Some((self.0.map_or(now, |(first, _)| first), now));
+    }
+
+    fn come(&mut self, now: Instant) -> bool {
+        self.0
+            .take_if(|(first, last)| now - *last >= Self::CALM || now - *first >= Self::MOST)
+            .is_some()
+    }
+}
+
+/// Notices when the channels stay away, as after an uninstall of GG, which takes their driver along.
+#[derive(Default)]
+struct Absence {
+    seen: bool,
+    since: Option<Instant>,
+}
+
+impl Absence {
+    /// An update of GG takes the driver out and puts a new one in.
+    const LONG: Duration = Duration::from_secs(15);
+
+    fn over(&self, now: Instant) -> bool {
+        self.since.is_some_and(|s| now - s >= Self::LONG)
+    }
+
+    /// True once for each time that they went, when that is long enough ago.
+    fn look(&mut self, there: bool, now: Instant) -> bool {
+        if there {
+            (self.seen, self.since) = (true, None);
+        } else if self.seen {
+            self.since.get_or_insert(now);
+        }
+        let tell = self.over(now);
+        if tell {
+            (self.seen, self.since) = (false, None);
+        }
+        tell
+    }
+}
+
+/// Whether Windows has any of the channels, switched on or not
+fn exist() -> io::Result<bool> {
+    Ok(device::list()?.iter().any(device::Device::is_virtual) || !device::hidden()?.is_empty())
+}
+
 /// Watches that nobody closes the channels. Ends when it goes.
 struct Keeper {
     stop: Arc<AtomicBool>,
@@ -206,14 +262,11 @@ struct Keeper {
 }
 
 impl Keeper {
-    /// GG hides its channels one after the other, so wait until it is done.
-    const CALM: Duration = Duration::from_secs(1);
-
-    fn start(dir: &Path, aux: bool) -> Self {
+    fn start(dir: &Path, aux: bool, problem: Arc<Mutex<Option<String>>>) -> Self {
         let (stop, aux) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(aux)));
         let (dir, s, a) = (dir.to_path_buf(), stop.clone(), aux.clone());
         let thread = std::thread::spawn(move || {
-            if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a)) {
+            if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a, &problem)) {
                 log!("channels: {e}");
             }
         });
@@ -224,21 +277,38 @@ impl Keeper {
         }
     }
 
-    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool) -> windows::core::Result<()> {
+    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool, problem: &Mutex<Option<String>>) -> windows::core::Result<()> {
         let mut watch = device::Watch::new()?;
-        let mut due = None;
+        let mut due = Due::default();
+        let mut absence = Absence::default();
         let mut said = String::new();
         while !stop.load(SeqCst) {
             if watch.changed() {
-                due = Some(Instant::now() + Self::CALM);
+                due.ring(Instant::now());
             }
-            if due.is_some_and(|t| Instant::now() >= t) {
-                due = None;
+            let come = due.come(Instant::now());
+            if come {
                 let e = claim(dir, aux.load(SeqCst)).err().map(|e| e.to_string()).unwrap_or_default();
                 if e != said && !e.is_empty() {
                     log!("cannot bring the channels back: {e}");
                 }
+                if e.is_empty() {
+                    *problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
                 said = e;
+            }
+            let look = come || absence.over(Instant::now());
+            if look && exist().is_ok_and(|there| absence.look(there, Instant::now())) {
+                log!("the channels are gone");
+                let told = ipc::connect(&ipc::pipe_name(), Duration::from_secs(1)).and_then(|mut main| {
+                    main.ask(&ipc::Request::Tell {
+                        title: "The sound channels are gone".into(),
+                        detail: "Open Sonar, then Set up channels".into(),
+                    })
+                });
+                if let Err(e) = told {
+                    log!("cannot say so: {e}");
+                }
             }
             std::thread::park_timeout(Duration::from_millis(500));
         }
@@ -343,7 +413,8 @@ impl Gauges {
 
 pub struct Sound {
     dir: PathBuf,
-    problem: Option<String>,
+    /// Why the channels are not ours. The keeper clears it when it gets them after all.
+    problem: Arc<Mutex<Option<String>>>,
     presets: PathBuf,
     engine: Option<Engine>,
     mic: Option<Mic>,
@@ -358,7 +429,7 @@ impl Sound {
     pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.into(),
-            problem: None,
+            problem: Arc::default(),
             presets: dir.join("presets"),
             engine: None,
             mic: None,
@@ -396,15 +467,16 @@ impl Sound {
             k.aux.store(config.with_aux, SeqCst);
         } else if config.take_over {
             // Before the engine and the microphone, which look for the channels at once.
-            self.problem = Com::new()
+            let problem = Com::new()
                 .map_err(io::Error::from)
                 .and_then(|_com| claim(&self.dir, config.with_aux))
                 .err()
                 .map(|e| e.to_string());
-            if let Some(e) = &self.problem {
+            if let Some(e) = &problem {
                 log!("Sonar's effect is still on: {e}");
             }
-            self.keeper = Some(Keeper::start(&self.dir, config.with_aux));
+            self.problem = Arc::new(Mutex::new(problem));
+            self.keeper = Some(Keeper::start(&self.dir, config.with_aux, self.problem.clone()));
         }
         let voice = self.voice(&config.mic.preset);
         match &self.mic {
@@ -494,7 +566,7 @@ impl Sound {
         self.engine = None;
         self.mic = None;
         self.filters.clear();
-        self.problem = None;
+        self.problem = Arc::default();
         if takeover::taken(&self.dir) {
             match Com::new() {
                 Ok(_com) => give_back(&self.dir),
@@ -688,7 +760,7 @@ impl Sound {
                 output: s.output,
                 outputs: s.outputs.into_iter().map(|(i, id)| (NAMES[i].1, id)).collect(),
                 underruns: s.underruns,
-                problem: self.problem.clone(),
+                problem: self.problem.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             }
         })
     }
@@ -748,6 +820,40 @@ mod tests {
         let mut s = config::Sound::default();
         take_hotkeys(&mut s, &keys);
         assert_eq!((s.previous_output.as_str(), s.chat.previous_output.as_str()), ("", "F8"));
+    }
+
+    #[test]
+    fn channels_come_back_while_monitors_ring() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut due = Due::default();
+        assert!(!due.come(at(0)));
+        due.ring(at(0));
+        due.ring(at(500));
+        assert!(!due.come(at(1400)));
+        assert!(due.come(at(1500)) && !due.come(at(5000)));
+        // It never gets calm
+        let first = (0..100).map(|i| 6000 + i * 500).find(|ms| {
+            due.ring(at(*ms));
+            due.come(at(*ms))
+        });
+        assert_eq!(first, Some(8000));
+    }
+
+    #[test]
+    fn lost_channels_are_told_once() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut a = Absence::default();
+        assert!(!a.look(false, at(0)) && !a.look(false, at(60))); // there were none
+        a.look(true, at(100));
+        assert!(!a.look(false, at(110)) && !a.over(at(124)));
+        assert!(a.over(at(125)) && a.look(false, at(125)));
+        assert!(!a.look(false, at(126)) && !a.over(at(900)) && !a.look(false, at(900)));
+        // Back in time, and then gone again
+        a.look(true, at(1000));
+        assert!(!a.look(false, at(1001)) && !a.look(true, at(1010)) && !a.look(false, at(1020)));
+        assert!(!a.look(false, at(1030)) && a.look(false, at(1035)));
     }
 
     #[test]
