@@ -8,8 +8,11 @@ use rustysteel_dsp::{
 };
 use std::arch::x86_64::*;
 
-/// Backlog to keep after each write, in frames.
+/// Backlog to keep after each write, in frames, less the time since the newest packet came: the next one is that much closer.
+/// So the way takes the same time at most phases of the two clocks, not up to 10 ms longer at some.
 const TARGET: usize = 240;
+/// Least backlog, however old the packet is
+const LEAST: usize = 24;
 /// More of it each time the sound ran dry, up to the most, and back again after a minute without
 const STEP: usize = 120;
 const MOST: usize = 960;
@@ -106,8 +109,10 @@ pub struct Source {
     at: usize,
     part: f64,
     live: bool,
-    /// Backlog wanted now
+    /// Backlog wanted now for a packet that has just come
     target: usize,
+    /// Frames since the newest packet, on average
+    age_of_packets: f64,
     /// Frames since the sound ran dry
     steady: usize,
     /// Frames since the start
@@ -144,6 +149,7 @@ impl Source {
             part: 0.0,
             live: false,
             target: TARGET,
+            age_of_packets: 0.0,
             steady: 0,
             age: 0,
             heard: 0,
@@ -216,29 +222,36 @@ impl Source {
         }
     }
 
-    /// Adds the next frames to `out`.
-    pub fn mix(&mut self, out: &mut [[f32; 2]]) {
+    /// Adds the next frames to `out`. `age`: frames since the newest packet came
+    pub fn mix(&mut self, out: &mut [[f32; 2]], age: usize) {
         self.age = self.age.saturating_add(out.len());
         self.steady += out.len();
         if self.steady > MINUTE {
             self.steady = 0;
             self.target = (self.target - STEP / 2).max(TARGET);
         }
-        let need = out.len() + self.target;
+        let age = age.min(self.target) as f64;
+        self.age_of_packets = if self.live {
+            self.age_of_packets + (age - self.age_of_packets) * 0.02
+        } else {
+            age
+        };
+        let target = (self.target as f64 - self.age_of_packets).max(LEAST as f64);
+        let need = out.len() + target as usize;
         if !self.live {
             if self.ready() < need {
                 return self.end(out);
             }
             self.at += self.ready() - need;
             self.live = true;
-            self.backlog = self.target as f64;
+            self.backlog = target;
             self.rising = 0;
         } else if self.ready() > need + EXCESS {
             self.at += self.ready() - need;
             self.cuts += 1;
         }
         self.backlog += (self.ready() as f64 - out.len() as f64 - self.backlog) * 0.02;
-        self.speed = 1.0 + ((self.backlog - self.target as f64) * 2e-5).clamp(-0.003, 0.003);
+        self.speed = 1.0 + ((self.backlog - target) * 2e-5).clamp(-0.003, 0.003);
         let done = if self.at >= self.heard {
             self.skip(out.len())
         } else if self.vector {
@@ -362,7 +375,15 @@ mod tests {
             }
             assert!(end > now, "the device ran dry");
             let mut b = vec![[0.0; 2]; LEAD - (end - now) as usize];
-            s.mix(&mut b);
+            let newest = phase + (made as f64 - 480.0) / (1.0 + drift);
+            let age = if made > 0 { now - newest } else { 0.0 };
+            s.mix(&mut b, age as usize);
+            // The sound is never held back for longer than the packets make necessary.
+            let held = age + s.ready() as f64;
+            assert!(
+                drift != 0.0 || out.len() < 10 * 48000 || held < age.max(TARGET as f64) + 40.0,
+                "phase {phase}: {held} frames"
+            );
             end += b.len() as f64;
             out.extend(b);
             wake += 480.0;
@@ -389,7 +410,7 @@ mod tests {
             for _ in 0..40 {
                 s.push(&[[0.25; CHANNELS]; 480]);
                 y.fill([0.0; 2]);
-                s.mix(&mut y);
+                s.mix(&mut y, 0);
             }
             let plain = {
                 let mut s = Source::new(&Plan::default());
@@ -397,7 +418,7 @@ mod tests {
                 for _ in 0..40 {
                     s.push(&[[0.25; CHANNELS]; 480]);
                     y.fill([0.0; 2]);
-                    s.mix(&mut y);
+                    s.mix(&mut y, 0);
                 }
                 y[479][0]
             };
@@ -419,13 +440,13 @@ mod tests {
         let mut s = Source::new(&Plan::default());
         let packet = [[0.25f32; CHANNELS]; 480];
         let mut y = vec![[0.0; 2]; 256];
-        s.mix(&mut y);
+        s.mix(&mut y, 0);
         assert!(y.iter().all(|v| v[0] == 0.0));
         for early in [true, false] {
             s.push(&packet);
             s.push(&packet);
             for _ in 0..8 {
-                s.mix(&mut y);
+                s.mix(&mut y, 0);
             }
             // The first second does not count.
             assert_eq!(s.underruns, !early as u32);
@@ -434,7 +455,7 @@ mod tests {
         s.push(&packet);
         s.push(&packet);
         y.fill([0.0; 2]);
-        s.mix(&mut y);
+        s.mix(&mut y, 0);
         assert!(y[200][0] > 0.1);
     }
 
@@ -459,7 +480,7 @@ mod tests {
                     made += 480;
                 }
                 let mut y = vec![[0.0; 2]; 480];
-                s.mix(&mut y);
+                s.mix(&mut y, 0);
                 out.extend(y);
             }
         };
@@ -511,7 +532,7 @@ mod tests {
                     .collect();
                 s.push(&p);
                 let mut y = vec![[0.0; 2]; 480];
-                s.mix(&mut y);
+                s.mix(&mut y, 0);
                 out.extend(y);
             }
             assert_eq!(s.underruns, 0);
@@ -529,16 +550,16 @@ mod tests {
         let mut y = vec![[0.0; 2]; 480];
         for _ in 0..50 {
             s.push(&[[0.5; CHANNELS]; 480]);
-            s.mix(&mut y);
+            s.mix(&mut y, 0);
         }
         s.rest();
         y.fill([0.0; 2]);
-        s.mix(&mut y);
+        s.mix(&mut y, 0);
         assert!(y.iter().all(|v| *v == [0.0; 2]));
         s.push(&[[0.25; CHANNELS]; 480]);
         s.push(&[[0.25; CHANNELS]; 480]);
         y.fill([0.0; 2]);
-        s.mix(&mut y);
+        s.mix(&mut y, 0);
         assert!(y[479][0] > 0.0);
         assert!(s.ready() <= TARGET + 2, "{} frames wait", s.ready());
         assert_eq!((s.underruns, s.cuts), (0, 0));

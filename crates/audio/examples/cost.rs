@@ -48,7 +48,7 @@ fn main() {
             middle(&format!("{what}, {channels} channels, whole way"), || {
                 s.push(&x);
                 y.fill([0.0; 2]);
-                s.mix(&mut y);
+                s.mix(&mut y, 0);
             });
         }
     }

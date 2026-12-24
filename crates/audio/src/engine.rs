@@ -25,12 +25,13 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         Media::Audio::{
-            IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED,
-            AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+            IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR,
+            AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
         },
         System::{
             Com::{CoTaskMemFree, CLSCTX_ALL},
+            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
             Threading::{
                 AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority, CreateEventW, GetCurrentThread,
                 SetThreadInformation, ThreadPowerThrottling, WaitForSingleObject, AVRT_PRIORITY_HIGH, THREAD_POWER_THROTTLING_CURRENT_VERSION,
@@ -501,6 +502,8 @@ struct Input {
     since: Instant,
     /// Silent for so long that its mixer may stop
     resting: bool,
+    /// When the newest packet came, in units of 100 ns, 0 if unknown
+    newest: u64,
 }
 
 impl Input {
@@ -533,6 +536,7 @@ impl Input {
                 loud: false,
                 since: Instant::now(),
                 resting: false,
+                newest: 0,
             })
         }
     }
@@ -570,6 +574,14 @@ impl Input {
         Ok(())
     }
 
+    /// Frames that could have been played since the newest packet came, 0 if unknown
+    fn age(&self, now: u64) -> usize {
+        if self.newest == 0 {
+            return 0;
+        }
+        (now.saturating_sub(self.newest) * RATE as u64 / 10_000_000) as usize
+    }
+
     /// Lets the channel rest when it is time for that.
     fn tire(&mut self, now: Instant) -> Result<()> {
         if std::mem::take(&mut self.loud) {
@@ -589,7 +601,13 @@ impl Input {
         unsafe {
             while self.packets.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
-                self.packets.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                let mut at = 0u64;
+                self.packets.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut at))?;
+                self.newest = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
+                    at
+                } else {
+                    0
+                };
                 let mut left = frames as usize;
                 let x = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                     None
@@ -614,6 +632,17 @@ impl Input {
         }
         Ok(())
     }
+}
+
+/// The clock that packets are stamped with, in units of 100 ns
+fn now() -> u64 {
+    let (mut count, mut rate) = (0, 0);
+    // SAFETY: both only write the number. They cannot fail since Windows XP.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut rate);
+    }
+    (count as u128 * 10_000_000 / rate.max(1) as u128) as u64
 }
 
 /// False for sound with numbers that no program means to play: not a number, infinite, or far too loud.
@@ -793,10 +822,11 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             }
             let mix = &mut mix[..free];
             mix.fill([0.0; 2]);
+            let clock = now();
             for i in &mut inputs {
                 let [done, gain] = shared.sliders[i.index].each_ref().map(|v| f32::from_bits(v.load(Relaxed)));
                 i.source.set_volume(done, gain);
-                i.source.mix(mix);
+                i.source.mix(mix, i.age(clock));
             }
             let master = f32::from_bits(shared.master.load(Relaxed));
             for m in mix.iter_mut() {
