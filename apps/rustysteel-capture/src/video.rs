@@ -8,6 +8,7 @@ use crate::{
 };
 use rustysteel_common::{config::Capture, log};
 use rustysteel_media::{
+    export::whole,
     gpu::{self, Codec, Encoding, Path, Rate, Scaler},
     live::Encoder,
 };
@@ -66,7 +67,11 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
         let (w, h) = source.size();
         // What the encoders can do at most
         let widest = if matches!(cfg.codec.as_str(), "hevc" | "av1") { 8192 } else { 4096 };
-        let out = output_size(w, h, cfg.height, widest);
+        let wanted = |w, h| match output_size(w, h, cfg.height, widest) {
+            size if cfg.codec == "av1" => whole(size),
+            size => size,
+        };
+        let out = wanted(w, h);
         log!("source {w}x{h}, recording {}x{} at {} fps, {}", out.0, out.1, cfg.fps, cfg.codec);
 
         let encoding = Encoding {
@@ -120,7 +125,7 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
             if let Some(i) = &image {
                 let size = ((i.part.right - i.part.left) as u32, (i.part.bottom - i.part.top) as u32);
                 // The size in the file cannot change, so a new recording is needed.
-                let same = alike(output_size(size.0 as i32, size.1 as i32, cfg.height, widest), out);
+                let same = alike(wanted(size.0 as i32, size.1 as i32), out);
                 if same {
                     resized = None;
                 } else if clock::now() - *resized.get_or_insert_with(clock::now) > RESIZED {
@@ -129,13 +134,13 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                 }
                 if path.as_ref().is_none_or(|p| (p.1, p.2) != (i.part, i.turned)) {
                     // Filled when it nearly fits, because a black line at the edge would be seen.
-                    let whole = RECT {
+                    let all = RECT {
                         left: 0,
                         top: 0,
                         right: out.0 as i32,
                         bottom: out.1 as i32,
                     };
-                    let to = if same { whole } else { gpu::fit(size, out) };
+                    let to = if same { all } else { gpu::fit(size, out) };
                     let way = |to| i.way(&scaler, &i.part, &to, (out, gpu::VIDEO), cfg.fps);
                     path = way(to).or_else(|_| way(gpu::fit(size, out))).map(|p| (p, i.part, i.turned)).map_or_else(
                         |e| {

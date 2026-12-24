@@ -1,5 +1,5 @@
 ; Per-user installer, no admin rights. Build: ISCC installer\rustysteel.iss (after cargo build --release --workspace)
-#define Version "0.4.0"
+#define Version "0.5.0"
 ; Where cargo builds: ISCC /DBuild=D:\somewhere, or the usual folder
 #ifndef Build
 #define Build "..\target"

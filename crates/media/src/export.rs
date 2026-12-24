@@ -411,7 +411,7 @@ fn rate(t: &Track) -> f64 {
 
 /// The nearest size that every card stores in AV1 as it is: AMD's makes 1082 rows of 1080, the last two black. The shape
 /// changes by less than anybody sees.
-fn whole((w, h): Size) -> Size {
+pub fn whole((w, h): Size) -> Size {
     let shape = h as f64 / w as f64;
     let size = |wide: u32| (wide * 64, ((wide * 64) as f64 * shape / 16.0).round().max(1.0) as u32 * 16);
     let off = |(a, b): Size| 4.0 * (b as f64 / a as f64 / shape).ln().abs() + (a as f64 / w as f64).ln().abs();
