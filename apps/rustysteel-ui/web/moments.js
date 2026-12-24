@@ -210,7 +210,7 @@ export function fill() {
   grid.replaceChildren(...all.map(c => {
     const group = view.sort === 'big' ? '' : `${day(c.date)}, ${c.game}`, first = group !== last;
     last = group;
-    const img = make('img', { loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
+    const img = make('img', { crossOrigin: 'anonymous', loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
     // Windows needs a moment before it has a picture of a new clip.
     img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return; setTimeout(() => { img.src += '?'; }, 1500); };
     img.onload = () => img.classList.remove('none');

@@ -1,5 +1,6 @@
 //! The window. It holds no state: everything is asked from the main process, and closing it ends this process.
 #![windows_subsystem = "windows"]
+mod carry;
 mod editor;
 mod levels;
 mod library;
@@ -24,7 +25,6 @@ use std::{
 use tauri::{Manager, State, WebviewWindow};
 use windows::{
     core::w,
-    Win32::Foundation::HWND,
     Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNOACTIVATE},
 };
 
@@ -237,18 +237,29 @@ fn copy_clip(window: WebviewWindow, library: State<Library>, id: &str) -> Result
     share::copy_file(owner, &text(library.path(id))?).map_err(|e| e.to_string())
 }
 
-/// Called while the mouse button is down on a clip. Answers when it was dropped, and whether somebody took it.
+/// Called while the mouse button is down on a clip. Answers when it was dropped, and whether somebody took it. The body is the card
+/// that hangs from the mouse, as rows of red, green, blue and alpha. The headers are the clip `id`, the size of the card, where it is
+/// held, and the place in the page that it comes from, in pixels of the screen.
 #[tauri::command]
-async fn drag_clip(window: WebviewWindow, library: State<'_, Library>, id: String) -> Result<bool, String> {
-    let path = text(library.path(&id))?;
-    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
+async fn drag_clip(window: WebviewWindow, library: State<'_, Library>, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    let path = text(library.path(header(&request, "id")))?;
+    let number = |n| header(&request, n).parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or_default();
+    let mut card = carry::Card::new(number("width") as usize, number("height") as usize, body(&request)?).ok_or("no picture of the clip")?;
+    let origin = window.inner_position().map_err(|e| e.to_string())?;
+    card.grab = (number("grab-x").clamp(0.0, 1.0), number("grab-y").clamp(0.0, 1.0));
+    card.home = (origin.x as f32 + number("left"), origin.y as f32 + number("top"), number("wide").max(1.0));
+    card.still = header(&request, "still") == "true";
     let (tell, told) = std::sync::mpsc::channel();
     window
         .run_on_main_thread(move || {
-            let _ = tell.send(share::drag(HWND(owner as *mut _), &path).map_err(|e| e.to_string()));
+            let _ = tell.send(share::drag(&path, card).map_err(|e| e.to_string()));
         })
         .map_err(|e| e.to_string())?;
-    told.recv().map_err(|e| e.to_string())?
+    let Some((taken, gone)) = told.recv().map_err(|e| e.to_string())?? else {
+        return Ok(false);
+    };
+    let _ = gone.join();
+    Ok(taken)
 }
 
 #[tauri::command(async)]

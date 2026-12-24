@@ -62,18 +62,18 @@ export async function part(c, e = c.edit || {}, clean = false, tall = e.tall) {
 export const isEdited = (e = {}) => !!(e.from || e.to || e.tall || e.items?.length || e.gains?.some(g => (g ?? 1) !== 1) || e.muted?.some(Boolean));
 
 let running;
-/// Runs the job that `build` gives and shows how far it is. Answers what was made, or nothing when it was stopped.
-export async function run(label, build, purpose, name) {
+/// Runs the job that `build` gives and shows how far it is. `seen` is told too, by whoever shows it in a place of its own. Answers what was made, or nothing when it was stopped.
+export async function run(label, build, purpose, name, seen) {
   if (running) { toast('Still busy', `${running} is not done yet.`, true); return; }
   running = label;
   const bar = make('progress', { max: 1, value: 0, ariaLabel: label }), share = make('output', { textContent: '0%' });
   const box = make('div', { className: 'job', role: 'status' }, make('div', {}, make('h3', { textContent: label }), share), bar, square('close', 'Stop', () => invoke('stop_export')));
   // Below a dialog it could not be clicked, so it lives inside of it for as long as that is open.
-  const over = [...document.querySelectorAll('dialog[open]')].at(-1);
+  const over = seen ? undefined : [...document.querySelectorAll('dialog[open]')].at(-1);
   (over || document.body).append(box);
   over?.addEventListener('close', () => { if (box.isConnected) document.body.append(box); });
   const progress = new window.__TAURI__.core.Channel();
-  progress.onmessage = v => { bar.value = v; share.textContent = `${Math.round(v * 100)}%`; };
+  progress.onmessage = v => { bar.value = v; share.textContent = `${Math.round(v * 100)}%`; seen?.(v); };
   try {
     const made = await invoke('export_clip', { job: await build(), purpose, name, progress }) || undefined;
     if (made) renew(made.id);
@@ -138,62 +138,172 @@ const SITES = {
 };
 export const siteName = s => SITES[s]?.[0] || 'Another program';
 
-/// Takes hold of a clip so that it can be dropped on another program.
-export const grab = (id, taken) => e => {
-  e.preventDefault();
-  invoke('drag_clip', { id }).then(ok => ok && taken?.()).catch(fail('The clip cannot be dragged'));
-};
+// The card in the hand
+
+const CARD = { wide: 248, edge: 6, foot: 38, room: 28 };
+const shorten = (c, words, most) => { let w = words; while (w && c.measureText(w === words ? w : `${w}...`).width > most) w = w.slice(0, -1); return w === words ? w : `${w.trimEnd()}...`; };
+/// The clip as a small card with a shadow, the same as the one in the share dialog. The window lets it hang from the mouse.
+function drawCard(img, title, detail) {
+  const { wide, edge, foot, room } = CARD, photo = (wide - edge * 2) * 9 / 16, high = edge + photo + foot, zoom = devicePixelRatio;
+  const canvas = make('canvas', { width: Math.round((wide + room * 2) * zoom), height: Math.round((high + room * 2) * zoom) }), c = canvas.getContext('2d'), css = getComputedStyle(document.body);
+  const probe = make('i', { hidden: true });
+  document.body.append(probe);
+  const color = name => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+  const box = (x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, r); };
+  c.scale(zoom, zoom);
+  c.translate(room, room);
+  c.save();
+  Object.assign(c, { shadowColor: '#0009', shadowBlur: 22 * zoom, shadowOffsetY: 10 * zoom, fillStyle: color('--pop') });
+  box(0, 0, wide, high, 12);
+  c.fill();
+  c.restore();
+  c.strokeStyle = color('--edge');
+  c.lineWidth = 1;
+  box(0.5, 0.5, wide - 1, high - 1, 11.5);
+  c.stroke();
+  c.save();
+  box(edge, edge, wide - edge * 2, photo, 7);
+  c.clip();
+  c.fillStyle = '#000';
+  c.fillRect(edge, edge, wide - edge * 2, photo);
+  if (img?.complete && img.naturalWidth) {
+    const w = wide - edge * 2, k = Math.max(w / img.naturalWidth, photo / img.naturalHeight), iw = img.naturalWidth * k, ih = img.naturalHeight * k;
+    c.imageSmoothingQuality = 'high';
+    c.drawImage(img, edge + (w - iw) / 2, edge + (photo - ih) / 2, iw, ih);
+  }
+  c.restore();
+  c.textBaseline = 'middle';
+  const y = edge + photo + foot / 2 + 1;
+  c.font = `500 12px ${css.fontFamily}`;
+  c.fillStyle = color('--dim');
+  c.textAlign = 'right';
+  c.fillText(detail, wide - 14, y);
+  const left = c.measureText(detail).width;
+  c.font = `600 13px ${css.fontFamily}`;
+  c.fillStyle = color('--ink');
+  c.textAlign = 'left';
+  c.fillText(shorten(c, title, wide - 40 - left), 14, y);
+  probe.remove();
+  return { canvas, high };
+}
+/// Lets a clip hang from the mouse until it is dropped. `box` is what it is taken from: it is empty meanwhile, and the card flies back
+/// there when nobody takes it. True when somebody did.
+async function carry(e, box, id, img, title, detail) {
+  const { canvas, high } = drawCard(img, title, detail), { wide, room } = CARD, r = box.getBoundingClientRect(), zoom = devicePixelRatio, k = r.width / wide;
+  const part = (at, from, long, size) => (room + limit((at - from) / long) * size) / (size + room * 2);
+  const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  const headers = { id, width: canvas.width, height: canvas.height, 'grab-x': part(e.clientX, r.left, r.width, wide), 'grab-y': part(e.clientY, r.top, r.height, high),
+    left: (r.left - room * k) * zoom, top: (r.top - room * k) * zoom, wide: (wide + room * 2) * k * zoom, still: matchMedia('(prefers-reduced-motion: reduce)').matches };
+  box.classList.add('away');
+  try {
+    return await invoke('drag_clip', new Uint8Array(data.buffer), { headers: Object.fromEntries(Object.entries(headers).map(([n, v]) => [n, String(v)])) });
+  } finally { box.classList.remove('away'); }
+}
+const limit = v => Math.max(0, Math.min(1, v));
+
 /// How many sound tracks a clip has. Other programs and sites play only the first one. 0 for a file that cannot be exported.
 const soundsOf = c => invoke('clip_tracks', { id: c.id }).then(t => t.sounds.length, () => 0);
 const shareJob = async (c, size) => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB });
-/// The same for a clip of the library. One with several sound tracks is given as the file that was prepared of it, if there is one.
+/// Drags a clip out of the library. One with several sound tracks is given as the file that was prepared of it, if there is one.
 export const grabClip = c => async e => {
   e.preventDefault();
+  const box = e.currentTarget.closest('.clip').querySelector('.shot');
+  // Asked for while the card is already in the hand, or it would come late.
   try {
     const apart = await soundsOf(c) > 1, made = apart && await invoke('prepared', { job: await shareJob(c, 0) });
-    if (await invoke('drag_clip', { id: made ? made.id : c.id }) && apart && !made) toast('The clip has its sounds apart', 'Most programs play only the first one, the game. Share the clip to get a file with all of them.');
+    if (await carry(e, box, made ? made.id : c.id, box.querySelector('img'), c.label, megabytes(made ? made.bytes : c.size)) && apart && !made) toast('The clip has its sounds apart', 'Most programs play only the first one, the game. Share the clip to get a file with all of them.');
   } catch (err) { fail('The clip cannot be dragged')(err); }
 };
+
+/// Turns a card a little towards the mouse, as if it lay on a cushion.
+function leaning(card) {
+  card.onpointermove = e => {
+    const r = card.parentElement.getBoundingClientRect(), x = limit((e.clientX - r.left) / r.width) - 0.5, y = limit((e.clientY - r.top) / r.height) - 0.5;
+    card.style.setProperty('--x', x.toFixed(3));
+    card.style.setProperty('--y', y.toFixed(3));
+  };
+  card.onpointerleave = () => { card.style.removeProperty('--x'); card.style.removeProperty('--y'); };
+}
 
 export async function share(c, seconds) {
   const whole = await soundsOf(c) < 2;
   let site = localStorage.site in SITES ? localStorage.site : 'discord';
-  const ready = {}, looked = {}, sizes = {};
-  let busy = false;
-  return dialog('share', close => {
-    const list = make('div', { className: 'sites', role: 'group', ariaLabel: 'Where to' }), body = make('div', { className: 'body' });
+  const ready = {}, sizes = {}, failed = {};
+  let open = true, job; // the size that is being prepared, and the promise of it
+  const answer = dialog('share', close => {
+    const list = make('div', { className: 'sites', role: 'group', ariaLabel: 'Where to' }, ...Object.entries(SITES).map(([k, [name]]) => make('button', { icon: k, data: { site: k }, onclick: () => { localStorage.site = site = k; paint(); } }, name)));
+    const img = make('img', { crossOrigin: 'anonymous', src: address('thumb', c.id), alt: '', draggable: false }), size = text('dim number'), state = make('output'), bar = make('progress', { max: 1, value: 0, ariaLabel: 'Preparing the clip' });
+    const card = make('div', { className: 'print' }, make('div', { className: 'photo' }, img, make('time', { textContent: clock((c.edit?.to || seconds) - (c.edit?.from || 0)) }), make('div', { className: 'wait' }, state, bar)), make('footer', {}, text('cut', c.label), size));
+    const slot = make('div', { className: 'place' }, card), how = text('how'), sizing = make('div'), buttons = make('div', { className: 'buttons' });
+    const now = () => sizes[site] ?? SITES[site][2] ?? '0', file = s => ready[s] || (s === '0' && whole && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
+    leaning(card);
     const given = async () => {
       await edit(c, { shared: site });
       dispatchEvent(new CustomEvent('shared', { detail: c.id }));
     };
-    const paint = () => {
-      const [name, how, first = '0'] = SITES[site], size = sizes[site] ?? first, file = ready[size] || (size === '0' && whole && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
-      if (!file && !looked[size]) {
-        looked[size] = true;
-        shareJob(c, size).then(job => invoke('prepared', { job })).then(made => { if (made) { ready[size] ||= made; paint(); } }).catch(() => {}); // it is made anew then
-      }
-      for (const b of list.children) b.ariaPressed = b.dataset.site === site;
-      const tile = make('div', { className: `tile${file ? '' : ' waits'}`, draggable: !!file }, make('img', { src: address('thumb', c.id), alt: '', draggable: false }), text('', file ? `Drag me, ${megabytes(file.bytes)}` : 'Not ready yet'));
-      if (file) tile.ondragstart = grab(file.id, given);
-      body.replaceChildren(make('h3', { textContent: `Share on ${name}` }), text('dim', how),
-        make('label', { className: 'stack' }, text('dim', 'File size'), segments('File size', SIZES, size, v => { sizes[site] = v; paint(); })), tile,
-        make('div', { className: 'buttons' }, ...file ? [
-          make('button', { icon: 'copy', onclick: () => invoke('copy_clip', { id: file.id }).then(() => { toast('Clip copied', 'Paste it with Ctrl+V.'); given(); }, fail('Not copied')) }, 'Copy file'),
-          make('button', { icon: 'folder', onclick: () => invoke('reveal_clip', { id: file.id }).catch(fail('Folder not opened')) }, 'Show in folder'),
-          site !== 'discord' && make('button', { className: 'main', icon: 'leave', onclick: () => { invoke('reveal_clip', { id: file.id }); invoke('open_site', { site }).then(given, fail('Page not opened')); } }, `Open ${name}`),
-        ].filter(Boolean) : [make('button', { className: 'main', textContent: 'Prepare file', disabled: busy, onclick: async e => {
-          e.target.disabled = busy = true;
-          const made = await run('Preparing the clip', () => shareJob(c, size), 'share', wantedName(c));
-          busy = false;
-          if (made) ready[size] = made;
-          if (made && !body.closest('dialog')?.open) toast('Clip ready to share', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id }).catch(fail('Folder not opened'))]);
-          paint();
-        } })]));
+    card.ondragstart = async e => {
+      e.preventDefault();
+      const f = file(now());
+      if (!f) return;
+      card.onpointerleave();
+      slot.classList.add('out');
+      try {
+        if (await carry(e, card, f.id, img, c.label, megabytes(f.bytes))) {
+          given();
+          card.classList.add('landed');
+          how.textContent = 'Dropped. Drag it again for another place.';
+          setTimeout(() => card.classList.remove('landed'), 700);
+        }
+      } catch (err) { fail('The clip cannot be dragged')(err); }
+      slot.classList.remove('out');
     };
-    list.append(...Object.entries(SITES).map(([k, [name]]) => make('button', { data: { site: k }, textContent: name, onclick: () => { localStorage.site = site = k; paint(); } })));
+    /// Makes the file for the chosen place without being asked. That takes a moment at the most in the original size.
+    async function prepare() {
+      const s = now();
+      if (file(s) || failed[s] || !open) return;
+      if (job) {
+        if (job.size !== s && !job.stopped) { job.stopped = true; invoke('stop_export'); }
+        return; // and again when that has ended
+      }
+      const mine = job = { size: s };
+      paint();
+      try {
+        ready[s] = await invoke('prepared', { job: await shareJob(c, s) }).catch(() => {}) || undefined;
+        if (!ready[s] && running) throw new Error(`${running} is not done yet`);
+        ready[s] ||= !mine.stopped && await run('Preparing the clip', () => shareJob(c, s), 'share', wantedName(c), v => { mine.done = v; progress(); });
+        if (!ready[s] && !mine.stopped) failed[s] = true;
+      } catch (e) { failed[s] = String(e.message || e); }
+      job = undefined;
+      const made = ready[s];
+      if (!open) return made && toast('Clip ready to share', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id }).catch(fail('Folder not opened'))]);
+      paint();
+    }
+    const progress = () => { const v = job?.size === now() ? job.done || 0 : 0; bar.value = v; state.textContent = `Preparing ${Math.round(v * 100)}%`; };
+    let segment;
+    function paint() {
+      const [name, words] = SITES[site], s = now(), f = file(s), bad = !f && failed[s];
+      for (const b of list.children) b.ariaPressed = b.dataset.site === site;
+      if (segment !== site) sizing.replaceChildren(segments('File size', SIZES, s, v => { sizes[site] = v; paint(); }));
+      segment = site;
+      card.draggable = !!f;
+      card.classList.toggle('waits', !f);
+      card.classList.toggle('bad', !!bad);
+      size.textContent = f ? megabytes(f.bytes) : s === '0' ? 'Original' : `up to ${s} MB`;
+      progress();
+      if (bad) state.textContent = 'Not ready';
+      how.textContent = bad ? (bad === true ? 'The file could not be made.' : bad) : words;
+      buttons.replaceChildren(...bad ? [make('button', { className: 'main', onclick: () => { delete failed[s]; prepare(); } }, 'Try again')] : [
+        make('button', { icon: 'folder', disabled: !f, onclick: () => invoke('reveal_clip', { id: f.id }).catch(fail('Folder not opened')) }, 'Show in folder'),
+        make('button', { icon: 'copy', className: site === 'discord' ? 'main' : '', disabled: !f, onclick: () => invoke('copy_clip', { id: f.id }).then(() => { toast('Clip copied', 'Paste it with Ctrl+V.'); given(); }, fail('Not copied')) }, 'Copy file'),
+        site !== 'discord' && make('button', { className: 'main', icon: 'leave', disabled: !f, onclick: () => { invoke('reveal_clip', { id: f.id }); invoke('open_site', { site }).then(given, fail('Page not opened')); } }, `Open ${name}`),
+      ].filter(Boolean));
+      if (!f && !bad && (!job || job.size !== s)) prepare();
+    }
     paint();
-    return [make('header', {}, make('h2', { textContent: 'Share your clip' }), square('close', 'Close', () => close())), list, body];
+    return [make('header', {}, make('h2', { textContent: 'Share your clip' }), square('close', 'Close', () => close())), list, make('div', { className: 'stage' }, slot, how), make('div', { className: 'foot' }, sizing, buttons)];
   });
+  answer.then(() => { open = false; });
+  return answer;
 }
 
 // A file that is dropped on the window would be opened instead of the page.

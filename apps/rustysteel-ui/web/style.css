@@ -229,6 +229,9 @@ main > section { --wide: 100%; height: 100%; overflow: hidden auto; padding: 24p
 .strip.muted .level output { color: var(--dim); }
 .level button[aria-pressed=true] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .apps { padding: 10px 16px 12px; border-top: 1px solid var(--line); overflow: auto; font-size: 13px; }
+.apps > .apps { padding: 0; border: 0; overflow: visible; }
+.boost { display: flex; align-items: center; gap: 10px; margin: -4px 0 6px; }
+.boost output { width: 44px; text-align: right; }
 .apps h3 { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--dim); margin-bottom: 6px; }
 .apps ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .apps li { min-width: 0; max-width: 100%; }

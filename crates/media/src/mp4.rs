@@ -290,38 +290,69 @@ fn packets(table: &[u8]) -> io::Result<Vec<Packet>> {
     Ok(all)
 }
 
+/// The body of the index of a file, and where it lies
+fn index(file: &mut File, end: u64) -> io::Result<(Vec<u8>, u64)> {
+    let mut at = 0;
+    loop {
+        if at + 8 > end {
+            return Err(bad("it has no index"));
+        }
+        file.seek(SeekFrom::Start(at))?;
+        let mut head = [0; 16];
+        let n = file.read(&mut head)?;
+        let (mut size, mut from) = (u32::from_be_bytes(head[..4].try_into().unwrap()) as u64, 8);
+        if size == 1 && n == 16 {
+            (size, from) = (u64::from_be_bytes(head[8..].try_into().unwrap()), 16);
+        } else if size == 0 {
+            size = end - at;
+        }
+        if size < from || size > end - at {
+            return Err(bad("it is cut off"));
+        }
+        if &head[4..8] == b"moov" {
+            if size > 256 << 20 {
+                return Err(bad("its index is too large"));
+            }
+            let mut moov = vec![0; (size - from) as usize];
+            file.seek(SeekFrom::Start(at + from))?;
+            file.read_exact(&mut moov)?;
+            return Ok((moov, at + from));
+        }
+        at += size;
+    }
+}
+
+/// Writes names over those of the sound tracks, in their order. Nothing in the file moves, so each has to fit where the old one is.
+pub fn name_sounds(path: &Path, names: &[&str]) -> io::Result<()> {
+    let mut file = File::options().read(true).write(true).open(path)?;
+    let end = file.metadata()?.len();
+    let (moov, at) = index(&mut file, end)?;
+    let mut names = names.iter();
+    for (_, body) in boxes(&moov).filter(|b| &b.0 == b"trak") {
+        let hdlr = find(body, &[b"mdia", b"hdlr"])?;
+        if hdlr.get(8..12) != Some(b"soun") {
+            continue;
+        }
+        let (Some(name), Some(old)) = (names.next(), hdlr.get(24..)) else {
+            continue;
+        };
+        if name.len() >= old.len() {
+            return Err(bad("no room for the name of a track"));
+        }
+        let mut new = name.as_bytes().to_vec();
+        new.resize(old.len(), 0);
+        let place = old.as_ptr() as usize - moov.as_ptr() as usize;
+        file.seek(SeekFrom::Start(at + place as u64))?;
+        file.write_all(&new)?;
+    }
+    Ok(())
+}
+
 impl Mp4 {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut file = File::open(path)?;
         let end = file.metadata()?.len();
-        let mut at = 0;
-        let moov = loop {
-            if at + 8 > end {
-                return Err(bad("it has no index"));
-            }
-            file.seek(SeekFrom::Start(at))?;
-            let mut head = [0; 16];
-            let n = file.read(&mut head)?;
-            let (mut size, mut from) = (u32::from_be_bytes(head[..4].try_into().unwrap()) as u64, 8);
-            if size == 1 && n == 16 {
-                (size, from) = (u64::from_be_bytes(head[8..].try_into().unwrap()), 16);
-            } else if size == 0 {
-                size = end - at;
-            }
-            if size < from || size > end - at {
-                return Err(bad("it is cut off"));
-            }
-            if &head[4..8] == b"moov" {
-                if size > 256 << 20 {
-                    return Err(bad("its index is too large"));
-                }
-                let mut moov = vec![0; (size - from) as usize];
-                file.seek(SeekFrom::Start(at + from))?;
-                file.read_exact(&mut moov)?;
-                break moov;
-            }
-            at += size;
-        };
+        let (moov, _) = index(&mut file, end)?;
         let mut c = Cursor(find(&moov, &[b"mvhd"])?);
         let v = c.version()?;
         c.take(if v == 1 { 16 } else { 8 })?;
@@ -684,6 +715,22 @@ mod tests {
             assert_eq!(m.bytes(&s[1].packets[89]).unwrap(), [2; 9]);
             let bytes = std::fs::read(&path).unwrap();
             assert_eq!(&bytes[36..40] == b"moov", guess > 0);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn sounds_get_names_in_place() {
+        for guess in [270, 0] {
+            let (path, _) = write(&format!("names{guess}"), guess);
+            let size = std::fs::metadata(&path).unwrap().len();
+            name_sounds(&path, &["Mic", "Aux"]).unwrap();
+            assert!(name_sounds(&path, &["Much longer"]).is_err());
+            let m = Mp4::open(&path).unwrap();
+            assert_eq!(m.sounds().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Mic", "Aux"]);
+            assert_eq!(m.picture().unwrap().name, "Video");
+            drop(m);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
             std::fs::remove_file(path).unwrap();
         }
     }

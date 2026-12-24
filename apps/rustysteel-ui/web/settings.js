@@ -138,6 +138,7 @@ function draw() {
       row('Show the mouse pointer', '', toggle('Show the mouse pointer', capture.cursor, set('capture', 'cursor'))),
       row('Video format', 'H.264 plays everywhere. The newer ones look better at the same size, but not every program can open them.', choose('Video format', [['h264', 'H.264'], ['hevc', 'HEVC'], ['av1', 'AV1']], capture.codec, set('capture', 'codec'))),
       row('Record the microphone', 'On its own sound track. A change starts the recording anew, so do it before the match.', toggle('Record the microphone', capture.microphone, set('capture', 'microphone'))),
+      row('Record the Media and Aux channels', 'Music, videos and whatever else you put there, each on its own sound track. A change starts the recording anew.', toggle('Record the Media and Aux channels', capture.media, set('capture', 'media'))),
       row('Chat programs', 'File names with commas between them. The first one that runs gets a sound track of its own. A change starts the recording anew.', chat),
       row('Tell me when a clip is saved', 'A sound and a message. Also a message when the recording of a game starts.', toggle('Tell me when a clip is saved', capture.notify, set('capture', 'notify'))),
       row('Loudness of that sound', '', make('div', { className: 'slide' }, chime, chime.out)),

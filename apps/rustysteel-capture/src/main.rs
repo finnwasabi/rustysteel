@@ -73,7 +73,8 @@ const PARTING: Duration = Duration::from_millis(300);
 struct Tracks {
     kind: Arc<media::Type>,
     picture: Arc<Mutex<Ring>>,
-    sound: Vec<Arc<Mutex<Ring>>>,
+    /// With the names that they get in the file
+    sound: Vec<(&'static str, Arc<Mutex<Ring>>)>,
 }
 
 fn main() -> ExitCode {
@@ -142,22 +143,27 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
 
     let mut sources = vec![
         (
-            "game",
+            "Game",
             match &game {
                 Some(g) => audio::Source::Process(g.pid),
                 None => audio::Source::Rest(cfg.chat_apps.clone()),
             },
         ),
-        ("chat", audio::Source::Named(cfg.chat_apps.clone())),
+        ("Chat", audio::Source::Named(cfg.chat_apps.clone())),
     ];
     if cfg.microphone {
-        sources.push(("microphone", audio::Source::Microphone));
+        sources.push(("Mic", audio::Source::Microphone));
+    }
+    // Without a game the first track already has everything that is heard.
+    if cfg.media && game.is_some() {
+        sources.push(("Media", audio::Source::Channel("SteelSeries Sonar - Media")));
+        sources.push(("Aux", audio::Source::Channel("SteelSeries Sonar - Aux")));
     }
     let mut sound = vec![];
     for (name, source) in sources {
         let ring = new_ring(3);
         audio::start(name, source, ring.clone(), stop.clone());
-        sound.push(ring);
+        sound.push((name, ring));
     }
 
     let (tell, happened) = mpsc::channel();
@@ -464,26 +470,35 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
     let sound: Vec<_> = tracks
         .sound
         .iter()
-        .map(|ring| {
+        .filter_map(|(name, ring)| {
             let mut blocks = lock(ring, start - around);
             blocks.retain(|p| p.time < end + around);
-            named("sound", move || {
+            // Hardly anybody uses this channel, and an empty track would only be in the way.
+            if *name == "Aux" && blocks.iter().all(|p| p.data.is_empty()) {
+                return None;
+            }
+            let encoder = named("sound", move || {
                 // SAFETY: COM and the priority of this thread. The game goes first.
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 }
                 audio::encode(&blocks)
-            })
+            });
+            Some((*name, encoder))
         })
         .collect();
     let mut copies = vec![(tracks.kind.clone(), picture)];
-    for t in sound {
+    let mut names = vec![];
+    for (name, t) in sound {
         // A clip without one of its sound tracks is better than no clip.
         match t.join() {
-            Ok(Ok((ty, packets))) => copies.push((Arc::new(ty), packets)),
-            Ok(Err(e)) => log!("a sound track is missing: {e}"),
-            Err(_) => log!("a sound track is missing"),
+            Ok(Ok((ty, packets))) => {
+                copies.push((Arc::new(ty), packets));
+                names.push(name);
+            }
+            Ok(Err(e)) => log!("the track {name} is missing: {e}"),
+            Err(_) => log!("the track {name} is missing"),
         }
     }
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -498,6 +513,10 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
         let _ = std::fs::remove_file(&part);
         e.to_string()
     })?;
+    // The editor tells the tracks apart by these. The clip is fine without them.
+    if let Err(e) = rustysteel_media::mp4::name_sounds(&part, &names) {
+        log!("the sound tracks have no names: {e}");
+    }
     rustysteel_common::patiently(|| std::fs::rename(&part, &path)).map_err(|e| e.to_string())?;
     log!("{seconds:.2} s written");
     Ok((path.display().to_string(), start, end))

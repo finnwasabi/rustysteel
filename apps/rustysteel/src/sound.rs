@@ -522,7 +522,15 @@ impl Sound {
             self.problem = Arc::new(Mutex::new(problem));
             self.keeper = Some(Keeper::start(&self.dir, config.with_aux, self.problem.clone()));
         }
-        let voice = self.voice(&config.mic.preset);
+        let boost = if config.mic_boost.is_finite() {
+            config.mic_boost.clamp(0.0, 30.0)
+        } else {
+            0.0
+        };
+        let voice = voice::Plan {
+            gain: db(boost) as f32,
+            ..self.voice(&config.mic.preset)
+        };
         match &self.mic {
             Some(m) => {
                 m.set_devices(inputs, outputs.clone());

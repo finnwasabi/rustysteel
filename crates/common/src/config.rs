@@ -46,6 +46,8 @@ pub struct Capture {
     /// Empty means `Videos\RustySteelGG`.
     pub clip_dir: String,
     pub microphone: bool,
+    /// Record what plays on the Media and Aux channels, each on a track of its own
+    pub media: bool,
     /// Sound and message when a clip is saved
     pub notify: bool,
     /// Show the clips of SteelSeries Moments in the library too. They are never changed, only sent to the bin on request.
@@ -150,6 +152,8 @@ pub struct Sound {
     /// The Aux channel was added.
     pub with_aux: bool,
     pub mic: Channel,
+    /// dB that the microphone is louder than Windows and its own knob make it, from 0 to 30
+    pub mic_boost: f64,
     /// Microphones by device id, best first, like `outputs`
     pub inputs: Vec<String>,
     /// Microphones that are never used
@@ -212,6 +216,7 @@ impl Default for Sound {
             aux: Channel::default(),
             with_aux: false,
             mic: Channel::default(),
+            mic_boost: 0.0,
             inputs: vec![],
             excluded_inputs: vec![],
             exclusions_taken: false,
@@ -249,9 +254,9 @@ impl Capture {
         self
     }
 
-    /// Bytes that the recording keeps in memory for each second: the picture, and three tracks of sound that is not encoded yet
+    /// Bytes that the recording keeps in memory for each second: the picture, and up to five tracks of sound that is not encoded yet
     fn memory_per_second(&self) -> u64 {
-        self.bitrate_kbps as u64 * 125 + 3 * 48_000 * 4
+        self.bitrate_kbps as u64 * 125 + 5 * 48_000 * 4
     }
 
     pub fn memory(&self) -> u64 {
@@ -299,6 +304,7 @@ impl Default for Capture {
             save_hotkey: "Alt+S".into(),
             clip_dir: String::new(),
             microphone: true,
+            media: true,
             notify: true,
             show_gg_clips: true,
             chat_apps: vec!["Discord.exe".into()],

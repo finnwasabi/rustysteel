@@ -1,23 +1,26 @@
 //! Gives files and pictures to other programs: clipboard, dragging, and the pages where clips are uploaded by hand.
+use crate::carry::{Card, Carry};
 use std::{
     io,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
+    thread::JoinHandle,
 };
 use windows::{
-    core::{w, Result, HSTRING, PCWSTR},
+    core::{implement, w, Result, BOOL, HRESULT, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
+        Foundation::{GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HANDLE, HGLOBAL, HWND, S_OK},
         Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB},
         System::{
             Com::IDataObject,
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
-            Ole::{CF_DIB, CF_HDROP, DROPEFFECT_COPY},
+            Ole::{DoDragDrop, IDropSource, IDropSource_Impl, CF_DIB, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE},
+            SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS},
         },
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
-            Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName, SHDoDragDrop, SHGetKnownFolderPath, ShellExecuteW, DROPFILES},
+            Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName, SHGetKnownFolderPath, ShellExecuteW, DROPFILES},
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
@@ -116,18 +119,42 @@ pub fn copy_picture(owner: HWND, png: &[u8], (w, h): (u32, u32), rows: &[u8]) ->
     c.put(CF_DIB.0 as u32, &[bytes(&head), &turned])
 }
 
+/// Tells Windows when a drag ends. The mouse pointer says whether a program takes the file.
+#[implement(IDropSource)]
+struct Hand;
+
+impl IDropSource_Impl for Hand_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() {
+            DRAGDROP_S_CANCEL
+        } else if keys.0 & (MK_LBUTTON.0 | MK_RBUTTON.0) == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            S_OK
+        }
+    }
+
+    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
 /// Lets the user drop a file on another program. Must run on the thread of the window while the mouse button is down, and comes
-/// back when it is up. True when somebody took the file.
-pub fn drag(window: HWND, path: &Path) -> Result<bool> {
+/// back when it is up. Answers whether somebody took the file, and what ends when the card is gone. `None` when no button is down.
+pub fn drag(path: &Path, card: Card) -> Result<Option<(bool, JoinHandle<()>)>> {
     // SAFETY: plain shell calls on the thread of the window, where OLE is ready.
     unsafe {
         // Without a button it would be dropped at once on whatever is below the mouse.
         if [VK_LBUTTON, VK_RBUTTON].iter().all(|k| GetAsyncKeyState(k.0 as i32) >= 0) {
-            return Ok(false);
+            return Ok(None);
         }
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
-        Ok(SHDoDragDrop(Some(window), &data, None, DROPEFFECT_COPY)?.0 != 0)
+        let hand: IDropSource = Hand.into();
+        let carry = Carry::start(card);
+        let mut effect = DROPEFFECT_NONE;
+        let taken = DoDragDrop(&data, &hand, DROPEFFECT_COPY, &mut effect) == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE;
+        Ok(Some((taken, carry.end(taken))))
     }
 }
 

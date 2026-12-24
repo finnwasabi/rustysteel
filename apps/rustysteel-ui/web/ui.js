@@ -239,6 +239,15 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
   input.out = out;
   return input;
 }
+/// The boost of the microphone. It is in two places, and both move together.
+const boosts = new Set();
+export function boost() {
+  const s = slider({ least: 0, most: 30, step: 1, value: state.config?.sound.mic_boost || 0, label: 'Microphone boost', write: decibels, oninput: v => { s.held = Date.now(); send(v); } });
+  boosts.add(s);
+  return s;
+}
+const send = latest(v => change(c => { c.sound.mic_boost = v; }));
+onRefresh(() => { for (const s of boosts) if (Date.now() - (s.held || 0) > 600 && s.valueAsNumber !== state.config.sound.mic_boost) s.set(state.config.sound.mic_boost); });
 export const decibels = v => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10} dB`;
 
 /// `onchange` may answer a promise. When that ends with false, the control goes back to what it was.

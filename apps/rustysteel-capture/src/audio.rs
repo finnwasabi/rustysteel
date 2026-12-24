@@ -1,4 +1,4 @@
-//! Audio tracks: one app (with its child processes) or the default microphone. The samples are kept as they are and only encoded
+//! Audio tracks: one app (with its child processes), one virtual channel or the default microphone. The samples are kept as they are and only encoded
 //! for a clip, because most of them never get into one, and the encoder would cost more than the rest of the recording.
 //! Every track is continuous. Time without sound, or without the app, is filled with silence.
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
 use rustysteel_common::log;
 use rustysteel_media::sound::SteadyEncoder;
 use std::{
+    collections::VecDeque,
     mem::ManuallyDrop,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -18,8 +19,9 @@ use std::{
 use windows::{
     core::{implement, Interface, Ref, Result, HRESULT},
     Win32::{
+        Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
         Foundation::CloseHandle,
-        Media::Audio::*,
+        Media::Audio::{Endpoints::IAudioEndpointVolume, *},
         System::{
             Com::{StructuredStorage::*, *},
             Diagnostics::ToolHelp::*,
@@ -41,6 +43,8 @@ const LATENESS: i64 = RATE * 200 / 1000;
 
 /// Between two looks for new sound from a microphone, or for a program that is not running
 const PAUSE: Duration = Duration::from_millis(100);
+/// The same for a channel. Most PCs do not have all of them.
+const LONG_PAUSE: Duration = Duration::from_secs(10);
 /// The same for the sound of a program. Whatever is asked for, Windows only keeps three packets of 10 ms of it, and the rest is lost.
 const SHORT_PAUSE: Duration = Duration::from_millis(10);
 /// What Windows keeps of a microphone, in 100 ns units
@@ -58,7 +62,17 @@ pub enum Source {
     Microphone,
     /// Everything that is heard, without the first running process with one of these names
     Rest(Vec<String>),
+    /// Everything on the virtual channel with this name
+    Channel(&'static str),
 }
+
+/// Adapter of the virtual channels
+const VIRTUAL: &str = "SteelSeries Sonar Virtual Audio Device";
+/// Most that a channel is turned up to undo its slider. Below that there is hardly any sound left to bring back.
+const MOST_GAIN: f32 = 100.0;
+
+/// Time after which all sound comes with the new place of a slider
+const SETTLED: Duration = Duration::from_millis(300);
 
 /// Records silence instead of the microphone.
 pub static MIC_OFF: AtomicBool = AtomicBool::new(false);
@@ -141,7 +155,12 @@ fn run(name: &str, source: Source, ring: &Mutex<Ring>, stop: &AtomicBool) {
             written = (now - LATENESS) / BLOCK as i64 * BLOCK as i64;
         }
         if input.is_none() && Instant::now() >= retry {
-            retry = Instant::now() + Duration::from_secs(2);
+            retry = Instant::now()
+                + if matches!(source, Source::Channel(_)) {
+                    LONG_PAUSE
+                } else {
+                    Duration::from_secs(2)
+                };
             match Input::open(&source) {
                 Ok(i) => {
                     if i.is_some() {
@@ -159,7 +178,7 @@ fn run(name: &str, source: Source, ring: &Mutex<Ring>, stop: &AtomicBool) {
             }
         }
         let mut lost = input.as_mut().is_some_and(Input::gone);
-        while let (Some(i), false) = (&input, lost) {
+        while let (Some(i), false) = (&mut input, lost) {
             let got = i.read(|samples, silent, frames, time| {
                 let at = frames_at(time);
                 let mut skip = 0;
@@ -214,6 +233,7 @@ struct Input {
     process: Option<u32>,
     /// The microphone, when it is one
     device: Option<String>,
+    channel: Option<Slider>,
     /// Programs that are to be left out as soon as one of them runs
     left_out: Vec<String>,
     asked: Instant,
@@ -231,7 +251,7 @@ impl Input {
                 None => return Ok(None),
             },
             Source::Rest(names) => Some(root_process(names)?.unwrap_or_else(std::process::id)),
-            Source::Microphone => None,
+            Source::Microphone | Source::Channel(_) => None,
         };
         let left_out = match source {
             Source::Rest(names) if process == Some(std::process::id()) => names.clone(),
@@ -244,6 +264,13 @@ impl Input {
         };
         // SAFETY: COM is up on this thread and the format outlives Initialize.
         unsafe {
+            let channel = match source {
+                Source::Channel(name) => match find_channel(name)? {
+                    Some(d) => Some(d),
+                    None => return Ok(None),
+                },
+                _ => None,
+            };
             let format = WAVEFORMATEX {
                 wFormatTag: 1, // PCM
                 nChannels: 2,
@@ -254,14 +281,28 @@ impl Input {
                 cbSize: 0,
             };
             let convert = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            let (client, flags, device) = match process {
-                Some(p) => (process_client(p, mode)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, None),
-                None => {
+            let (client, flags, device): (IAudioClient, _, _) = match (process, &channel) {
+                (Some(p), _) => (process_client(p, mode)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, None),
+                (_, Some(d)) => (d.Activate(CLSCTX_ALL, None)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, None),
+                _ => {
                     let d = microphone()?;
                     (d.Activate(CLSCTX_ALL, None)?, convert, Some(name(&d)?))
                 }
             };
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, KEPT, 0, &format, None)?;
+            let mut slider = channel.map(|d| Slider::new(&d)).transpose()?;
+            match &mut slider {
+                Some(s) => {
+                    // All of its speakers, because Windows makes the sound quieter when it mixes them down. The mix is always float.
+                    let own = client.GetMixFormat()?;
+                    (*own).nSamplesPerSec = RATE as u32;
+                    (*own).nAvgBytesPerSec = RATE as u32 * (*own).nBlockAlign as u32;
+                    s.speakers = (*own).nChannels as usize;
+                    let done = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, KEPT, 0, own, None);
+                    CoTaskMemFree(Some(own.cast()));
+                    done?;
+                }
+                None => client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, KEPT, 0, &format, None)?,
+            }
             let capture = client.GetService()?;
             client.Start()?;
             Ok(Some(Self {
@@ -269,6 +310,7 @@ impl Input {
                 capture,
                 process,
                 device,
+                channel: slider,
                 left_out,
                 asked: Instant::now(),
             }))
@@ -287,7 +329,7 @@ impl Input {
     }
 
     /// Hands over one packet: samples, silent flag, frame count, time of the first frame. False when there is none.
-    fn read(&self, f: impl FnOnce(&[[i16; 2]], bool, usize, i64)) -> Result<bool> {
+    fn read(&mut self, f: impl FnOnce(&[[i16; 2]], bool, usize, i64)) -> Result<bool> {
         // SAFETY: the buffer holds `n` frames of the format asked for in `open`, until ReleaseBuffer.
         unsafe {
             if self.capture.GetNextPacketSize()? == 0 {
@@ -303,12 +345,14 @@ impl Input {
                     time as i64
                 };
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
-                let samples = if silent {
-                    &[]
-                } else {
-                    std::slice::from_raw_parts(data as *const [i16; 2], n as usize)
-                };
-                f(samples, silent, n as usize, time);
+                match &mut self.channel {
+                    _ if silent => f(&[], true, n as usize, time),
+                    Some(c) => {
+                        let loud = c.undo(std::slice::from_raw_parts(data as *const f32, n as usize * c.speakers));
+                        f(loud, false, n as usize, time);
+                    }
+                    None => f(std::slice::from_raw_parts(data as *const [i16; 2], n as usize), false, n as usize, time),
+                }
             }
             self.capture.ReleaseBuffer(n)?;
             Ok(true)
@@ -323,6 +367,109 @@ impl Drop for Input {
             let _ = self.client.Stop();
         }
     }
+}
+
+/// The slider of a channel. Windows has already turned the sound down by it, and the tracks of programs are as they came.
+struct Slider {
+    volume: IAudioEndpointVolume,
+    /// Gains that Windows applied, and when they were seen last
+    seen: VecDeque<(Instant, f32)>,
+    /// When that was, and the gain that came of it
+    asked: Option<Instant>,
+    known: f32,
+    speakers: usize,
+    out: Vec<[i16; 2]>,
+}
+
+impl Slider {
+    fn new(d: &IMMDevice) -> Result<Self> {
+        // SAFETY: plain COM activation.
+        let volume = unsafe { d.Activate(CLSCTX_ALL, None)? };
+        let mut s = Self {
+            volume,
+            seen: VecDeque::new(),
+            asked: None,
+            known: 1.0,
+            speakers: 2,
+            out: vec![],
+        };
+        s.gain();
+        Ok(s)
+    }
+
+    fn now(&self) -> f32 {
+        // SAFETY: plain calls on an interface that lives.
+        let (muted, level) = unsafe { (self.volume.GetMute(), self.volume.GetMasterVolumeLevel()) };
+        match (muted, level) {
+            (Ok(m), _) if m.as_bool() => 1.0, // there is no sound to turn up
+            (_, Ok(db)) => 10f32.powf(db / 20.0),
+            _ => self.seen.back().map_or(1.0, |s| s.1),
+        }
+    }
+
+    /// The sound comes a while after the slider moved. While that lasts, the loudest place counts, so nothing gets too loud.
+    fn gain(&mut self) -> f32 {
+        // Packets come many at a time, and asking Windows costs more than the rest of the work on them.
+        if self.asked.is_some_and(|t| t.elapsed() < PAUSE / 2) {
+            return self.known;
+        }
+        self.asked = Some(Instant::now());
+        let now = self.now();
+        match self.seen.back_mut() {
+            Some(s) if s.1 == now => s.0 = Instant::now(),
+            _ => self.seen.push_back((Instant::now(), now)),
+        }
+        while self.seen.front().is_some_and(|s| s.0.elapsed() > SETTLED) {
+            self.seen.pop_front();
+        }
+        self.known = undoing(self.seen.iter().fold(now, |m, s| m.max(s.1)));
+        self.known
+    }
+
+    /// The sound as it was before the slider, in two channels
+    fn undo(&mut self, x: &[f32]) -> &[[i16; 2]] {
+        let gain = self.gain() * 32768.0;
+        self.out.clear();
+        self.out
+            .extend(x.chunks_exact(self.speakers).map(|f| mixed(f).map(|v| (v * gain).round() as i16)));
+        &self.out
+    }
+}
+
+fn undoing(gain: f32) -> f32 {
+    (1.0 / gain.max(f32::MIN_POSITIVE)).min(MOST_GAIN)
+}
+
+/// All speakers in two. The front ones stay as loud as they are, because hardly anything uses the others.
+fn mixed(f: &[f32]) -> [f32; 2] {
+    match *f {
+        [l, r, c, _, ref around @ ..] => std::array::from_fn(|i| {
+            let sides: f32 = around.iter().skip(i).step_by(2).sum();
+            [l, r][i] + (c + sides) * std::f32::consts::FRAC_1_SQRT_2
+        }),
+        [l, r, ..] => [l, r],
+        [one] => [one; 2],
+        [] => [0.0; 2],
+    }
+}
+
+/// The virtual channel with this name, when it is there and switched on
+fn find_channel(wanted: &str) -> Result<Option<IMMDevice>> {
+    // SAFETY: COM is up on this thread, and all interfaces live through the block.
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let all = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..all.GetCount()? {
+            // A device can go while it is being looked at.
+            let Ok(d) = all.Item(i) else { continue };
+            let Ok(store) = d.OpenPropertyStore(STGM_READ) else { continue };
+            let is = |key, text: &str| store.GetValue(key).is_ok_and(|v| v.to_string() == text);
+            if is(&PKEY_Device_DeviceDesc, wanted) && is(&PKEY_DeviceInterface_FriendlyName, VIRTUAL) {
+                return Ok(Some(d));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The microphone that Windows gives to programs
@@ -424,6 +571,21 @@ mod tests {
         assert_eq!(place(1000, 1000 - TOLERANCE), Step::Go);
         assert_eq!(place(0, 4800), Step::Fill(4800));
         assert_eq!(place(4800, 0), Step::Skip(4800));
+    }
+
+    #[test]
+    fn a_slider_is_undone_up_to_a_limit() {
+        assert_eq!((undoing(1.0), undoing(0.25), undoing(0.0)), (1.0, 4.0, MOST_GAIN));
+    }
+
+    #[test]
+    fn the_front_speakers_stay_as_loud_as_they_are() {
+        assert_eq!(mixed(&[0.5, -0.25]), [0.5, -0.25]);
+        assert_eq!(mixed(&[0.5, -0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), [0.5, -0.25]);
+        // The bass is left out, and a side stays on its side.
+        assert_eq!(mixed(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), [0.0, 0.0]);
+        let [l, r] = mixed(&[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
+        assert!((l - 2f32.sqrt()).abs() < 1e-6 && r == 0.0);
     }
 
     #[test]

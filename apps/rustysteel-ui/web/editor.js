@@ -6,8 +6,9 @@ import { address, clock, details, discard, edit, fill, found, megabytes, retitle
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTrim, share, siteName } from './share.js';
 
-const NAMES = { game: 'Audio device', chat: 'Chat device', mic: 'Microphone', mix: 'Sound' };
-const kind = (name, i) => ({ game: 'game', chat: 'chat', mic: 'mic', microphone: 'mic', sound: 'mix' })[name.toLowerCase()] || ['game', 'chat', 'mic'][i] || 'media';
+// The channels of the mixer, in its order. A clip has a sound track for each, so that every one can be made louder, quieter or silent.
+const NAMES = { game: 'Game', chat: 'Chat', media: 'Media', aux: 'Aux', mic: 'Mic', mix: 'Sound' }, ORDER = Object.keys(NAMES);
+const kind = (name, i) => ({ game: 'game', chat: 'chat', media: 'media', aux: 'aux', mic: 'mic', microphone: 'mic', sound: 'mix' })[name.toLowerCase()] || ['game', 'chat', 'mic', 'media', 'aux'][i];
 const percent = v => `${Math.round(v * 100)}%`;
 const limit = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -207,22 +208,24 @@ export async function play(c) {
     h.onkeydown = ev => { const n = { ArrowLeft: -1, ArrowRight: 1 }[ev.key]; if (!n) return; ev.preventDefault(); ev.stopPropagation(); trim(side, (side === 'from' ? e.from : end()) + n * (ev.shiftKey ? 1 : 1 / fps)); jump(side === 'from' ? e.from + 0.5 / fps : end() - 0.5 / fps); };
     return h;
   };
-  const waves = [];
+  const waves = [], silent = [];
   function rows() {
-    const names = info.sounds.map((s, i) => ({ channel: kind(s, i), i }));
+    const names = info.sounds.map((s, i) => ({ channel: kind(s, i), i })).sort((a, b) => ORDER.indexOf(a.channel) - ORDER.indexOf(b.channel));
     left.replaceChildren(...[make('div', { className: 'number' }, time, whole), marked && text('events', 'Events'), make('div', { className: 'name of-clip' }, 'Clip'),
       ...names.map(({ channel, i }) => {
-        const loud = slider({ least: 0, most: 1.5, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: `Volume of ${NAMES[channel] || 'the sound'}`, write: percent, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
+        const loud = slider({ least: 0, most: 2, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: `Volume of ${NAMES[channel] || 'the sound'}`, write: percent, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
         loud.ondblclick = () => { loud.set(1); loud.oninput(); };
         const quiet = square('sound', 'Mute', () => { e.muted[i] = !e.muted[i]; show(); changed(); });
-        const show = () => { swap(quiet, e.muted[i] ? 'muted' : 'sound', `${e.muted[i] ? 'Unmute' : 'Mute'} ${NAMES[channel] || 'the sound'}`); quiet.ariaPressed = !!e.muted[i]; mix(i); if (waves[i]) waves[i].style.scale = `1 ${e.muted[i] ? 0 : Math.min(1.5, e.gains[i] ?? 1)}`; };
+        const show = () => { swap(quiet, e.muted[i] ? 'muted' : 'sound', `${e.muted[i] ? 'Unmute' : 'Mute'} ${NAMES[channel] || 'the sound'}`); quiet.ariaPressed = !!e.muted[i]; mix(i); if (waves[i]) waves[i].style.scale = `1 ${e.muted[i] ? 0 : Math.min(1.5, e.gains[i] ?? 1)}`; quiet.closest('.name')?.classList.toggle('quiet', !!e.muted[i]); };
         waves[i] ||= make('canvas');
+        loud.title = 'Double click for 100%';
+        const box = make('div', { className: 'name sound', data: { channel } }, quiet, icon(ORDER.includes(channel) && channel !== 'mix' ? channel : 'sound'), text('cut', NAMES[channel] || `Sound ${i + 1}`), loud, loud.out);
         show();
-        return make('div', { className: 'name sound', data: { channel } }, make('div', {}, text('cut', NAMES[channel] || `Sound ${i + 1}`), loud.out), make('div', {}, quiet, loud));
+        return box;
       }),
       ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), adding, file].filter(Boolean));
     lanes.replaceChildren(ruler, ...marked ? [marks] : [], make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
-      ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i])),
+      ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i], ...silent[i] ? [text('none', `Nothing from ${NAMES[channel] || 'this track'} in this clip`)] : [])),
       ...e.items.map(i => {
         const bar = make('div', { className: 'bar', data: { id: i.id }, tabIndex: 0, ariaLabel: `${itemName(i)}, when it is shown. Arrow keys move it.` }, make('b'), text('cut', itemName(i)), make('b'));
         const put = () => { bar.style.left = `${share01(i.from) * 100}%`; bar.style.width = `${share01(i.to - i.from) * 100}%`; paint(); };
@@ -421,7 +424,7 @@ export async function play(c) {
   if (info.sounds.length) {
     sound = playback(video, address('sound', c.id), info.sounds.length);
     level();
-    info.sounds.forEach((_, i) => { mix(i); fetch(address('peaks', `${c.id}/${i}`)).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(b => closed || wave(waves[i], new Uint8Array(b))).catch(() => {}); });
+    info.sounds.forEach((_, i) => { mix(i); fetch(address('peaks', `${c.id}/${i}`)).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(b => { if (closed) return; const bars = new Uint8Array(b); wave(waves[i], bars); if (!bars.some(v => v > 1)) { silent[i] = true; rows(); paint(); } }).catch(() => {}); });
   }
   box.sound = sound;
   pictures();

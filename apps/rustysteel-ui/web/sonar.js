@@ -1,5 +1,5 @@
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
-import { $, ask, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
+import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
@@ -81,6 +81,8 @@ onRefresh(() => {
 // Mixer
 
 const strips = new Map();
+/// What records from the microphone, with its boost above that
+const louder = apps => { const b = boost(); return make('div', { className: 'apps' }, make('h3', { textContent: 'Boost' }), make('div', { className: 'boost' }, b, b.out), apps); };
 function strip(number) {
   const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
   const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
@@ -93,7 +95,7 @@ function strip(number) {
     make('button', { className: 'choice', icon: number ? undefined : 'device', onclick: e => number ? favourites(e.currentTarget, number) : output(e.currentTarget, 0) }, s.choice, icon('down')),
     make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.meter), s.slider),
     make('div', { className: 'level' }, s.mute, s.value),
-    number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), s.apps].filter(Boolean);
+    number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), number === 2 ? louder(s.apps) : s.apps].filter(Boolean);
   const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute, next_output: state.config.sound.next_output, previous_output: state.config.sound.previous_output };
   const field = (label, which) => make('label', {}, label, hotkey(`${name} ${label}`, () => keys()[which], (c, v) => { number ? c.sound[key(number)][which] = v : c.sound[which.endsWith('output') ? which : `master_${which}`] = v; }));
   const flip = on => {
@@ -329,7 +331,11 @@ const more = (anchor, p) => menu(anchor, [
   ['Delete', 'bin', () => act(remove, p), { bad: true, off: p.built_in }]]);
 const starred = p => { const b = square('star', p.favourite ? `Remove ${p.name} from favourites` : `Add ${p.name} to favourites`, () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
 
-let mic; // the microphone test, which must survive a new drawing
+let mic, gain; // the microphone test and its boost, which must survive a new drawing
+function stronger() {
+  const b = boost();
+  return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: 'Microphone boost' })), make('div', { className: 'body' }, make('p', { className: 'dim', textContent: 'Makes your voice louder than the slider allows, whatever preset is on. A limiter keeps shouts from distorting. Noise gets louder too, so use AI noise cancelling with a high boost.' }), make('label', { className: 'slide' }, text('', 'Boost'), b, b.out)));
+}
 let current; // the picture and the small line of the preset in use
 function draw() {
   silence();
@@ -342,7 +348,7 @@ function draw() {
   const slots = Array.from({ length: 9 }, (_, i) => favourites[i]);
   const top = make('div', { className: 'presetbar' }, card, browse, make('div', { className: 'box favourites', role: 'group', ariaLabel: 'Favourites' },
     ...slots.map(p => p ? make('button', { ariaPressed: p.id === id, title: p.name, onclick: () => choose(p) }, tile(p, 100, 50), make('span', { textContent: p.name })) : make('div', { title: 'Star a preset to put it here' }))));
-  $('channel').replaceChildren(top, ...page === 2 ? [mic = mic?.isConnected ? mic : check()] : [], ...browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
+  $('channel').replaceChildren(top, ...page === 2 ? [mic = mic?.isConnected ? mic : check(), gain?.isConnected ? gain : gain = stronger()] : [], ...browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), 'No preset on this channel', 'The sound goes through as it is. Pick a preset to shape it.', make('button', { className: 'main', textContent: 'Browse presets', onclick: () => { browsing = true; draw(); } })))]
       : editor());
   status();
