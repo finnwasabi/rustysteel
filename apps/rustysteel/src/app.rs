@@ -348,6 +348,9 @@ impl App {
     }
 
     fn route(&self, exe: &str, channel: u32) -> std::io::Result<()> {
+        if exe.is_empty() {
+            return Err(std::io::Error::other("a program needs a name"));
+        }
         let exe = exe.to_lowercase();
         let forget = |c: &mut Config| {
             c.sound.routes.remove(&exe);
@@ -436,14 +439,15 @@ impl App {
             while !self.stopping.load(SeqCst) {
                 let config = self.config().sound;
                 // Windows keeps the choice too, this is only for programs that an update has moved. So there is no hurry.
-                if com.is_ok() && round % 5 == 0 {
+                let rarely = round % 5 == 0;
+                if com.is_ok() && rarely {
                     keeper.look(&config.routes);
                 }
                 round += 1;
                 let p = config.profiles;
                 if p.enabled {
                     let before = lock(&self.playing).clone();
-                    let now = switcher::look(&p.games, before.as_ref());
+                    let now = switcher::look(&p.games, before.as_ref(), rarely);
                     let game = |s: &Option<Seen>| s.as_ref().map(|s| s.game.clone());
                     let new = game(&now) != game(&before);
                     *lock(&self.playing) = now.clone();

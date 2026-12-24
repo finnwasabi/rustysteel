@@ -224,7 +224,7 @@ impl Setup {
     /// `None` while nobody needs the microphone. `known` is the end that apps record from, kept by the caller: opening it
     /// several times a second is most of the work.
     fn find(shared: &Shared, known: &mut Option<(Programs, Instant)>) -> std::result::Result<Option<Self>, String> {
-        let text = |e: windows::core::Error| e.message();
+        let text = |e: windows::core::Error| e.to_string();
         let ends = |all: &[Device]| all.iter().find(|d| d.is_virtual() && d.name == NAME).map(|d| d.id.clone());
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
@@ -290,7 +290,7 @@ fn supervise(shared: &Arc<Shared>) {
                 match t.join() {
                     Ok(Ok(())) => delay = LOOK,
                     Ok(Err(e)) => {
-                        problem = Some(e.message());
+                        problem = Some(e.to_string());
                         // A device that keeps failing is tried less and less often.
                         wait = Instant::now() + delay;
                         delay = (delay * 2).min(Duration::from_secs(5));

@@ -17,8 +17,8 @@ pub struct Seen {
 }
 
 /// The game in front, or else the one from before while it still runs, or else any that runs.
-/// So looking at another window during a game changes nothing.
-pub fn look(games: &[Game], before: Option<&Seen>) -> Option<Seen> {
+/// So looking at another window during a game changes nothing. The last step goes through every process, only with `search`.
+pub fn look(games: &[Game], before: Option<&Seen>, search: bool) -> Option<Seen> {
     if games.is_empty() {
         return None;
     }
@@ -31,7 +31,7 @@ pub fn look(games: &[Game], before: Option<&Seen>) -> Option<Seen> {
         }
     }
     let runs = |s: &&Seen| games.iter().any(|g| g.exe == s.game) && programs::path(s.pid).as_ref() == Some(&s.path);
-    before.filter(runs).cloned().or_else(|| running(games))
+    before.filter(runs).cloned().or_else(|| search.then(|| running(games)).flatten())
 }
 
 fn process(window: HWND) -> u32 {
@@ -154,7 +154,9 @@ mod tests {
             pid: u32::MAX,
             ..seen.clone()
         };
-        assert_eq!(look(&[me], Some(&ended)).unwrap(), seen);
-        assert_eq!(look(&[Game::default()], Some(&ended)), None);
+        assert_eq!(look(&[me], Some(&ended), true).unwrap(), seen);
+        assert_eq!(look(&[Game::default()], Some(&ended), true), None);
+        // Without the search only the window in front and the game from before count.
+        assert_eq!(look(&[Game::default()], None, false), None);
     }
 }
