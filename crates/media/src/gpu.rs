@@ -373,7 +373,7 @@ impl Decoder {
             let attr = attr.ok_or(E_FAIL)?;
             attr.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, manager)?;
             attr.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
-            let reader = MFCreateSourceReaderFromURL(&mf::address(path), &attr)?;
+            let reader = mf::reader(path, Some(&attr))?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(PICTURE, true)?;
             let t = MFCreateMediaType()?;

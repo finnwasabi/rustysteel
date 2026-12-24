@@ -393,7 +393,7 @@ impl Music {
     pub fn open(path: &Path) -> Result<Self> {
         // SAFETY: plain Media Foundation setup, all objects are owned here.
         unsafe {
-            let reader = MFCreateSourceReaderFromURL(&mf::address(path), None)?;
+            let reader = mf::reader(path, None)?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(FIRST_SOUND, true)?;
             let t = MFCreateMediaType()?;

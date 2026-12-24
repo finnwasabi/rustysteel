@@ -25,6 +25,19 @@ pub fn address(path: &Path) -> HSTRING {
     }
 }
 
+/// Opens a file for reading. Its way by name does not take a long path on every PC, even when it is written like that.
+pub fn reader(path: &Path, attributes: Option<&IMFAttributes>) -> Result<IMFSourceReader> {
+    let name = address(path);
+    // SAFETY: plain Media Foundation calls, and the reader keeps the file open.
+    unsafe {
+        if !name.to_string_lossy().starts_with(r"\\?\") {
+            return MFCreateSourceReaderFromURL(&name, attributes);
+        }
+        let file = MFCreateFile(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, &name)?;
+        MFCreateSourceReaderFromByteStream(&file, attributes)
+    }
+}
+
 /// An encoded picture or piece of sound, times in 100 ns units
 #[derive(Clone)]
 pub struct Packet {
