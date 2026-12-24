@@ -18,7 +18,10 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU32, Ordering::Relaxed},
+        Mutex,
+    },
 };
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 
@@ -100,17 +103,30 @@ pub fn sticker(name: &str) -> io::Result<PathBuf> {
 
 /// Keeps a copy of a picture, so it is still there when the clip is opened again.
 pub fn add_sticker(kind: &str, data: &[u8]) -> io::Result<String> {
+    keep(&stickers(), kind, data)
+}
+
+/// Several clips may bring the same picture at once, and saved edits may use it already. So a file that is there is never touched.
+fn keep(dir: &Path, kind: &str, data: &[u8]) -> io::Result<String> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let mut h = std::hash::DefaultHasher::new();
     data.hash(&mut h);
     let name = format!("{:016x}.{}", h.finish(), kind.to_ascii_lowercase());
-    let path = sticker(&name)?;
-    fs::create_dir_all(stickers())?;
-    fs::write(&path, data)?;
-    if let Err(e) = apart(|| picture::read(&path)) {
-        let _ = fs::remove_file(&path);
-        return Err(io::Error::other(format!("Windows cannot read this picture: {e}")));
+    sticker(&name)?;
+    let path = dir.join(&name);
+    let there = || fs::read(&path).is_ok_and(|d| d == data);
+    if there() {
+        return Ok(name);
     }
-    Ok(name)
+    fs::create_dir_all(dir)?;
+    let fresh = dir.join(format!("new-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+    let done = fs::write(&fresh, data).and_then(|()| {
+        apart(|| picture::read(&fresh)).map_err(|e| io::Error::other(format!("Windows cannot read this picture: {e}")))?;
+        // Another one may have been faster, and may be reading it by now.
+        fs::rename(&fresh, &path).or_else(|e| if there() { Ok(()) } else { Err(e) })
+    });
+    let _ = fs::remove_file(&fresh);
+    done.map(|()| name)
 }
 
 /// Removes pictures that no clip uses any more, such as texts that were drawn for an export. Young ones may still be needed.
@@ -339,6 +355,22 @@ mod tests {
         // Another file has taken its place.
         fs::write(&done.path, "other").unwrap();
         assert!(prepared(&dir, &job).unwrap().is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_picture_can_be_added_many_times_at_once() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-stickers-{}", std::process::id()));
+        let png = apart(|| picture::png((2, 1), &[1, 2, 3, 255, 4, 5, 6, 255])).unwrap();
+        let names: Vec<_> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..12).map(|_| s.spawn(|| keep(&dir, "PNG", &png))).collect();
+            all.into_iter().map(|t| t.join().unwrap().unwrap()).collect()
+        });
+        assert!(names.iter().all(|n| *n == names[0]));
+        assert!(keep(&dir, "png", b"no picture").is_err());
+        let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(left, [names[0].as_str()], "nothing else stays");
+        assert_eq!(fs::read(dir.join(&names[0])).unwrap(), png);
         fs::remove_dir_all(dir).unwrap();
     }
 

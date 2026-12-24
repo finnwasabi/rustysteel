@@ -1,5 +1,5 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, invoke, latest, make, menu, onRefresh, question, redraw, refresh, segments, slider, square, state, text, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, redraw, refresh, segments, slider, square, state, text, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
@@ -20,14 +20,14 @@ export const ordered = (all, wanted = state.config.sound.outputs) => {
 /// Puts a device first, or all of them in a new order. Devices that are unplugged keep their place behind.
 const put = (key, ids) => change(c => { c.sound[key] = [...ids, ...c.sound[key].filter(o => !ids.includes(o))]; });
 export const prefer = (...ids) => put('outputs', ids);
-export async function importSonar() {
+export const importSonar = once(async () => {
   try {
     const r = await ask({ type: 'import_sonar' });
     forget();
     toast(`${r.presets} new presets`, [r.profiles && `${r.profiles} game profiles came along.`, r.skipped.length && `${r.skipped.length} presets could not be read.`, !r.presets && 'Everything was here already.'].filter(Boolean).join(' '));
     dispatchEvent(new Event('presets'));
   } catch (e) { fail('Not imported')(e); }
-}
+});
 /// Shown once, on the first start.
 export const welcome = () => dialog('welcome', close => {
   const bring = make('button', { textContent: 'Import', onclick: async () => { bring.disabled = true; await importSonar(); bring.textContent = 'Done'; } });
@@ -36,10 +36,10 @@ export const welcome = () => dialog('welcome', close => {
       row('Presets and game profiles', 'Copies yours from SteelSeries GG. Its own stay as they are.', bring),
       row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], state.config.general.theme, v => change(c => { c.general.theme = v; }))),
       row('Start with Windows', 'So the volume knob and clips always work.', toggle('Start with Windows', state.config.general.start_with_windows, v => change(c => { c.general.start_with_windows = v; })))),
-    make('p', { textContent: `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves the last ${state.config.capture.clip_seconds} seconds of your game. Your sound stays with Sonar until you switch it over on the Sonar page.` }),
+    make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. Your sound stays with Sonar until you switch it over on the Sonar page.` }),
     make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Get started', onclick: () => close() }))];
 }).then(() => change(c => { c.general.welcomed = true; }));
-export async function sound(on) {
+export const sound = once(async on => {
   // Both at once would be heard as an echo.
   while (on) {
     await refresh();
@@ -49,7 +49,7 @@ export async function sound(on) {
     if (!sonar) break;
   }
   await change(c => { c.sound.enabled = on; });
-}
+});
 
 export const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);
 const group = (title, ...rows) => make('div', { className: 'group' }, make('h2', { textContent: title }), make('div', { className: 'box' }, ...rows));
@@ -87,8 +87,7 @@ function draw() {
   if ($('settings').hidden || !state.config || !outputs) return;
   const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts } = state.status;
   const now = JSON.stringify([general, { ...s, master: 0, profiles: 0 }, capture, capture_pid]);
-  // Never under the hand of someone who is typing or dragging
-  if (now === filled || ($('settings').contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]), select:open'))) return;
+  if (now === filled || inUse($('settings'))) return;
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
   const key = (title, name) => row(title, '', hotkey(title, () => state.config.sound[name], (c, v) => { c.sound[name] = v; }));
@@ -100,10 +99,18 @@ function draw() {
       toggle(`Use ${name}`, !out, v => change(c => { c.sound[unwanted] = [...c.sound[unwanted].filter(o => o !== id), ...v ? [] : [id]]; })));
   }));
   const gain = slider({ least: -12, most: 12, step: 0.5, value: s.extra, zero: 0, label: 'Loudness', write: decibels, oninput: latest(set('sound', 'extra')) });
-  const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
-  folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
-  const ggFolder = make('input', { type: 'text', value: capture.gg_clip_dir, placeholder: 'Videos\\SteelSeries Moments', ariaLabel: 'Folder of SteelSeries Moments' });
-  ggFolder.onchange = () => set('capture', 'gg_clip_dir')(ggFolder.value.trim());
+  // A folder that cannot be used is not kept, or clips would get lost without a word. Ours is made when it is missing.
+  const place = (label, key, placeholder, create) => {
+    const i = make('input', { type: 'text', value: capture[key], placeholder, ariaLabel: label, spellcheck: false });
+    i.onchange = async () => {
+      const dir = i.value.trim().replace(/^"(.*)"$/, '$1'); // as the Explorer copies it
+      try { if (dir) await invoke('check_folder', { folder: dir, create }); } catch (e) { i.value = state.config.capture[key]; return fail('Folder not changed')(e); }
+      i.value = dir;
+      set('capture', key)(dir);
+    };
+    return i;
+  };
+  const folder = place('Clip folder', 'clip_dir', 'Videos\\RustySteelGG', true), ggFolder = place('Folder of SteelSeries Moments', 'gg_clip_dir', 'Videos\\SteelSeries Moments', false);
 
   const chat = make('input', { type: 'text', value: capture.chat_apps.join(', '), placeholder: 'Discord.exe', ariaLabel: 'Chat programs', maxLength: 200, spellcheck: false });
   chat.onchange = () => set('capture', 'chat_apps')([...new Set(chat.value.split(',').map(n => n.trim()).filter(Boolean).map(n => /\.exe$/i.test(n) ? n : `${n}.exe`))]);

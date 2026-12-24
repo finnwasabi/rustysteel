@@ -17,8 +17,27 @@ export function make(tag, { icon: name, data, css, ...props } = {}, ...children)
 export function redraw(box, ...children) {
   const name = e => e.ariaLabel || e.textContent, now = document.activeElement, was = box.contains(now) && name(now);
   box.replaceChildren(...children);
-  if (was) [...box.querySelectorAll('button, input, select, [tabindex]')].find(e => name(e) === was)?.focus({ preventScroll: true });
+  if (!was) return;
+  back = now !== waits;
+  [...box.querySelectorAll('button, input, select, [tabindex]')].find(e => name(e) === was)?.focus({ preventScroll: true });
+  back = false;
 }
+/// True while a control gets the focus only because it was there before. A hotkey field does not wait for keys then.
+let back = false;
+/// Somebody types, drags or presses a new hotkey in `box`, so it must not be drawn anew. Only having the focus is nothing of that.
+export function inUse(box) {
+  const e = document.activeElement;
+  return box.contains(e) && (e === waits || e.matches('select:open, textarea, input:is([type=text], [type=number], [type=search]):not(.keys), input[type=range]:active') || Date.now() - (e.held || 0) < 600);
+}
+/// Does nothing while it is still at work, so that a double click does not open two dialogs.
+export const once = f => {
+  let busy = false;
+  return async (...all) => {
+    if (busy) return;
+    busy = true;
+    try { return await f(...all); } finally { busy = false; }
+  };
+};
 export const text = (className, ...t) => make('span', { className }, ...t);
 /// A button that is only an icon, so it needs a name for people who cannot see it.
 export const square = (name, label, onclick, className = 'square plain') => make('button', { icon: name, ariaLabel: label, title: label, onclick, className });
@@ -85,7 +104,10 @@ let away = false;
 export const unseen = () => away || document.hidden;
 addEventListener('away', e => { away = e.detail; if (!away) refresh(); });
 
-export const fail = what => e => toast(what, e, true);
+/// Where the page says that nothing works, a message for each thing that does not would only repeat it. The editor and dialogs lie above that.
+export const fail = what => e => { if (!lost || document.querySelector('#viewer, dialog[open]')) toast(what, readable(e), true); };
+/// What went wrong, without the number that Windows gives it
+export const readable = e => String(e?.message ?? e).replace(/\s*\(os error -?\d+\)/g, '');
 
 /// Sends only the newest value while an older one is on its way.
 export function latest(send) {
@@ -162,7 +184,8 @@ export function menu(anchor, items, className = '') {
     const [label, name, action, { bad, checked, off } = {}] = item;
     const b = make('button', { icon: name, className: bad ? 'bad' : '', disabled: !!off, role: checked === undefined ? 'menuitem' : 'menuitemradio' }, text('cut', label));
     if (checked !== undefined) { b.ariaChecked = checked; if (checked) b.append(icon('check')); }
-    b.onclick = () => { pop.hidePopover(); action(); };
+    // A dialog that opens now gives the focus back to what has it, and this menu is gone by then.
+    b.onclick = () => { anchor.focus({ preventScroll: true }); pop.hidePopover(); action(); };
     return b;
   }));
   if (!pop) return;
@@ -182,7 +205,10 @@ export function menu(anchor, items, className = '') {
 export function dialog(className, build) {
   return new Promise(done => {
     let answer;
-    const d = make('dialog', { className, closedBy: 'any' });
+    // The second press of a double click must neither close it nor choose what happens to appear below the mouse.
+    const d = make('dialog', { className, closedBy: 'closerequest' }), early = e => { if (e.detail > 1) { e.preventDefault(); e.stopPropagation(); } };
+    d.addEventListener('click', early, true);
+    setTimeout(() => { d.closedBy = 'any'; d.removeEventListener('click', early, true); }, 500);
     d.append(...build(a => { answer = a; d.close(); }));
     d.onclose = () => { setTimeout(() => d.remove(), 200); done(answer); };
     document.body.append(d);
@@ -193,7 +219,11 @@ export function dialog(className, build) {
 export const question = ({ title, detail, action, bad, value }) => dialog('', close => {
   const input = value !== undefined && make('input', { type: 'text', value, ariaLabel: title, maxLength: 80, autofocus: true });
   const send = () => input ? input.value.trim() && close(input.value.trim()) : close(true);
-  if (input) { input.onkeydown = e => e.key === 'Enter' && send(); setTimeout(() => input.select()); }
+  if (input) {
+    // Enter ends a word in some languages first. Without preventDefault it would also press the button that gets the focus back.
+    input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send(); } };
+    setTimeout(() => input.select());
+  }
   return [make('h2', { textContent: title }), detail && make('p', { textContent: detail }), input,
     make('div', { className: 'buttons' }, make('button', { textContent: 'Cancel', onclick: () => close() }),
       make('button', { textContent: action, className: bad ? 'danger' : 'main', onclick: send }))].filter(Boolean);
@@ -201,8 +231,6 @@ export const question = ({ title, detail, action, bad, value }) => dialog('', cl
 
 /// Controls that belong to a setting follow it when it is changed elsewhere, but not while somebody moves them.
 export function follow(control, get) {
-  const old = control.oninput;
-  if (control.type === 'range') control.oninput = e => { control.held = Date.now(); old?.(e); };
   onRefresh(() => {
     const now = get(state.config);
     if (control.type === 'checkbox') control.checked = now;
@@ -248,7 +276,7 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
     input.style.setProperty('--v', at(input.valueAsNumber));
     if (out) input.ariaValueText = out.textContent = write(input.valueAsNumber);
   };
-  input.oninput = () => { input.set(input.value); oninput(input.valueAsNumber); };
+  input.oninput = () => { input.held = Date.now(); input.set(input.value); oninput(input.valueAsNumber); };
   // A double click brings it back, as on a mixing desk.
   input.ondblclick = () => { input.set(zero); oninput(zero); };
   input.set(value ?? zero);
@@ -258,7 +286,7 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
 /// The boost of the microphone. It is in two places, and both move together.
 const boosts = new Set();
 export function boost() {
-  const s = slider({ least: 0, most: 30, step: 1, value: state.config?.sound.mic_boost || 0, label: 'Microphone boost', write: decibels, oninput: v => { s.held = Date.now(); send(v); } });
+  const s = slider({ least: 0, most: 30, step: 1, value: state.config?.sound.mic_boost || 0, label: 'Microphone boost', write: decibels, oninput: v => send(v) });
   boosts.add(s);
   return s;
 }
@@ -290,7 +318,7 @@ export function segments(label, options, value, onchange) {
 
 const NAMED = ['Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'Pause', 'PrintScreen', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Semicolon', 'Equal', 'Comma', 'Minus', 'Period', 'Slash', 'Backquote', 'BracketLeft', 'Backslash', 'BracketRight', 'Quote'];
 const SIGNS = { ArrowLeft: 'Left', ArrowUp: 'Up', ArrowRight: 'Right', ArrowDown: 'Down', Semicolon: ';', Equal: '=', Comma: ',', Minus: '-', Period: '.', Slash: '/', Backquote: '`', BracketLeft: '[', Backslash: '\\', BracketRight: ']', Quote: '\'' };
-const readable = keys => keys.split('+').map(k => SIGNS[k] || k);
+const signs = keys => keys.split('+').map(k => SIGNS[k] || k);
 /// `Ctrl+Alt+S` and `alt + ctrl + s` are one key.
 const plain = keys => keys.toLowerCase().split('+').map(k => k.trim()).sort().join('+');
 /// Every hotkey in the settings, with what it is for
@@ -325,30 +353,35 @@ function listen(field, on) {
 /// Shows a hotkey, and takes a new one while it has the focus.
 export function hotkey(label, get, set) {
   const i = make('input', { type: 'text', readOnly: true, className: 'keys', ariaLabel: label, title: 'Click, then press the keys. Backspace clears it.' });
-  i.show = () => { if (i !== document.activeElement) i.value = readable(get()).join('+') || 'None'; };
-  i.onfocus = () => { i.value = 'Press the keys'; listen(i, true); };
-  i.onblur = () => { listen(i, false); i.show(); };
+  i.show = () => { if (i !== waits) i.value = signs(get()).join('+') || 'None'; };
+  const wait = () => { i.value = 'Press the keys'; listen(i, true); };
+  // The focus stays, or the next Tab would begin at the top of the window.
+  const rest = () => { listen(i, false); i.show(); };
+  i.onfocus = () => { if (!back) wait(); };
+  i.onclick = () => { if (i !== waits) wait(); };
+  i.onblur = rest;
   i.onkeydown = e => {
+    if (i !== waits) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); wait(); } return; }
     if (e.key === 'Tab') return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.key === 'Escape') return i.blur();
+    if (e.key === 'Escape') return rest();
     if (e.repeat) return;
     const key = e.code.replace(/^(Key|Digit)/, '');
     if (e.key !== 'Backspace' && !/^([A-Z0-9]|F\d+)$/.test(key) && !NAMED.includes(key)) return;
     const all = e.key === 'Backspace' ? '' : [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win', key].filter(Boolean).join('+');
     // Shift alone does not help, it only makes another letter.
-    if (all && !(e.ctrlKey || e.altKey || e.metaKey) && (/^[A-Z0-9]$/.test(key) || SIGNS[key]?.length === 1)) return toast('This key needs another one with it', `No program could type ${readable(key)} any more. Hold Ctrl, Alt or Win too.`, true);
+    if (all && !(e.ctrlKey || e.altKey || e.metaKey) && (/^[A-Z0-9]$/.test(key) || SIGNS[key]?.length === 1)) return toast('This key needs another one with it', `No program could type ${signs(key)} any more. Hold Ctrl, Alt or Win too.`, true);
     const owner = taken(all, set);
-    if (owner) return toast(`${readable(all).join('+')} is taken`, `It is the key for ${owner}. Press another one, or clear it there first.`, true);
-    i.blur();
-    i.value = readable(all).join('+') || 'None';
+    if (owner) return toast(`${signs(all).join('+')} is taken`, `It is the key for ${owner}. Press another one, or clear it there first.`, true);
+    listen(i, false);
+    i.value = signs(all).join('+') || 'None';
     change(c => set(c, all)).then(i.show);
   };
   i.show();
   return i;
 }
-export const keycaps = keys => make('span', { className: 'keycaps' }, ...(keys ? readable(keys) : ['None']).map(textContent => make('kbd', { textContent })));
+export const keycaps = keys => make('span', { className: 'keycaps' }, ...(keys ? signs(keys) : ['None']).map(textContent => make('kbd', { textContent })));
 
 export const search = (label, oninput) => {
   const i = make('input', { type: 'search', placeholder: label, ariaLabel: label });

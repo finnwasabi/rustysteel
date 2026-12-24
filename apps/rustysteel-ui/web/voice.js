@@ -1,5 +1,5 @@
 // What Sonar calls ClearCast and its neighbours, for Mic and Chat, and the microphone test.
-import { ask, change, choose, decibels, fail, make, slider, state, text, toggle } from './ui.js';
+import { ask, change, choose, decibels, fail, make, redraw, slider, state, text, toggle } from './ui.js';
 import { icon } from './icons.js';
 
 const percent = v => `${Math.round(v * 100)}%`;
@@ -57,11 +57,19 @@ const act = action => ask({ type: 'mic', action }).catch(fail('Microphone test')
 /// Which microphone, and how it sounds. Asks for news as long as it is on the page.
 export function check() {
   const device = make('div', { className: 'cut' });
-  ask({ type: 'inputs' }).then(({ inputs }) => {
-    const now = state.config.sound.inputs[0] || '', all = [['', 'Any microphone'], ...inputs.filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now)];
-    if (!all.some(d => d[0] === now)) all.push([now, 'Chosen microphone, not connected']);
-    device.replaceChildren(choose('Microphone', all, now, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); })));
-  }).catch(fail('Microphones not found'));
+  let listed;
+  // The microphone can be chosen in the mixer, in the settings and with a key as well.
+  const list = () => {
+    const s = state.config.sound, seen = JSON.stringify([s.inputs, s.excluded_inputs]);
+    if (seen === listed || device.querySelector('select:open')) return;
+    listed = seen;
+    ask({ type: 'inputs' }).then(({ inputs }) => {
+      const now = state.config.sound.inputs[0] || '', all = [['', 'Any microphone'], ...inputs.filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now)];
+      if (!all.some(d => d[0] === now)) all.push([now, 'Chosen microphone, not connected']);
+      redraw(device, choose('Microphone', all, now, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); })));
+    }).catch(fail('Microphones not found'));
+  };
+  list();
 
   const news = text('dim'), listen = toggle('Hear yourself', false, v => act(v ? 'listen' : 'deafen').then(tell));
   const record = make('button', { icon: 'clip', onclick: () => act(record.ariaPressed === 'true' ? 'stop' : 'record').then(tell) });
@@ -84,6 +92,7 @@ export function check() {
   // After the caller has put it on the page
   setTimeout(async function loop() {
     const seen = box.checkVisibility();
+    if (seen) list();
     try { if (seen) await tell(); } catch { /* the settings poll tells of a lost connection */ }
     // Nobody should hear themselves without seeing why.
     if (!seen && listen.checked) { listen.checked = false; act('deafen'); }

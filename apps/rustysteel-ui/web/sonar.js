@@ -473,9 +473,12 @@ function equaliser() {
 
   const title = make('h3'), fields = {};
   const set = (k, v) => { if (v !== undefined) bandOf(band)[k] = v; moved(); };
+  const shown = k => k === 'type' ? bandOf(band)[k] : Math.round(bandOf(band)[k] * 1000) / 1000;
   const number = (k, label, unit, least, most, step) => {
     const i = fields[k] = make('input', { type: 'number', min: least, max: most, step, ariaLabel: label });
-    i.onchange = () => set(k, i.value === '' ? undefined : within(i.valueAsNumber, least, most));
+    // The field of whoever types is left alone, so what was made of the number is shown here.
+    i.onchange = () => { set(k, i.value === '' ? undefined : within(i.valueAsNumber, least, most)); i.value = shown(k); };
+    i.onblur = () => { i.value = shown(k); };
     return make('label', {}, label, i, unit);
   };
   fields.type = make('select', { ariaLabel: 'Shape', onchange: () => set('type', fields.type.value) }, ...Object.entries(KINDS).map(([value, textContent]) => make('option', { value, textContent })));
@@ -498,7 +501,7 @@ function equaliser() {
     });
     const f = bandOf(band);
     title.textContent = `Band ${band}`;
-    for (const [k, i] of Object.entries(fields)) if (i !== document.activeElement) i.type === 'checkbox' ? i.checked = f[k] : i.value = k === 'type' ? f[k] : Math.round(f[k] * 1000) / 1000;
+    for (const [k, i] of Object.entries(fields)) if (i !== document.activeElement) i.type === 'checkbox' ? i.checked = f[k] : i.value = shown(k);
   };
   const moved = () => { paint(); edited(); };
   eq = { line };

@@ -3,7 +3,7 @@ import { icon } from './icons.js';
 import { rules } from './auto.js';
 import { play } from './editor.js';
 import { exportClip, grabClip, isEdited, montage, share, siteName } from './share.js';
-import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, onRefresh, popover, question, redraw, search, segments, square, state, text, toast, toggle } from './ui.js';
+import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, once, onRefresh, popover, question, redraw, search, segments, square, state, text, toast, toggle } from './ui.js';
 
 export let library = { clips: [], folder: '', free: 0, total: 0, memory: 0 }, loaded = false;
 const view = { wanted: '', game: '', starred: false, source: '', tag: '', state: '', sort: 'new', rows: localStorage.rows === '1' };
@@ -13,10 +13,14 @@ export async function show() {
   if ($('moments').hidden) return;
   try { await load(); } catch (e) { fail('Clips not loaded')(e); }
 }
-export async function load() {
+let listed; // what the last look has found
+/// `quiet` draws nothing anew when nothing has changed.
+export async function load(quiet = false) {
   let next, before;
   // A note that was saved meanwhile may be missing in the answer.
   do { before = edits; next = await invoke('clips'); } while (before !== edits);
+  const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
+  listed = now;
   // The same clip stays the same object, because an open editor or dialog holds on to it.
   const old = new Map(library.clips.map(c => [c.id, c]));
   next.clips = next.clips.map(n => {
@@ -28,15 +32,17 @@ export async function load() {
   library = next;
   loaded = true;
   bar();
-  fill();
+  if (!quiet || !same) fill();
 }
+// Clips come and go in the Explorer, too. What is open keeps its place, and the next look comes with the next focus.
+addEventListener('focus', () => { if (loaded && !$('moments').hidden && !document.querySelector('.pop:popover-open, dialog[open]')) load(true).catch(() => {}); });
 
 /// Game and time from names like `VALORANT__2026-12-18__00-34-54` and `VALORANT 2026-12-18 00-34-54`
 function read(c) {
   const m = c.name.match(/^(.+?)(?:__| )(\d{4})-(\d\d)-(\d\d)(?:__| )(\d\d)-(\d\d)-(\d\d)/);
   const date = m ? new Date(m[2], m[3] - 1, m[4], m[5], m[6], m[7]) : new Date(c.time);
   const game = !m ? 'Other' : /^desktopcapture$/i.test(m[1]) ? 'Desktop' : m[1].replace(/[-_]+/g, ' ');
-  return { date, game, label: c.title || `${game}, ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` };
+  return { date, game, label: c.title || `${game}, ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${c.trimmed ? ', trimmed' : ''}` };
 }
 export const megabytes = b => b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} kB` : b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
 /// Lengths are a little short of the full second at times.
@@ -154,9 +160,18 @@ let edits = 0, saving = Promise.resolve();
 /// Ends when all notes are saved
 export const saved = () => saving;
 export const edit = (c, what) => { edits++; return saving = invoke('edit_clip', { id: c.id, what }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail('Not saved')).finally(() => { edits++; }); };
+/// Whether the file of a clip is gone. Then the list knows it as well.
+export async function lost(c) {
+  await load(true).catch(() => {});
+  return !library.clips.some(x => x.id === c.id);
+}
 export async function discard(c) {
   if (!await question({ title: `Delete ${c.label}?`, detail: `The clip goes to the recycle bin${c.gg ? ', and SteelSeries Moments loses it too' : ''}.`, action: 'Delete clip', bad: true })) return false;
-  try { await invoke('delete_clip', { id: c.id }); } catch (e) { fail('Not deleted')(e); return false; }
+  try { await invoke('delete_clip', { id: c.id }); } catch (e) {
+    if (!await lost(c)) { fail('Not deleted')(e); return false; }
+    toast('This clip was gone already', 'Its file was deleted or moved.');
+    return true;
+  }
   library.clips = library.clips.filter(x => x !== c);
   toast('Clip deleted', 'You can still get it back from the recycle bin.');
   fill();
@@ -195,13 +210,20 @@ function tools() {
     make('button', { icon: 'bin', disabled: !n, onclick: async () => {
       if (!await question({ title: `Delete ${n} ${n === 1 ? 'clip' : 'clips'}?`, detail: `They go to the recycle bin${all.some(c => c.gg) ? ', and SteelSeries Moments loses its own too' : ''}.`, action: 'Delete', bad: true })) return;
       let gone = 0;
-      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; library.clips = library.clips.filter(x => x !== c); picked.delete(c.id); } catch (e) { fail(`${c.label} not deleted`)(e); }
+      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; library.clips = library.clips.filter(x => x !== c); picked.delete(c.id); } catch (e) { if (await lost(c)) gone++; else fail(`${c.label} not deleted`)(e); }
       if (gone) toast(`${gone} ${gone === 1 ? 'clip' : 'clips'} deleted`, 'You can still get them back from the recycle bin.');
       stop();
     } }, 'Delete'), join, square('close', 'Stop selecting', stop));
 }
 
+/// Puts the focus on a button of a clip, as a rule on the one that opens it.
+export const reach = (id, n = 0, how) => grid.querySelector(`[data-id="${id}"]`)?.querySelectorAll('button')[n]?.focus(how);
+
 export function fill() {
+  // The last clip of a game or with a tag may be gone, and then the filter could not be seen in its list.
+  if (loaded && view.game && !library.clips.some(c => c.game === view.game)) view.game = '';
+  if (loaded && view.tag && !library.clips.some(c => c.tags?.includes(view.tag))) view.tag = '';
+  const now = document.activeElement, was = grid.contains(now) && now.closest('.clip'), at = was && [was.dataset.id, [...was.querySelectorAll('button')].indexOf(now)];
   const all = found();
   count.textContent = all.length;
   filters.ariaPressed = !!(view.game || view.source || view.starred || view.tag || view.state);
@@ -212,7 +234,7 @@ export function fill() {
     last = group;
     const img = make('img', { crossOrigin: 'anonymous', loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
     // Windows needs a moment before it has a picture of a new clip.
-    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return; setTimeout(() => { img.src += '?'; }, 1500); };
+    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return invoke('clip_tracks', { id: c.id }).catch(() => img.after(make('span', { className: 'broken', icon: 'alert' }, 'Cannot be read'))); setTimeout(() => { img.src += '?'; }, 1500); };
     img.onload = () => img.classList.remove('none');
     const more = square('more', `More for ${c.label}`, () => menu(more, [['Share to...', 'share', () => details(c.id).then(d => share(c, d.seconds)).then(fill)], ['Export', 'bring', () => details(c.id).then(d => exportClip(c, d.seconds))], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', () => retitle(c)], ['Open file location', 'folder', () => reveal(c)], null, ['Delete', 'bin', () => discard(c), { bad: true }]]));
     const box = make('article', { className: 'clip', data: { id: c.id } }, make('div', { className: 'day cut', textContent: first ? group : '' }), make('div', { className: 'shot' }, img, make('span', { className: 'badge' }), make('time')),
@@ -224,6 +246,7 @@ export function fill() {
   }));
   if (!all.length && loaded) grid.append(library.clips.length ? empty('search', 'No clip fits', 'Change the search or the filter.') : empty('moments', 'No clips yet', `Play a game and press ${state.config?.capture.save_hotkey || 'the save key'}. The last ${state.config?.capture.clip_seconds || 60} seconds are kept.`));
   tools();
+  if (at) reach(...at, { preventScroll: true });
 }
 
 onRefresh(bar);
