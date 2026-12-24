@@ -51,6 +51,7 @@ const SHAPES = {
   camera: '<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.4"/>',
   cut: '<circle cx="6.5" cy="7" r="2.6"/><circle cx="6.5" cy="17" r="2.6"/><path d="M8.7 8.5L20 16.5M8.7 15.5L20 7.5"/>',
   share: '<circle cx="6.5" cy="12" r="2.6"/><circle cx="17" cy="6" r="2.6"/><circle cx="17" cy="18" r="2.6"/><path d="M8.8 10.7l5.9-3.4M8.8 13.3l5.9 3.4"/>',
+  subtitles: '<path d="M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM6.8 15.2h5.4M15.2 15.2h2M6.8 11.4h2M11.8 11.4h5.4"/>',
   text: '<path d="M5 7.5V5h14v2.5M12 5v14M9.5 19h5"/>',
   picture: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle class="f" cx="8.7" cy="9.5" r="1.6"/><path d="M4 17l5-4.5 3.5 3 3-2.7 4.5 4"/>',
   step: '<path d="M7 5.5v13"/><path class="f" d="M10.5 6v12l8-6z"/>',

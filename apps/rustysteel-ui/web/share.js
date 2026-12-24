@@ -1,21 +1,25 @@
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
 import { ask, choose, dialog, fail, invoke, make, menu, once, readable, segments, square, text, toast, toggle } from './ui.js';
+import { pictures } from './subtitles.js';
 import { address, clock, details, edit, library, megabytes, renew, show } from './moments.js';
 
 // Texts and pictures on a video
 
 /// The looks of the original: a thin rim, a thick one, a box, and yellow. Sizes are parts of the shorter side of the video.
 export const STYLES = {
-  plain: { name: 'White with a rim', font: '400 {}px Impact, sans-serif', fill: '#fff', rim: 0.06, size: 0.093 },
-  loud: { name: 'Large with a thick rim', font: '400 {}px Impact, sans-serif', fill: '#fff', rim: 0.05, size: 0.194 },
+  plain: { name: 'White with a rim', font: '400 {}px Anton, sans-serif', scale: 0.92, fill: '#fff', rim: 0.06, size: 0.093 },
+  loud: { name: 'Large with a thick rim', font: '400 {}px Anton, sans-serif', scale: 0.92, fill: '#fff', rim: 0.05, size: 0.194 },
   box: { name: 'White on black', font: '700 {}px Arial, sans-serif', fill: '#fff', box: '#000', size: 0.056 },
-  yellow: { name: 'Yellow with a rim', font: '400 {}px Impact, sans-serif', fill: '#ffc700', rim: 0.06, size: 0.093 },
+  yellow: { name: 'Yellow with a rim', font: '400 {}px Anton, sans-serif', scale: 0.92, fill: '#ffc700', rim: 0.06, size: 0.093 },
 };
-/// Draws a text at `px` pixels a line. The page and the export use the same picture.
-export function drawText(canvas, { text: words, style }, px) {
-  const s = STYLES[style] || STYLES.plain, c = canvas.getContext('2d'), lines = (words || ' ').split('\n');
-  const rim = (s.rim || 0) * px, edge = Math.ceil(s.box ? px * 0.12 : rim + px * 0.04), font = s.font.replace('{}', px);
+/// A canvas does not wait for a font, so this has to be done before the first text is drawn.
+export const lettering = document.fonts.load('400 20px Anton', 'Aāạ');
+/// Draws a text at `px` pixels a line, in lines of not more than `most` pixels. The page and the export use the same picture.
+export function drawText(canvas, { text: words, style, fill }, px, most = Infinity) {
+  const s = STYLES[style] || STYLES.plain, c = canvas.getContext('2d');
+  const rim = (s.rim || 0) * px, edge = Math.ceil(s.box ? px * 0.12 : rim + px * 0.04), font = s.font.replace('{}', px * (s.scale || 1));
   c.font = font;
+  const lines = (words || ' ').split('\n').flatMap(l => wrap(c, l, most - edge * 2));
   canvas.width = Math.max(2, Math.ceil(Math.max(...lines.map(l => c.measureText(l).width)) + edge * 2));
   canvas.height = Math.max(2, Math.ceil(lines.length * px * 1.2 + edge * 2));
   c.font = font;
@@ -26,10 +30,21 @@ export function drawText(canvas, { text: words, style }, px) {
   lines.forEach((l, i) => {
     const y = edge + px * 1.2 * (i + 0.5);
     if (rim) { c.strokeStyle = '#000'; c.lineWidth = rim * 2; c.strokeText(l, canvas.width / 2, y); }
-    c.fillStyle = s.fill;
+    c.fillStyle = fill || s.fill;
     c.fillText(l, canvas.width / 2, y);
   });
   return canvas;
+}
+/// Breaks a line that is too long, into lines of about the same length.
+function wrap(c, line, most) {
+  const all = c.measureText(line).width;
+  if (all <= most) return [line];
+  const aim = all / Math.ceil(all / most), out = [''];
+  for (const word of line.split(' ')) {
+    const now = out.at(-1), next = now ? `${now} ${word}` : word, long = c.measureText(next).width;
+    if (now && (long > most || long - aim > aim - c.measureText(now).width)) out.push(word); else out[out.length - 1] = next;
+  }
+  return out;
 }
 /// Picture of the finished video, for sizes of texts
 export const canvasSize = (e, { width, height }) => e.tall ? [1080, 1920] : [width, height];
@@ -47,23 +62,35 @@ export async function part(c, e = c.edit || {}, clean = false, tall = e.tall) {
   if (e.crop !== undefined) p.crop = e.crop;
   p.stickers = [];
   const items = (e.items || []).filter(i => i.sticker || i.text?.trim());
-  const [w, h] = items.length ? canvasSize({ tall }, await invoke('clip_tracks', { id: c.id })) : [];
+  await lettering;
+  const [w, h] = items.length || e.captions?.lines.length ? canvasSize({ tall }, await invoke('clip_tracks', { id: c.id })) : [];
+  const store = async canvas => addSticker('png', await (await new Promise(done => canvas.toBlob(done))).arrayBuffer());
   for (const i of items) {
     let { sticker: path, width } = i;
     if (!path) {
       const canvas = drawText(document.createElement('canvas'), i, Math.round(i.size * Math.min(w, h)));
       width = canvas.width / w;
-      path = await addSticker('png', await (await new Promise(done => canvas.toBlob(done))).arrayBuffer());
+      path = await store(canvas);
     }
     p.stickers.push({ path, from: i.from, to: i.to, x: i.x, y: i.y, width });
   }
+  // What is cut away needs no picture.
+  for (const { canvas, ...place } of pictures(e.captions, w, h)) if (place.to > p.from && (!p.to || place.from < p.to)) p.stickers.push({ path: await store(canvas), ...place });
   return p;
 }
-export const isEdited = (e = {}) => !!(e.from || e.to || e.tall || e.items?.length || e.gains?.some(g => (g ?? 1) !== 1) || e.muted?.some(Boolean));
+export const isEdited = (e = {}) => !!(e.from || e.to || e.tall || e.items?.length || e.captions?.lines.length || e.gains?.some(g => (g ?? 1) !== 1) || e.muted?.some(Boolean));
 
 let running, over;
 /// Ends when no job runs any more.
 const idle = async () => { while (running) await over; };
+/// Shows how far something is until it has ended, with a button to stop it. Answers what came of it, or nothing when it did not work.
+export async function work(label, start, stop) {
+  const bar = make('progress', { max: 1, value: 0, ariaLabel: label }), share = make('output', { textContent: '0%' }), progress = new window.__TAURI__.core.Channel();
+  const box = make('div', { className: 'job', role: 'status' }, make('div', {}, make('h3', { textContent: label }), share), bar, square('close', 'Stop', stop));
+  progress.onmessage = v => { bar.value = v; share.textContent = `${Math.round(v * 100)}%`; };
+  document.body.append(box);
+  try { return await start(progress); } catch (e) { if (e !== 'stopped') fail(`${label} did not work`)(e); } finally { box.remove(); }
+}
 /// Runs the job that `build` gives and shows how far it is. `seen` is told too, by whoever shows it in a place of its own. Answers what was made, or nothing when it was stopped.
 export async function run(label, build, purpose, name, seen) {
   if (running) { toast('Still busy', `${running} is not done yet.`, true); return; }
@@ -116,8 +143,9 @@ export async function saveTrim(c) {
   const e = c.edit || {};
   const made = await run('Saving the trim', async () => ({ parts: [await part(c, e, true)], separate: true }), 'trim', `${c.name} trim`);
   if (!made) return;
-  const from = e.from || 0, items = (e.items || []).map(i => ({ ...i, from: Math.max(0, i.from - from), to: Math.min(i.to - from, made.seconds) })).filter(i => i.to > i.from);
-  const next = { ...e, items, from: 0, to: 0 };
+  const from = e.from || 0, shift = all => all.map(i => ({ ...i, from: Math.max(0, i.from - from), to: Math.min(i.to - from, made.seconds) })).filter(i => i.to > i.from), items = shift(e.items || []);
+  const captions = e.captions && { ...e.captions, lines: shift(e.captions.lines) };
+  const next = { ...e, items, captions, from: 0, to: 0 };
   const marks = c.marks?.map(m => ({ ...m, time: m.time - from })).filter(m => m.time >= 0 && m.time < made.seconds);
   await invoke('edit_clip', { id: made.id, what: { title: c.title ? `${c.title}, trimmed` : undefined, marks, edit: isEdited(next) ? next : undefined } });
   toast('Trim saved', `${clock(made.seconds)} as a new clip. The original stays as it is.`);
