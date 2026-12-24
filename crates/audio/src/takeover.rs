@@ -44,6 +44,23 @@ struct Shown {
     defaults: Vec<(i32, i32, String)>,
 }
 
+impl Shown {
+    /// Notes the default devices of now, `all` being the devices of that flow. Only a real one is worth coming back to.
+    fn remember(&mut self, flow: EDataFlow, all: &[device::Device], now: Vec<(ERole, String)>) {
+        for (role, id) in now {
+            if all.iter().any(|d| d.id == id && !d.is_virtual()) {
+                self.defaults.retain(|(f, r, _)| (*f, *r) != (flow.0, role.0));
+                self.defaults.push((flow.0, role.0, id));
+            }
+        }
+    }
+
+    fn write(&self, dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        rustysteel_common::write(&dir.join(SHOWN), &serde_json::to_vec_pretty(self)?)
+    }
+}
+
 #[repr(C)]
 struct Key {
     format: GUID,
@@ -235,15 +252,8 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
     let policy = Policy::new()?;
     let mut saved = shown(dir);
     let (outputs, inputs) = (device::list()?, device::inputs()?);
-    for (flow, all) in [(eRender, &outputs), (eCapture, &inputs)] {
-        for (role, id) in defaults(flow) {
-            // Only a real device is worth coming back to.
-            if all.iter().any(|d| d.id == id && !d.is_virtual()) {
-                saved.defaults.retain(|(f, r, _)| (*f, *r) != (flow.0, role.0));
-                saved.defaults.push((flow.0, role.0, id));
-            }
-        }
-    }
+    saved.remember(eRender, &outputs, defaults(eRender));
+    saved.remember(eCapture, &inputs, defaults(eCapture));
     // Also those that GG left on, because without anybody to play them they would be silent after us.
     let on = outputs
         .iter()
@@ -255,14 +265,29 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
         }
     }
     // Written first: after a crash this is the only way back.
-    fs::create_dir_all(dir)?;
-    rustysteel_common::write(&dir.join(SHOWN), &serde_json::to_vec_pretty(&saved)?)?;
+    saved.write(dir)?;
     if hidden.is_empty() {
         return Ok(0);
     }
     for d in &hidden {
         policy.show(&d.id, true)?;
     }
+    make_default(&policy, main, chat, mic)?;
+    Ok(hidden.len())
+}
+
+/// Makes the channels the default devices without showing any, when the user asks for it. What was there before is kept for
+/// `hide`. COM must be ready on this thread.
+pub fn set_defaults(dir: &Path, main: &str, chat: &str, mic: &str) -> io::Result<()> {
+    let _turn = turn();
+    let mut saved = shown(dir);
+    saved.remember(eRender, &device::list()?, defaults(eRender));
+    saved.remember(eCapture, &device::inputs()?, defaults(eCapture));
+    saved.write(dir)?;
+    Ok(make_default(&Policy::new()?, main, chat, mic)?)
+}
+
+fn make_default(policy: &Policy, main: &str, chat: &str, mic: &str) -> Result<()> {
     let find = |all: Vec<device::Device>, name: &str| all.into_iter().find(|d| d.is_virtual() && d.name == name).map(|d| d.id);
     for role in ROLES {
         if let Some(id) = find(device::list()?, if role == eCommunications { chat } else { main }) {
@@ -272,7 +297,7 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
             policy.set_default(&id, role)?;
         }
     }
-    Ok(hidden.len())
+    Ok(())
 }
 
 fn shown(dir: &Path) -> Shown {

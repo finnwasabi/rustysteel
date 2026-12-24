@@ -56,10 +56,19 @@ $('restore').onclick = async e => {
   b.textContent = 'Set up channels';
 };
 
+$('defaults').onclick = async e => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  try { await ask({ type: 'set_defaults' }); await refresh(); } catch (e) { fail('Default devices not changed')(e); }
+  b.disabled = false;
+};
+$('elsewhere').append(square('close', 'Do not show this again', () => change(c => { c.general.own_default = true; })));
+
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
   const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output && strips.size === 1 ? ['The sound channels are missing.', 'RustySteel keeps a copy of their driver and can put them back. Windows may ask for permission.'] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? ['SteelSeries GG is running too, so you may hear an echo.', 'Right click its icon in the tray and choose Exit. Turn off its start with Windows as well.'] : undefined;
   $('offer').hidden = s.enabled && !trouble;
+  $('elsewhere').hidden = !s.enabled || !!trouble || !now?.elsewhere || state.config.general.own_default;
   $('switch').hidden = s.enabled;
   $('restore').hidden = !s.enabled || !!now?.output || strips.size !== 1;
   const [title, detail] = trouble || !state.status.sonar && ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
@@ -121,7 +130,7 @@ async function input(anchor) {
   let all;
   try { all = (await ask({ type: 'inputs' })).inputs; } catch (e) { return fail('Microphones not found')(e); }
   const now = state.status.sound?.mic?.input || state.config.sound.inputs[0];
-  menu(anchor, [...all.map(([id, name]) => [name, 'mic', () => change(c => { c.sound.inputs = [id, ...c.sound.inputs.filter(i => i !== id)]; }), { checked: id === now }]),
+  menu(anchor, [...ordered(all, state.config.sound.inputs).filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now).map(([id, name]) => [name, 'mic', () => change(c => { c.sound.inputs = [id, ...c.sound.inputs.filter(i => i !== id)]; }), { checked: id === now }]),
     null, ['Microphone settings', 'settings', settings]], 'full');
 }
 
@@ -269,10 +278,24 @@ const REGIONS = [['Sub bass', 20], ['Bass', 60], ['Low mids', 250], ['Mid range'
 const SPEAKERS = [['center', 'C'], ['frontLeft', 'L'], ['frontRight', 'R'], ['sideLeft', 'SL'], ['sideRight', 'SR'], ['rearLeft', 'RL'], ['rearRight', 'RR']];
 let browsing = false, filter = 'all', wanted = '';
 let list = [], id, data, curve = [], changed = false, band = 1;
+let original; // the settings as they came, while the preset is changed
+let resets = []; // the button of each panel that shows only then
 
 addEventListener('presets', () => { if (page) load().catch(fail('Preset not loaded')); else labels(); });
 
-const panel = (title, on, ...children) => make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: title }), on), make('div', { className: 'body' }, ...children));
+/// `keys` are the settings in the preset that the panel is for.
+const panel = (title, on, keys, ...children) => {
+  const back = square('reset', `Reset ${title}`, async () => {
+    const from = data;
+    if (!await question({ title: `Reset ${title}?`, detail: 'Only this panel goes back to how it was when the preset came here.', action: 'Reset panel', bad: true }) || data !== from || !original) return;
+    for (const k of keys) if (k in original) data[k] = structuredClone(original[k]);
+    edited();
+    draw();
+  });
+  resets.push(() => { back.hidden = !original || keys.every(k => JSON.stringify(data[k]) === JSON.stringify(original[k])); });
+  resets.at(-1)();
+  return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: title }), back, on), make('div', { className: 'body' }, ...children));
+};
 
 async function load(fresh = false) {
   const number = page;
@@ -286,7 +309,7 @@ async function load(fresh = false) {
   if (list.some(p => p.id === id)) {
     const r = await ask({ type: 'get_preset', id });
     if (page !== number) return;
-    ({ data, curve, changed } = r);
+    ({ data, curve, changed, original } = r);
   }
   draw();
 }
@@ -307,6 +330,7 @@ let mic; // the microphone test, which must survive a new drawing
 let current; // the picture and the small line of the preset in use
 function draw() {
   silence();
+  resets = [];
   const now = list.find(p => p.id === id), favourites = list.filter(p => p.favourite), at = $('sonar').scrollTop;
   current = { tile: tile(now), note: text('dim') };
   const card = make('div', { className: 'box current' }, current.tile, make('div', { className: 'cut' }, make('strong', { className: 'cut', textContent: now?.name || 'No preset', title: now?.name || '' }), current.note),
@@ -356,7 +380,8 @@ const within = (v, least, most) => Math.max(least, Math.min(most, v));
 const save = latest(async ([to, value]) => {
   const r = await ask({ type: 'save_preset', id: to, data: value });
   if (to !== id) return;
-  ({ curve, changed } = r);
+  ({ curve, changed, original } = r);
+  for (const f of resets) f();
   eq.line?.();
   status();
   const p = list.find(p => p.id === to);
@@ -370,6 +395,7 @@ const save = latest(async ([to, value]) => {
 const edited = () => save([id, structuredClone(data)]);
 
 let eq = {};
+const TONES = [['Bass', 'bassBoostState'], ['Voice', 'voiceClarityState'], ['Treble', 'trebleBoostState']];
 function equaliser() {
   const bandOf = n => data.parametricEQ[`filter${n}`];
   const grid = svg('svg', { viewBox: '0 0 1000 1000', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
@@ -458,15 +484,15 @@ function equaliser() {
   eq = { line };
   paint();
   line();
-  const p = panel('Equaliser', toggle('Equaliser', data.parametricEQ.enabled, v => { data.parametricEQ.enabled = v; p.classList.toggle('off', !v); edited(); }),
+  const p = panel('Equaliser', toggle('Equaliser', data.parametricEQ.enabled, v => { data.parametricEQ.enabled = v; for (const [, k] of TONES) if (data[k]) data[k].enabled = v; p.classList.toggle('off', !v); edited(); }), ['parametricEQ', ...TONES.map(t => t[1])],
     make('div', { className: 'eq' }, make('div', { className: 'ranges', css: { 'grid-template-columns': REGIONS.slice(0, -1).map(([, f], i) => `${X(REGIONS[i + 1][1]) - X(f)}fr`).join(' ') } }, ...REGIONS.slice(0, -1).map(([n]) => make('span', { textContent: n }))), db, graph, hz),
-    row, data.bassBoostState && make('div', { className: 'tone' }, ...[['Bass', 'bassBoostState'], ['Voice', 'voiceClarityState'], ['Treble', 'trebleBoostState']].map(([label, k]) =>
-      slide(label, data[k].value, v => { data[k] = { ...data[k], enabled: true, value: v }; }))));
+    row, data.bassBoostState && make('div', { className: 'tone' }, ...TONES.map(([label, k]) =>
+      slide(label, data[k].value, v => { data[k] = { ...data[k], enabled: data.parametricEQ.enabled, value: v }; }))));
   p.classList.toggle('off', !data.parametricEQ.enabled);
   return p;
 }
 function slide(label, value, set, least = -12, most = 12, zero = 0) {
-  const s = slider({ least, most, step: 0.5, value, zero, label, write: decibels, oninput: v => { set(v); edited(); } });
+  const s = slider({ least, most, step: 0.1, value, zero, label, write: decibels, oninput: v => { set(v); edited(); } });
   return make('label', { className: 'slide' }, text('', label), s, s.out);
 }
 
@@ -510,7 +536,7 @@ function space() {
     speakers[k] = b;
     ring.append(b);
   }
-  const room = slider({ least: -12, most: 0, step: 0.5, value: data.reverbGainDB, zero: -12, label: 'From performance to immersion', write: v => `${Math.round((v + 12) / 0.12)}%`, oninput: v => { data.reverbGainDB = v; edited(); } });
+  const room = slider({ least: -12, most: 0, step: 0.1, value: data.reverbGainDB, zero: -12, label: 'From performance to immersion', write: v => `${Math.round((v + 12) / 0.12)}%`, oninput: v => { data.reverbGainDB = v; edited(); } });
   // Sonar keeps the distance as one gain for all speakers: 12 dB more is as near as it gets.
   const gains = SPEAKERS.map(([k]) => channels[k].gain);
   const distance = slider({ least: 0, most: 100, value: 100 - gains.reduce((a, b) => a + b, 0) / gains.length / 12 * 100, zero: 100, label: 'Distance of the speakers', write: v => `${Math.round(v)}`,
@@ -528,7 +554,7 @@ function space() {
     const next = i => { if (test !== mine) return; if (i === ROUND.length) return silence(); light(i); mine.timer = setTimeout(() => next(i + 1), STEP); };
     next(0);
   };
-  const p = panel('Spatial audio', toggle('Spatial audio', data.virtualSurroundState, v => { data.virtualSurroundState = v; p.classList.toggle('off', !v); edited(); }),
+  const p = panel('Spatial audio', toggle('Spatial audio', data.virtualSurroundState, v => { data.virtualSurroundState = v; p.classList.toggle('off', !v); edited(); }), ['virtualSurroundState', 'formFactor', 'reverbGainDB', 'virtualSurroundChannels'],
     make('div', { className: 'space' }, ring, make('div', {},
       make('div', { className: 'spacebar' }, segments('What you listen with', [['headphones', 'Headphones'], ['speakers', 'Speakers']], data.formFactor, v => { data.formFactor = v; form(v); edited(); }), play),
       about,
@@ -541,10 +567,10 @@ function space() {
 function editor() {
   if (!data.bassBoostState) return [equaliser(), ...voice(data, page === 2, panel, edited)];
   const level = slider({ least: 0, most: 1, step: 0.01, value: data.smartVolume.volumeLevel, label: 'How much smart volume does', write: v => `${Math.round(v * 100)}%`, oninput: v => { data.smartVolume.volumeLevel = v; edited(); } });
-  const smart = panel('Smart volume', toggle('Smart volume', data.smartVolume.enabled, v => { data.smartVolume.enabled = v; smart.classList.toggle('off', !v); edited(); }),
+  const smart = panel('Smart volume', toggle('Smart volume', data.smartVolume.enabled, v => { data.smartVolume.enabled = v; smart.classList.toggle('off', !v); edited(); }), ['smartVolume'],
     make('p', { className: 'dim', textContent: 'Brings quiet and loud sounds closer together.' }),
     segments('Loudness', [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['loud', 'Loud']], data.smartVolume.loudness, v => { data.smartVolume.loudness = v; edited(); }), make('label', { className: 'slide' }, text('', 'Level'), level, level.out));
   smart.classList.toggle('off', !data.smartVolume.enabled);
   return [equaliser(), space(), make('div', { className: 'pair' },
-    panel('Volume boost', undefined, make('p', { className: 'dim', textContent: 'Louder than the slider allows. A limiter keeps it from distorting.' }), slide('Gain', data.generalGain, v => { data.generalGain = v; })), smart)];
+    panel('Volume boost', undefined, ['generalGain'], make('p', { className: 'dim', textContent: 'Louder than the slider allows. A limiter keeps it from distorting.' }), slide('Gain', data.generalGain, v => { data.generalGain = v; })), smart)];
 }

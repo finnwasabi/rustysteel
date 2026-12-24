@@ -96,7 +96,10 @@ impl Plan {
             plan.voice = voice::Settings::new(p);
         }
         if let (true, Preset::Listening(p)) = (on, preset) {
-            plan.bands[BANDS..].copy_from_slice(&sliders(p));
+            // They belong to the equaliser, and its switch turns them off too.
+            if eq.enabled {
+                plan.bands[BANDS..].copy_from_slice(&sliders(p));
+            }
             plan.gain *= db(p.general_gain);
             let s = &p.smart_volume;
             let level = match s.loudness.as_str() {
@@ -287,6 +290,41 @@ mod tests {
         let x = tone(5000);
         let y = run(&mut Chain::new(&Plan::default(), 480), &x);
         assert!(x.iter().zip(&y).all(|(x, y)| x[0] == y[0] && x[1] == y[1]));
+    }
+
+    #[test]
+    fn the_equaliser_switch_turns_the_tone_sliders_off_too() {
+        let plan = |on: bool| {
+            let on_or_off = |v: f64| serde_json::json!({ "enabled": true, "value": v });
+            let band = serde_json::json!({ "enabled": true, "qFactor": 1.0, "frequency": 100.0, "gain": 3.0, "type": "peakingEQ" });
+            let mut eq = serde_json::json!({ "enabled": on });
+            for i in 1..=BANDS {
+                eq[format!("filter{i}")] = band.clone();
+            }
+            let place = serde_json::json!({ "position": 0.0, "gain": 0.0 });
+            let names = [
+                "frontLeft",
+                "frontRight",
+                "center",
+                "subWoofer",
+                "rearLeft",
+                "rearRight",
+                "sideLeft",
+                "sideRight",
+            ];
+            let places: std::collections::BTreeMap<_, _> = names.map(|n| (n, place.clone())).into();
+            let preset = serde_json::json!({
+                "parametricEQ": eq, "bassBoostState": on_or_off(4.0), "voiceClarityState": on_or_off(2.0),
+                "trebleBoostState": on_or_off(1.0), "smartVolume": { "enabled": false, "volumeLevel": 0.0, "loudness": "balanced" },
+                "generalGain": 6.0, "virtualSurroundState": false, "virtualSurroundChannels": places, "reverbGainDB": 0.0,
+                "formFactor": "headphones", "globalEnableState": true
+            });
+            Plan::new(&serde_json::from_value(preset).unwrap(), None, 1.0)
+        };
+        assert!(plan(true).bands.iter().all(|b| b.enabled));
+        let off = plan(false);
+        assert!(off.bands.iter().all(|b| !b.enabled));
+        assert!((off.gain - db(6.0)).abs() < 1e-9); // the volume boost has a panel of its own
     }
 
     #[test]

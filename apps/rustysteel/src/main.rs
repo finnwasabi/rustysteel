@@ -76,6 +76,7 @@ fn main() {
         Err(e) => log!("no copy of the driver: {e}"),
     });
     let app = Arc::new(app::App::new(dir, config));
+    app.take_exclusions();
     app.serve(server);
     app.apply_sound();
     app.clone().follow_games();

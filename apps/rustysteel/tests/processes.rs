@@ -268,7 +268,10 @@ fn sound_path_with_the_presets_of_this_machine() {
     };
     assert!(presets.iter().any(|p| p.id == config.sound.game.preset));
     let id = config.sound.media.preset.clone();
-    let Response::Preset { mut data, changed, curve } = c.ask(&Request::GetPreset { id: id.clone() }).unwrap() else {
+    let Response::Preset {
+        mut data, changed, curve, ..
+    } = c.ask(&Request::GetPreset { id: id.clone() }).unwrap()
+    else {
         panic!()
     };
     assert!(!changed && curve.len() == rustysteel_common::ipc::CURVE);

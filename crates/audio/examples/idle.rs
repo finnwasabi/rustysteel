@@ -155,7 +155,7 @@ fn main() {
         gain: 1.0,
         echo: false,
     };
-    let mic = Mic::start(plan, vec![], Choice::default());
+    let mic = Mic::start(plan, Choice::default(), Choice::default());
     measure("waiting microphone", 8);
     drop(mic);
 }

@@ -106,16 +106,12 @@ pub struct Mic {
     supervisor: Option<JoinHandle<()>>,
 }
 
-fn microphones(wanted: Vec<String>) -> Choice {
-    Choice { wanted, ..Choice::default() }
-}
-
 impl Mic {
-    /// Microphones by id, best first. `outputs` are for the tests.
-    pub fn start(plan: Plan, inputs: Vec<String>, outputs: Choice) -> Self {
+    /// `outputs` are for the tests.
+    pub fn start(plan: Plan, inputs: Choice, outputs: Choice) -> Self {
         let shared = Arc::new(Shared {
             plan: Mutex::new(Some(plan)),
-            inputs: Mutex::new(microphones(inputs)),
+            inputs: Mutex::new(inputs),
             outputs: Mutex::new(outputs),
             ..Shared::default()
         });
@@ -137,8 +133,8 @@ impl Mic {
         self.shared.beside.store(true, Relaxed);
     }
 
-    pub fn set_devices(&self, inputs: Vec<String>, outputs: Choice) {
-        *lock(&self.shared.inputs) = microphones(inputs);
+    pub fn set_devices(&self, inputs: Choice, outputs: Choice) {
+        *lock(&self.shared.inputs) = inputs;
         *lock(&self.shared.outputs) = outputs;
         self.shared.hurry.store(true, Relaxed);
     }

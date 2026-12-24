@@ -173,11 +173,36 @@ export const question = ({ title, detail, action, bad, value }) => dialog('', cl
 
 // Controls
 
-/// A slider whose colour starts at `zero`. `write` gives the text beside it.
+/// A slider whose colour starts at `zero`. `write` gives the text beside it, and where that is a number it can be typed too.
 export function slider({ least, most, step = 1, value, zero = least, label, write, oninput }) {
   const at = v => (v - least) / (most - least); // a zero between the ends is always in the middle
   const input = make('input', { type: 'range', min: least, max: most, step, ariaLabel: label, className: zero > least && zero < most ? 'middle' : '', css: { '--o': zero === least ? '0%' : zero === most ? '100%' : '50%' } });
   const out = write && make('output');
+  const low = out && parseFloat(write(least)), high = out && parseFloat(write(most));
+  if (high > low) {
+    out.title = 'Double click to type a number';
+    out.ondblclick = () => {
+      if (input.disabled || out.firstElementChild) return;
+      const field = make('input', { type: 'text', inputMode: 'decimal', className: 'typed', ariaLabel: label, value: parseFloat(out.textContent) });
+      const done = keep => {
+        field.onblur = null;
+        const v = keep ? parseFloat(field.value.replace(',', '.')) : NaN;
+        if (Number.isNaN(v)) return input.set(input.value);
+        input.value = least + (v - low) / (high - low) * (most - least);
+        input.oninput();
+      };
+      field.onblur = () => done(true);
+      field.onkeydown = e => {
+        e.stopPropagation();
+        if (e.key !== 'Enter' && e.key !== 'Escape') return;
+        e.preventDefault();
+        done(e.key === 'Enter');
+        input.focus({ focusVisible: false });
+      };
+      out.replaceChildren(field);
+      field.select();
+    };
+  }
   input.set = v => {
     input.value = v;
     input.style.setProperty('--v', at(input.valueAsNumber));

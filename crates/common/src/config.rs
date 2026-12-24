@@ -28,6 +28,8 @@ pub struct General {
     pub panel: String,
     /// The first run guide was seen
     pub welcomed: bool,
+    /// The user does not want to hear that Windows plays on another device than our channels
+    pub own_default: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,7 +129,7 @@ pub struct Sound {
     pub outputs: Vec<String>,
     /// Devices that are never used
     pub excluded: Vec<String>,
-    /// Play on the next device when the chosen one is gone. Otherwise the sound waits for it.
+    /// Use the next device or microphone when the chosen one is gone. Otherwise the sound waits for it.
     pub fallback: bool,
     /// Hotkeys that change the first of `outputs`
     pub next_output: String,
@@ -145,6 +147,10 @@ pub struct Sound {
     pub mic: Channel,
     /// Microphones by device id, best first, like `outputs`
     pub inputs: Vec<String>,
+    /// Microphones that are never used
+    pub excluded_inputs: Vec<String>,
+    /// Sonar's lists of devices that it never uses were taken over. That happens once, so that the user can empty ours.
+    pub exclusions_taken: bool,
     pub profiles: Profiles,
     /// Channel number of each program that has one, by its file name in small letters
     pub routes: BTreeMap<String, u32>,
@@ -202,6 +208,8 @@ impl Default for Sound {
             with_aux: false,
             mic: Channel::default(),
             inputs: vec![],
+            excluded_inputs: vec![],
+            exclusions_taken: false,
             profiles: Profiles::default(),
             routes: BTreeMap::new(),
         }

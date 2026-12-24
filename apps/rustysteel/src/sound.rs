@@ -117,6 +117,33 @@ pub fn games() -> Response {
     Response::Games { games }
 }
 
+/// Takes over the devices that Sonar never uses, once. A list that has something in it stays, and nobody loses the device that
+/// they chose here.
+pub fn take_exclusions(s: &mut config::Sound, (mut outputs, mut inputs): (Vec<String>, Vec<String>)) {
+    if std::mem::replace(&mut s.exclusions_taken, true) {
+        return;
+    }
+    let channels = [&s.game, &s.chat, &s.media, &s.aux];
+    outputs.retain(|d| s.outputs.first() != Some(d) && channels.iter().all(|c| c.output != *d));
+    inputs.retain(|d| s.inputs.first() != Some(d));
+    if s.excluded.is_empty() {
+        s.excluded = outputs;
+    }
+    if s.excluded_inputs.is_empty() {
+        s.excluded_inputs = inputs;
+    }
+}
+
+/// Outputs and microphones that Sonar never uses. Nothing when that is not known.
+pub fn exclusions() -> Option<(Vec<String>, Vec<String>)> {
+    let database = presets::sonar_database();
+    database
+        .exists()
+        .then(|| presets::excluded(&database))?
+        .map_err(|e| log!("Sonar's excluded devices: {e}"))
+        .ok()
+}
+
 pub fn import(dir: &Path) -> std::io::Result<presets::Imported> {
     presets::import(&presets::sonar_database(), &dir.join("presets"))
 }
@@ -186,6 +213,11 @@ fn claim(dir: &Path, aux: bool) -> io::Result<()> {
     heirs::remember(dir)
 }
 
+/// Windows plays on a device that is none of the channels, though they are there.
+fn elsewhere(all: &[device::Device], default: &str) -> bool {
+    all.iter().any(|d| number(d) == presets::GAME) && !all.iter().any(|d| d.id == default && number(d) != 0)
+}
+
 /// Gives everything back: Sonar's effect, and the channels as they were. COM must be ready on this thread.
 pub fn give_back(dir: &Path) {
     match takeover::give_back(dir) {
@@ -202,6 +234,8 @@ pub fn give_back(dir: &Path) {
 struct Keeper {
     stop: Arc<AtomicBool>,
     aux: Arc<AtomicBool>,
+    /// See `elsewhere`, as it was at the last look
+    elsewhere: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -211,20 +245,22 @@ impl Keeper {
 
     fn start(dir: &Path, aux: bool) -> Self {
         let (stop, aux) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(aux)));
-        let (dir, s, a) = (dir.to_path_buf(), stop.clone(), aux.clone());
+        let elsewhere = Arc::new(AtomicBool::new(false));
+        let (dir, s, a, e) = (dir.to_path_buf(), stop.clone(), aux.clone(), elsewhere.clone());
         let thread = std::thread::spawn(move || {
-            if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a)) {
+            if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a, &e)) {
                 log!("channels: {e}");
             }
         });
         Self {
             stop,
             aux,
+            elsewhere,
             thread: Some(thread),
         }
     }
 
-    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool) -> windows::core::Result<()> {
+    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool, away: &AtomicBool) -> windows::core::Result<()> {
         let mut watch = device::Watch::new()?;
         let mut due = None;
         let mut said = String::new();
@@ -239,6 +275,9 @@ impl Keeper {
                     log!("cannot bring the channels back: {e}");
                 }
                 said = e;
+                // Without any default device there is nothing to tell.
+                let now = device::default().and_then(|id| Ok(elsewhere(&device::list()?, &id)));
+                away.store(now.unwrap_or(false), SeqCst);
             }
             std::thread::park_timeout(Duration::from_millis(500));
         }
@@ -391,6 +430,11 @@ impl Sound {
             excluded: config.excluded.clone(),
             strict: !config.fallback,
         };
+        let inputs = Choice {
+            wanted: config.inputs.clone(),
+            excluded: config.excluded_inputs.clone(),
+            strict: !config.fallback,
+        };
         self.filters = used;
         if let Some(k) = &self.keeper {
             k.aux.store(config.with_aux, SeqCst);
@@ -409,10 +453,10 @@ impl Sound {
         let voice = self.voice(&config.mic.preset);
         match &self.mic {
             Some(m) => {
-                m.set_devices(config.inputs.clone(), outputs.clone());
+                m.set_devices(inputs, outputs.clone());
                 m.set(voice);
             }
-            None => self.mic = Some(Mic::start(voice, config.inputs.clone(), outputs.clone())),
+            None => self.mic = Some(Mic::start(voice, inputs, outputs.clone())),
         }
         match &self.engine {
             Some(e) => {
@@ -486,6 +530,16 @@ impl Sound {
             MicAction::Listen => m.listen(true),
             MicAction::Deafen => m.listen(false),
         }
+        Ok(())
+    }
+
+    /// Makes the channels the default devices of Windows. Only when the user asks for it.
+    pub fn set_defaults(&self) -> io::Result<()> {
+        let k = self.keeper.as_ref();
+        let k = k.ok_or_else(|| io::Error::other("the sound does not go through RustySteel"))?;
+        let _com = Com::new()?;
+        takeover::set_defaults(&self.dir, NAMES[0].0, NAMES[1].0, mic::NAME)?;
+        k.elsewhere.store(false, SeqCst); // the next look comes a second later
         Ok(())
     }
 
@@ -633,6 +687,7 @@ impl Sound {
         Ok(Response::Preset {
             curve: curve(&stored.data, CURVE)?,
             changed: stored.original.is_some(),
+            original: stored.original,
             data: stored.data,
         })
     }
@@ -689,6 +744,7 @@ impl Sound {
                 outputs: s.outputs.into_iter().map(|(i, id)| (NAMES[i].1, id)).collect(),
                 underruns: s.underruns,
                 problem: self.problem.clone(),
+                elsewhere: self.keeper.as_ref().is_some_and(|k| k.elsewhere.load(SeqCst)),
             }
         })
     }
@@ -748,6 +804,44 @@ mod tests {
         let mut s = config::Sound::default();
         take_hotkeys(&mut s, &keys);
         assert_eq!((s.previous_output.as_str(), s.chat.previous_output.as_str()), ("", "F8"));
+    }
+
+    #[test]
+    fn exclusions_come_once_and_never_take_a_chosen_device() {
+        let ids = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut s = config::Sound {
+            outputs: ids(&["headset", "pad"]),
+            ..Default::default()
+        };
+        s.chat.output = "tv".into();
+        take_exclusions(&mut s, (ids(&["headset", "pad", "tv"]), ids(&["pad mic"])));
+        assert_eq!((&s.excluded, &s.excluded_inputs), (&ids(&["pad"]), &ids(&["pad mic"])));
+        s.excluded.clear();
+        take_exclusions(&mut s, (ids(&["pad"]), vec![]));
+        assert_eq!(s.excluded, ids(&[]));
+        let mut s = config::Sound {
+            excluded: ids(&["mine"]),
+            ..Default::default()
+        };
+        take_exclusions(&mut s, (ids(&["pad"]), vec![]));
+        assert_eq!(s.excluded, ids(&["mine"]));
+    }
+
+    #[test]
+    fn only_a_default_device_beside_the_channels_is_elsewhere() {
+        let d = |id: &str, name: &str, adapter: &str| device::Device {
+            id: id.into(),
+            name: name.into(),
+            adapter: adapter.into(),
+        };
+        let all = [
+            d("game", NAMES[0].0, "SteelSeries Sonar Virtual Audio Device"),
+            d("chat", NAMES[1].0, "SteelSeries Sonar Virtual Audio Device"),
+            d("real", "Speakers", "Realtek"),
+        ];
+        assert!(all[0].is_virtual());
+        assert!(elsewhere(&all, "real") && !elsewhere(&all, "game") && !elsewhere(&all, "chat"));
+        assert!(!elsewhere(&all[1..], "real")); // no Game channel to switch to
     }
 
     #[test]
