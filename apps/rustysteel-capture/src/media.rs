@@ -1,15 +1,12 @@
 //! Media Foundation helpers and the MP4 writer. Packets are copied into the file, never encoded again.
 use crate::{clock, ring::Packet};
-use rustysteel_media::mf::sample;
+use rustysteel_media::mf::{address, sample};
 use std::{
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
-use windows::{
-    core::{Result, HSTRING},
-    Win32::Media::MediaFoundation::*,
-};
+use windows::{core::Result, Win32::Media::MediaFoundation::*};
 
 pub struct Type(pub IMFMediaType);
 // SAFETY: media types are free threaded, and nobody changes them once they are built.
@@ -60,7 +57,7 @@ pub fn write_mp4(path: &Path, tracks: &[(Arc<Type>, Vec<Packet>)]) -> Result<f64
         if let Some(a) = &attr {
             a.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
         }
-        let w = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, attr.as_ref())?;
+        let w = MFCreateSinkWriterFromURL(&address(path), None, attr.as_ref())?;
         let mut all: Vec<(u32, &Packet)> = vec![];
         for (ty, packets) in tracks {
             // Same type in and out means the packets go through untouched.
@@ -94,21 +91,17 @@ pub fn write_mp4(path: &Path, tracks: &[(Arc<Type>, Vec<Packet>)]) -> Result<f64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustysteel_media::{mf, mp4::Mp4, sound};
+    use rustysteel_media::{gpu, mf, mp4::Mp4, sound};
     use windows::Win32::System::{
         Com::{CoInitializeEx, COINIT_MULTITHREADED},
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Threading::GetCurrentProcess,
     };
 
-    /// Larger than 4 GB, as long clips can be, and still not in memory twice. Takes 5 GB of the disk for a while.
-    #[test]
-    #[ignore]
-    fn a_very_large_clip() {
-        const COUNT: i64 = 2300;
-        let part = clock::SECOND / 4;
+    /// What an encoder says of pictures of 1920x1080, four a second
+    fn kind() -> IMFMediaType {
         // SAFETY: setup of this thread and plain Media Foundation calls.
-        let picture = unsafe {
+        unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
             MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
             let t = MFCreateMediaType().unwrap();
@@ -122,7 +115,46 @@ mod tests {
             ];
             t.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &head).unwrap();
             t
-        };
+        }
+    }
+
+    /// Written, and opened by everything that reads clips
+    #[test]
+    fn a_clip_deep_in_folders() {
+        let picture = kind();
+        let part = clock::SECOND / 4;
+        let pictures = (0..8).map(|i| mf::Packet {
+            data: [0, 0, 0, 1, 0x65, 0x55, 0x55, 0x55].into(),
+            time: i * part,
+            duration: part,
+            key: true,
+        });
+        let (mut enc, sounds) = sound::AacEncoder::new(192).unwrap();
+        let mut heard = vec![];
+        for i in 0..200 {
+            enc.encode(&[[0; 2]; 480], i * clock::SECOND / 100, |p| heard.push(p)).unwrap();
+        }
+        let top = std::env::temp_dir().join(format!("rustysteel-deep-{}", std::process::id()));
+        let folder = top.join("a".repeat(120)).join("b".repeat(120));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Game 2026-12-24 00-01-30.mp4");
+        assert!(path.as_os_str().len() > 260);
+        write_mp4(&path, &[(Arc::new(Type(picture)), pictures.collect()), (Arc::new(Type(sounds)), heard)]).unwrap();
+        assert_eq!(Mp4::open(&path).unwrap().picture().unwrap().packets.len(), 8);
+        let music = sound::Music::open(&path).unwrap().all(1 << 20).unwrap();
+        assert!(music.len() > 80_000, "{}", music.len());
+        let (dev, _) = gpu::device().unwrap();
+        gpu::Decoder::open(&path, &gpu::manager(&dev).unwrap()).unwrap();
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    /// Larger than 4 GB, as long clips can be, and still not in memory twice. Takes 5 GB of the disk for a while.
+    #[test]
+    #[ignore]
+    fn a_very_large_clip() {
+        const COUNT: i64 = 2300;
+        let part = clock::SECOND / 4;
+        let picture = kind();
         let mut data = vec![0x55; 2_000_000];
         data[..5].copy_from_slice(&[0, 0, 0, 1, 0x65]);
         let data: Arc<[u8]> = data.into();

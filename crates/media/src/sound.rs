@@ -6,7 +6,7 @@ use crate::{
 use rustysteel_dsp::loudness::Listener;
 use std::{io, mem::ManuallyDrop, path::Path, sync::Arc};
 use windows::{
-    core::{Result, GUID, HSTRING},
+    core::{Result, GUID},
     Win32::{
         Media::MediaFoundation::*,
         System::Com::{CoCreateInstance, StructuredStorage::PROPVARIANT, CLSCTX_INPROC_SERVER},
@@ -394,7 +394,7 @@ impl Music {
     pub fn open(path: &Path) -> Result<Self> {
         // SAFETY: plain Media Foundation setup, all objects are owned here.
         unsafe {
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), None)?;
+            let reader = MFCreateSourceReaderFromURL(&mf::address(path), None)?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(FIRST_SOUND, true)?;
             let t = MFCreateMediaType()?;

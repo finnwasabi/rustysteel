@@ -2,7 +2,7 @@
 use crate::mf::{self, Packet};
 use std::{cell::RefCell, mem::ManuallyDrop};
 use windows::{
-    core::{Error, Interface, Result, BOOL, GUID, HSTRING},
+    core::{Error, Interface, Result, BOOL, GUID},
     Win32::{
         Foundation::{E_FAIL, HMODULE, RECT},
         Graphics::{
@@ -373,7 +373,7 @@ impl Decoder {
             let attr = attr.ok_or(E_FAIL)?;
             attr.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, manager)?;
             attr.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &attr)?;
+            let reader = MFCreateSourceReaderFromURL(&mf::address(path), &attr)?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(PICTURE, true)?;
             let t = MFCreateMediaType()?;
