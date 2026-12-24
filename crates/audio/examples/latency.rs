@@ -1,6 +1,7 @@
 //! Measures the way from a virtual channel to a real device: `latency <channel> <output id> <seconds> <file>`.
 //! Plays noise far below hearing (peak 0.0004) into the channel, records what the device plays, and writes both with
-//! their start times to files, for `tools/latency.py`.
+//! their start times to files, for `tools/latency.py`. With `running` at the end it measures the program that plays the
+//! channels now, RustySteel or Sonar, instead of an engine of its own.
 use rustysteel_audio::{
     device::{self, Choice, Com},
     engine::{Channel, Engine},
@@ -64,22 +65,28 @@ fn main() -> Result<()> {
         .into_iter()
         .find(|d| d.is_virtual() && d.name == a[1])
         .expect("no such channel");
-    assert!(device::sessions(&channel.id)?.iter().all(|s| !s.1), "something plays there");
+    let running = a.get(5).is_some_and(|m| m == "running");
+    // RustySteel itself keeps the channels awake with silence.
+    assert!(running || device::sessions(&channel.id)?.iter().all(|s| !s.1), "something plays there");
     let seconds: u64 = a[3].parse().unwrap();
-    let engine = Engine::start(
-        vec![Channel {
-            name: a[1].clone(),
-            plan: Plan::default(),
-            ..Channel::default()
-        }],
-        Choice {
-            wanted: vec![a[2].clone()],
-            ..Choice::default()
-        },
-        1.0,
-    );
+    let engine = (!running).then(|| {
+        Engine::start(
+            vec![Channel {
+                name: a[1].clone(),
+                plan: Plan::default(),
+                ..Channel::default()
+            }],
+            Choice {
+                wanted: vec![a[2].clone()],
+                ..Choice::default()
+            },
+            1.0,
+        )
+    });
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(engine.stats().output.as_ref(), Some(&a[2]));
+    if let Some(e) = &engine {
+        assert_eq!(e.stats().output.as_ref(), Some(&a[2]));
+    }
     let (play, record) = (client(&channel.id, 0)?, client(&a[2], AUDCLNT_STREAMFLAGS_LOOPBACK)?);
     let (mut sent, mut heard): (Vec<f32>, Vec<f32>) = (vec![], vec![]);
     let (mut noise, mut first) = (0x9e37_79b9_7f4a_7c15u64, None);
@@ -122,7 +129,7 @@ fn main() -> Result<()> {
         clocks.sort_by(f64::total_cmp);
         println!("{} {}", clocks[clocks.len() / 2], first.unwrap());
     }
-    println!("{:?}", engine.stats());
+    println!("{:?}", engine.map(|e| e.stats()));
     save(format!("{}-sent.f32", a[4]), &sent);
     save(format!("{}-heard.f32", a[4]), &heard);
     Ok(())

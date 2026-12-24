@@ -99,7 +99,7 @@ function draw() {
     return make('li', { className: out ? 'out' : '' }, make('span', { className: 'cut', textContent: name, title: name }), arrow('up', 'Move up', -1), arrow('down', 'Move down', 1),
       toggle(`Use ${name}`, !out, v => change(c => { c.sound[unwanted] = [...c.sound[unwanted].filter(o => o !== id), ...v ? [] : [id]]; })));
   }));
-  const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: latest(set('sound', 'boost')) });
+  const gain = slider({ least: -12, most: 12, step: 0.5, value: s.extra, zero: 0, label: 'Loudness', write: decibels, oninput: latest(set('sound', 'extra')) });
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
   const ggFolder = make('input', { type: 'text', value: capture.gg_clip_dir, placeholder: 'Videos\\SteelSeries Moments', ariaLabel: 'Folder of SteelSeries Moments' });

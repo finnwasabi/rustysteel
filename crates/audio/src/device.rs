@@ -7,7 +7,7 @@ use windows::{
         Media::Audio::{
             eCapture, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow, ERole,
             Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl, IAudioMeterInformation},
-            IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+            IAudioClient, IAudioClient3, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
             IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
@@ -292,23 +292,37 @@ impl IAudioEndpointVolumeCallback_Impl for Turned_Impl {
 pub struct Slider {
     gauge: Gauge,
     bell: IAudioEndpointVolumeCallback,
+    engine: IAudioClient3,
 }
 
 impl Slider {
     pub fn new(id: &str) -> Result<Self> {
         let (gauge, bell) = (Gauge::new(id)?, Turned(std::thread::current()).into());
+        // SAFETY: plain COM activation.
+        let engine = unsafe { open(id)?.Activate(CLSCTX_ALL, None)? };
         // SAFETY: `bell` is taken back when this value goes.
         unsafe { gauge.volume.RegisterControlChangeNotify(&bell)? };
-        Ok(Self { gauge, bell })
+        Ok(Self { gauge, bell, engine })
     }
 
-    /// Volume in dB, or minus infinity for silence.
-    pub fn decibels(&self) -> Result<f32> {
+    /// Frames in one round of the Windows mixer on this device. A program can ask for shorter rounds.
+    pub fn round(&self) -> Result<u32> {
+        let (mut format, mut frames) = (std::ptr::null_mut(), 0);
+        // SAFETY: on success the format is ours to free.
+        unsafe {
+            self.engine.GetCurrentSharedModeEnginePeriod(&mut format, &mut frames)?;
+            CoTaskMemFree(Some(format.cast()));
+        }
+        Ok(frames)
+    }
+
+    /// Position from 0 to 1, and the volume in dB that Windows makes of it. Zero and minus infinity for silence.
+    pub fn volume(&self) -> Result<(f32, f32)> {
         let (at, muted) = self.gauge.volume()?;
         if muted || at <= 0.0 {
-            Ok(f32::NEG_INFINITY)
+            Ok((0.0, f32::NEG_INFINITY))
         } else {
-            self.gauge.decibels()
+            Ok((at, self.gauge.decibels()?))
         }
     }
 }

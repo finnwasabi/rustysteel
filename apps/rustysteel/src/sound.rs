@@ -153,7 +153,7 @@ fn master(s: &config::Sound) -> f32 {
     if s.master_muted {
         return 0.0;
     }
-    db(s.boost.clamp(-20.0, 20.0)) as f32
+    db(s.extra.clamp(-20.0, 20.0)) as f32
 }
 
 /// Gain in dB of the whole equaliser, at `points` frequencies from 20 Hz to 20 kHz

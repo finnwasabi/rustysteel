@@ -15,7 +15,10 @@ use windows::{
     core::{IUnknown, IUnknown_Vtbl, Interface, Result, GUID, HRESULT, HSTRING, PCWSTR},
     Win32::{
         Media::Audio::{eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator},
-        System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL},
+        System::{
+            Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL},
+            Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ},
+        },
     },
 };
 
@@ -29,6 +32,9 @@ static TURN: Mutex<()> = Mutex::new(());
 /// What Windows says about a device that it does not know (ERROR_NOT_FOUND)
 const GONE: HRESULT = HRESULT(0x8007_0490_u32 as i32);
 const NOTHING: &str = "{00000000-0000-0000-0000-000000000000}";
+/// The effects that Sonar's driver gives its channels, by the names in its setup file
+const FOR_SOUND: &str = "{4B7758E3-9361-4F88-83E9-44D8F05184EF}";
+const FOR_CHAT: &str = "{4B7758D2-9361-4F88-83E9-44D8F05184EF}";
 const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -419,13 +425,27 @@ pub fn take(dir: &Path) -> io::Result<usize> {
     Ok(now.len())
 }
 
-/// Puts back what `take` found. Does nothing when nothing was taken.
+/// The effect without which Sonar plays nothing on a channel
+fn usual(name: &str) -> Option<&'static str> {
+    match name.strip_prefix("SteelSeries Sonar - ")? {
+        "Gaming" | "Media" | "Aux" => Some(FOR_SOUND),
+        "Chat" => Some(FOR_CHAT),
+        _ => None,
+    }
+}
+
+/// The effect is on this PC, so Windows can load it.
+fn installed(class: &str) -> bool {
+    let path = HSTRING::from(format!(r"SOFTWARE\Classes\CLSID\{class}\InprocServer32"));
+    // SAFETY: the string lives through the call, which only says if the value is there.
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &path, None, RRF_RT_REG_SZ, None, None, None).is_ok() }
+}
+
+/// Puts back what `take` found. A driver that was installed anew while we had the channels has none of its effects, and nobody
+/// wrote that down, so such channels get the usual ones. Otherwise Sonar would be silent.
 pub fn give_back(dir: &Path) -> io::Result<usize> {
     let _turn = turn();
     let mut saved = read(dir)?;
-    if saved.is_empty() {
-        return Ok(0);
-    }
     // A new driver brings new devices, with their effects on.
     saved.retain(|e| {
         let gone = device::open(&e.device).is_err_and(|x| x.code() == GONE);
@@ -435,19 +455,46 @@ pub fn give_back(dir: &Path) -> io::Result<usize> {
         !gone
     });
     let policy = Policy::new()?;
+    for d in device::list()?.into_iter().filter(|d| d.is_virtual()) {
+        let Some(class) = usual(&d.name).filter(|c| installed(c)) else {
+            continue;
+        };
+        if saved.iter().all(|e| e.device != d.id) && policy.effect(&d.id)?.is_none_or(|c| c == NOTHING) {
+            saved.push(Effect {
+                device: d.id,
+                class: class.into(),
+            });
+        }
+    }
+    if saved.is_empty() {
+        return Ok(0);
+    }
     change(&policy, &saved)?;
     for e in &saved {
         if policy.effect(&e.device)?.as_ref() != Some(&e.class) {
             return Err(io::Error::other(format!("the effect of {} did not come back", e.device)));
         }
     }
-    fs::remove_file(dir.join(FILE))?;
-    Ok(saved.len())
+    match fs::remove_file(dir.join(FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(saved.len()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_channel_that_sonar_plays_has_an_effect() {
+        let of = |n: &str| usual(&format!("SteelSeries Sonar - {n}"));
+        assert_eq!(
+            [of("Gaming"), of("Media"), of("Aux"), of("Chat")],
+            [FOR_SOUND, FOR_SOUND, FOR_SOUND, FOR_CHAT].map(Some)
+        );
+        assert_eq!([of("Microphone"), of("Stream"), usual("Speakers")], [None; 3]);
+        assert!(!installed("{00000000-0000-0000-0000-000000000001}"));
+    }
 
     #[test]
     fn a_default_that_the_user_chose_stays() {

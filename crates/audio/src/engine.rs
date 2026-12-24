@@ -45,6 +45,10 @@ pub(crate) const RATE: u32 = 48_000;
 const LOOK: Duration = Duration::from_millis(500);
 /// Rounds after the start in which a device still finds its pace, about a second
 const LOOSE: u32 = 100;
+/// Silence before a channel may rest, and the device with the last of them. Windows never sleeps while a stream runs, and headsets stay awake too.
+const REST: Duration = Duration::from_secs(30);
+/// How often to look around while nothing plays anywhere
+const NAP: u32 = 100;
 const SLOWEST: Duration = Duration::from_secs(10);
 pub(crate) const CONVERT: u32 = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
@@ -55,7 +59,7 @@ pub struct Channel {
     pub plan: Plan,
     /// Device id. Empty means the same as everything else.
     pub output: String,
-    /// Apply the volume of the endpoint here. Windows leaves it to Sonar's effect, so without that nobody else does.
+    /// The slider of the endpoint is ours, because Sonar's effect is off. It is made to sound as it does in Sonar.
     pub own_volume: bool,
 }
 
@@ -87,8 +91,8 @@ struct Shared {
     /// Left and right, f32 bits. Positive floats sort like integers, so `fetch_max` works on them.
     peaks: Vec<[AtomicU32; 2]>,
     peak: [AtomicU32; 2],
-    /// Volume of each virtual channel in dB, f32 bits
-    sliders: Vec<AtomicU32>,
+    /// Volume of each virtual channel, f32 bits: what Windows did in dB, and the linear gain on top
+    sliders: Vec<[AtomicU32; 2]>,
     /// Linear gain of everything, f32 bits
     master: AtomicU32,
 }
@@ -116,7 +120,7 @@ impl Engine {
         }
         let shared = Arc::new(Shared {
             peaks: channels.iter().map(|_| Default::default()).collect(),
-            sliders: channels.iter().map(|_| AtomicU32::new(0)).collect(),
+            sliders: channels.iter().map(|_| [AtomicU32::new(0), AtomicU32::new(1f32.to_bits())]).collect(),
             master: AtomicU32::new(master.to_bits()),
             channels: Mutex::new(channels),
             outputs: Mutex::new(outputs),
@@ -220,7 +224,10 @@ impl Session {
             return false;
         }
         self.again = Instant::now() + SLOWEST;
-        lock(&self.missing).iter().any(|(i, id)| Input::new(*i, id, &channels[*i]).is_ok())
+        let Ok(event) = Event::new() else { return false };
+        lock(&self.missing)
+            .iter()
+            .any(|(i, id)| Input::new(*i, id, &channels[*i], &event).is_ok())
     }
 
     /// Why it failed, if it did.
@@ -255,6 +262,7 @@ fn supervise(shared: &Arc<Shared>) {
     };
     let mut all = vec![];
     let mut sliders: Vec<(usize, String, Slider)> = vec![];
+    let mut stuck: Vec<(String, Stuck)> = vec![];
     let mut said = String::new();
     let mut say = |s: String| {
         if s != said {
@@ -283,9 +291,24 @@ fn supervise(shared: &Arc<Shared>) {
         if changed || !sources().map(|(i, id)| (i, id)).eq(sliders.iter().map(|(i, id, _)| (i, id))) {
             sliders = sources().filter_map(|(i, id)| Some((*i, id.clone(), Slider::new(id).ok()?))).collect();
         }
-        for (i, _, slider) in &sliders {
-            if let Ok(db) = slider.decibels() {
-                shared.sliders[*i].store(db.to_bits(), Relaxed);
+        for (i, id, slider) in &sliders {
+            let (Ok((at, live)), Ok(round)) = (slider.volume(), slider.round()) else {
+                continue;
+            };
+            let n = stuck.iter().position(|(d, _)| d == id).unwrap_or_else(|| {
+                stuck.push((id.clone(), Stuck::new(round, live)));
+                stuck.len() - 1
+            });
+            if stuck[n].1.look(round, live) {
+                log!(
+                    "sound: another program changed the pace of {}, its volume is made here now",
+                    channels[*i].name
+                );
+            }
+            let done = stuck[n].1.at.unwrap_or(live);
+            let gain = if channels[*i].own_volume { missing_gain(at, done) } else { 1.0 };
+            for (to, v) in shared.sliders[*i].iter().zip([done, gain]) {
+                to.store(v.to_bits(), Relaxed);
             }
         }
         let before = sessions.len();
@@ -324,6 +347,8 @@ fn supervise(shared: &Arc<Shared>) {
                 w.output.name,
                 w.output.adapter
             ));
+            // With nobody on a channel Windows sets up its mixer anew, and the volume works again.
+            stuck.retain(|(id, _)| w.sources.iter().all(|(_, s)| s != id) || device::sessions(id).is_ok_and(|s| s.iter().any(|s| s.1)));
             sessions.push(Session::start(shared, w.clone()));
             changed = true;
         }
@@ -348,6 +373,39 @@ fn supervise(shared: &Arc<Shared>) {
     for s in sessions {
         s.end();
     }
+}
+
+/// Windows stops changing the volume of a virtual channel once the pace of its mixer has changed while something played there.
+/// From then on the volume of that moment stays, until nothing uses the channel any more.
+struct Stuck {
+    round: u32,
+    live: f32,
+    /// The volume in dB that stays
+    at: Option<f32>,
+}
+
+impl Stuck {
+    fn new(round: u32, live: f32) -> Self {
+        Self { round, live, at: None }
+    }
+
+    /// True when it got stuck just now. `live` is where the slider is.
+    fn look(&mut self, round: u32, live: f32) -> bool {
+        let changed = round != self.round;
+        if changed {
+            self.at = Some(self.live);
+        }
+        (self.round, self.live) = (round, live);
+        changed
+    }
+}
+
+/// What is missing after Windows made `done` dB out of the slider at `at`. For Sonar half the way is half the signal.
+fn missing_gain(at: f32, done: f32) -> f32 {
+    if at <= 0.0 {
+        return 0.0;
+    }
+    at * 10f32.powf(-done.max(-60.0) / 20.0)
 }
 
 /// What one session does.
@@ -406,7 +464,8 @@ pub(crate) fn client(id: &str) -> Result<IAudioClient> {
     unsafe { device::open(id)?.Activate(CLSCTX_ALL, None) }
 }
 
-/// A shared stream with the shortest period the device offers. Returns its channel count.
+/// A shared stream with the shortest period the device offers. Returns its channel count. Only for a device that nobody else
+/// uses: see `Stuck` for what it does to the others.
 pub(crate) fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORMATEX) -> bool) -> Result<Option<usize>> {
     let c: IAudioClient3 = client.cast()?;
     // SAFETY: `f` is a format allocated by the call, freed once and not used after that.
@@ -436,27 +495,33 @@ struct Input {
     silence: IAudioRenderClient,
     size: u32,
     source: Source,
+    /// Something other than silence came in since this was last set to false.
+    loud: bool,
+    /// When that was last so
+    since: Instant,
+    /// Silent for so long that its mixer may stop
+    resting: bool,
 }
 
 impl Input {
-    fn new(index: usize, id: &str, channel: &Channel) -> Result<Self> {
+    /// `arrival` is set for every packet.
+    fn new(index: usize, id: &str, channel: &Channel, arrival: &Event) -> Result<Self> {
         let capture = client(id)?;
         let f = format(CHANNELS as u16);
-        let mut pace = client(id)?;
+        let pace = client(id)?;
         // SAFETY: formats and clients live through the calls, each client is initialised once.
         unsafe {
             capture.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                CONVERT | AUDCLNT_STREAMFLAGS_LOOPBACK,
+                CONVERT | AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
                 1_000_000,
                 0,
                 &f.Format,
                 None,
             )?;
-            if !matches!(quick(&pace, 0, |_| true), Ok(Some(_))) {
-                pace = client(id)?;
-                pace.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT, 0, 0, &f.Format, None)?;
-            }
+            capture.SetEventHandle(arrival.0)?;
+            // Never with a shorter period: that takes 6 ms longer on the way, and the volume gets stuck, see `Stuck`.
+            pace.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT, 0, 0, &f.Format, None)?;
             Ok(Self {
                 index,
                 packets: capture.GetService()?,
@@ -464,7 +529,10 @@ impl Input {
                 silence: pace.GetService()?,
                 size: pace.GetBufferSize()?,
                 pace,
-                source: Source::new(&channel.plan, channel.own_volume),
+                source: Source::new(&channel.plan),
+                loud: false,
+                since: Instant::now(),
+                resting: false,
             })
         }
     }
@@ -490,8 +558,32 @@ impl Input {
         Ok(())
     }
 
-    /// Takes in every packet that has arrived.
+    /// Takes in every packet that has arrived. The first sound ends a rest, and the silence before it is left out.
     fn read(&mut self, peak: &[AtomicU32; 2]) -> Result<()> {
+        self.take(peak)?;
+        if self.resting && self.loud {
+            self.resting = false;
+            self.keep_pace()?;
+            // SAFETY: the client is initialised.
+            unsafe { self.pace.Start()? };
+        }
+        Ok(())
+    }
+
+    /// Lets the channel rest when it is time for that.
+    fn tire(&mut self, now: Instant) -> Result<()> {
+        if std::mem::take(&mut self.loud) {
+            self.since = now;
+        } else if !self.resting && now - self.since > REST {
+            // SAFETY: the client is initialised.
+            unsafe { self.pace.Stop()? };
+            self.source.rest();
+            self.resting = true;
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, peak: &[AtomicU32; 2]) -> Result<()> {
         static QUIET: [[f32; CHANNELS]; PACKET] = [[0.0; CHANNELS]; PACKET];
         // SAFETY: the packet has `frames` frames in the format asked for in `new`, and is not used after its release.
         unsafe {
@@ -506,9 +598,11 @@ impl Input {
                     Some(std::slice::from_raw_parts(data as *const [f32; CHANNELS], left)).filter(|x| sane(x))
                 };
                 if let Some(x) = x {
-                    note(peak, x);
-                    self.source.push(x);
-                } else {
+                    self.loud |= note(peak, x) > 0.0;
+                    if self.loud || !self.resting {
+                        self.source.push(x);
+                    }
+                } else if self.loud || !self.resting {
                     while left > 0 {
                         let n = left.min(PACKET);
                         self.source.push(&QUIET[..n]);
@@ -542,6 +636,13 @@ fn note<const N: usize>(peak: &[AtomicU32; 2], x: &[[f32; N]]) -> f32 {
 }
 
 pub(crate) struct Event(pub HANDLE);
+
+impl Event {
+    fn new() -> Result<Self> {
+        // SAFETY: plain call.
+        unsafe { Ok(Self(CreateEventW(None, false, false, None)?)) }
+    }
+}
 
 impl Drop for Event {
     fn drop(&mut self) {
@@ -594,11 +695,13 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
     }
     full_speed();
     let mut seen = shared.version.load(Relaxed);
+    // Lives longer than the streams that use it
+    let arrival = Event::new()?;
     let mut inputs = {
         let channels = lock(&shared.channels);
         let (mut inputs, mut failed) = (vec![], None);
         for (i, id) in &setup.sources {
-            match Input::new(*i, id, &channels[*i]) {
+            match Input::new(*i, id, &channels[*i], &arrival) {
                 Ok(input) => inputs.push(input),
                 // A program may keep one channel to itself. That is no reason to silence the others.
                 Err(e) => {
@@ -614,22 +717,14 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
         }
     };
 
-    let mut out = client(&setup.output.id)?;
-    let fits = |f: &WAVEFORMATEX| f.nSamplesPerSec == RATE && f.wBitsPerSample == 32 && f.nChannels >= 2;
-    let width = match quick(&out, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, fits) {
-        Ok(Some(n)) => n,
-        _ => {
-            // Another sample rate, or a driver without short periods: let Windows convert.
-            out = client(&setup.output.id)?;
-            let flags = CONVERT | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
-            // SAFETY: the format lives through the call.
-            unsafe { out.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format(2).Format, None)? };
-            2
-        }
-    };
+    // With the usual period: a shorter one takes just as long on the whole way, and costs more. Windows converts if it has to.
+    let out = client(&setup.output.id)?;
+    let flags = CONVERT | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+    // SAFETY: the format lives through the call.
+    unsafe { out.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format(2).Format, None)? };
     // SAFETY: the event outlives the client's use of it, because `out` is stopped before both go.
     let (event, speaker, size) = unsafe {
-        let event = Event(CreateEventW(None, false, false, None)?);
+        let event = Event::new()?;
         out.SetEventHandle(event.0)?;
         (event, out.GetService::<IAudioRenderClient>()?, out.GetBufferSize()?)
     };
@@ -640,12 +735,15 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
     for i in &inputs {
         i.start()?;
     }
-    // SAFETY: the buffer is released untouched and marked as silence.
-    unsafe {
-        speaker.GetBuffer(lead as u32)?;
-        speaker.ReleaseBuffer(lead as u32, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
-        out.Start()?;
-    }
+    let begin = |lead: usize| -> Result<()> {
+        // SAFETY: the buffer is released untouched and marked as silence.
+        unsafe {
+            speaker.GetBuffer(lead as u32)?;
+            speaker.ReleaseBuffer(lead as u32, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+            out.Start()
+        }
+    };
+    begin(lead)?;
     let result = (|| {
         let (mut underruns, mut cuts, mut rounds, mut last) = (0, 0, 0u32, 0f32);
         while !stop.load(Relaxed) {
@@ -662,11 +760,10 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                     seen = version;
                     for i in &mut inputs {
                         i.source.set(&channels[i.index].plan);
-                        i.source.own_volume = channels[i.index].own_volume;
                     }
                 }
             }
-            for i in &inputs {
+            for i in inputs.iter().filter(|i| !i.resting) {
                 i.keep_pace()?;
             }
             // The device had nothing left to play: this thread came too late. A little more in the queue helps from now on.
@@ -697,7 +794,8 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             let mix = &mut mix[..free];
             mix.fill([0.0; 2]);
             for i in &mut inputs {
-                i.source.set_slider(f32::from_bits(shared.sliders[i.index].load(Relaxed)));
+                let [done, gain] = shared.sliders[i.index].each_ref().map(|v| f32::from_bits(v.load(Relaxed)));
+                i.source.set_volume(done, gain);
                 i.source.mix(mix);
             }
             let master = f32::from_bits(shared.master.load(Relaxed));
@@ -708,16 +806,10 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             limiter.process(mix);
             let missed = late && last > 0.0;
             last = note(&shared.peak, mix);
-            // SAFETY: the buffer has `free` frames of `width` floats and is not used after its release.
+            // SAFETY: the buffer has `free` frames in the format asked for above and is not used after its release.
             unsafe {
                 let b = speaker.GetBuffer(free as u32)?;
-                for (o, m) in std::slice::from_raw_parts_mut(b as *mut f32, free * width)
-                    .chunks_exact_mut(width)
-                    .zip(&*mix)
-                {
-                    o.fill(0.0);
-                    o[..2].copy_from_slice(m);
-                }
+                std::slice::from_raw_parts_mut(b as *mut [f32; 2], free).copy_from_slice(mix);
                 speaker.ReleaseBuffer(free as u32, 0)?;
             }
             let sum = |f: fn(&Source) -> u32| inputs.iter().map(|i| f(&i.source)).sum::<u32>();
@@ -726,6 +818,28 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             shared.cuts.fetch_add(c - cuts, Relaxed);
             (underruns, cuts) = (u, c);
             shared.busiest.fetch_max((woke.elapsed() - waited).as_micros() as u32, Relaxed);
+            for i in &mut inputs {
+                i.tire(woke)?;
+            }
+            if last == 0.0 && inputs.iter().all(|i| i.resting) {
+                // SAFETY: the stream is running, and nothing but silence is left in it.
+                unsafe {
+                    out.Stop()?;
+                    out.Reset()?;
+                }
+                while !stop.load(Relaxed) && inputs.iter().all(|i| i.resting) {
+                    // SAFETY: the event is open. Without a packet there is none from any program.
+                    unsafe { WaitForSingleObject(arrival.0, NAP) };
+                    for i in &mut inputs {
+                        i.read(&shared.peaks[i.index])?;
+                    }
+                }
+                if stop.load(Relaxed) {
+                    break;
+                }
+                begin(lead)?;
+                rounds = 0;
+            }
         }
         Ok(())
     })();
@@ -745,6 +859,27 @@ mod tests {
         let with = |v: f32| sane(&[[0.0, 0.5], [v, -1.5]]);
         assert!(with(0.0) && with(-9.0));
         assert!(!with(f32::NAN) && !with(f32::INFINITY) && !with(f32::NEG_INFINITY) && !with(1e30));
+    }
+
+    #[test]
+    fn a_slider_sounds_as_in_sonar() {
+        // Measured: Windows makes -12.10 dB of 0.45, Sonar -6.94 dB.
+        for (at, done) in [(0.45, -12.104), (0.45, 0.0), (0.2, -24.4), (1.0, 0.0), (1.0, -12.104)] {
+            let all = done + 20.0 * missing_gain(at, done).log10();
+            assert!((all - 20.0 * at.log10()).abs() < 0.001, "{at} after {done}: {all}");
+        }
+        assert_eq!(missing_gain(0.0, f32::NEG_INFINITY), 0.0);
+        // Stuck while it was silent: loud is out of reach, but nothing breaks.
+        assert!(missing_gain(1.0, f32::NEG_INFINITY).is_finite());
+    }
+
+    #[test]
+    fn a_new_pace_makes_the_volume_stay() {
+        let mut s = Stuck::new(480, -12.0);
+        assert!(!s.look(480, -6.0) && s.at.is_none());
+        assert!(s.look(128, -3.0));
+        assert_eq!(s.at, Some(-6.0));
+        assert!(!s.look(128, 0.0) && s.at == Some(-6.0));
     }
 
     #[test]
@@ -812,7 +947,7 @@ mod tests {
         let shared = Arc::new(Shared {
             channels: Mutex::new(vec![Channel::default()]),
             peaks: vec![Default::default()],
-            sliders: vec![AtomicU32::new(0)],
+            sliders: vec![Default::default()],
             ..Shared::default() // the master is at zero
         });
         let session = Session::start(&shared, setup);

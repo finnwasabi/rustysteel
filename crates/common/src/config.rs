@@ -121,7 +121,7 @@ pub struct Sound {
     pub master: f32,
     pub master_muted: bool,
     /// dB on top of everything. The default is as loud as Sonar with the same sliders.
-    pub boost: f64,
+    pub extra: f64,
     /// From -1, only Game, to 1, only Chat
     pub chat_mix: f32,
     /// Show the volume on screen when a key or knob changes it
@@ -193,7 +193,7 @@ impl Default for Sound {
             take_over: true,
             master: 1.0,
             master_muted: false,
-            boost: 4.5,
+            extra: 0.0,
             chat_mix: 0.0,
             overlay: true,
             master_up: "Ctrl+F13".into(),

@@ -43,7 +43,7 @@ fn main() {
     let mut y = vec![[0f32; 2]; 480];
     for (what, plan) in [("nothing on", &Plan::default()), ("equaliser", &plan), ("equaliser and surround", &round)] {
         for channels in [0, 2, CHANNELS] {
-            let (mut c, mut s, x) = (Chain::new(plan, 480), Source::new(plan, true), sound(channels));
+            let (mut c, mut s, x) = (Chain::new(plan, 480), Source::new(plan), sound(channels));
             middle(&format!("{what}, {channels} channels, effects alone"), || c.process(&x, &mut y));
             middle(&format!("{what}, {channels} channels, whole way"), || {
                 s.push(&x);

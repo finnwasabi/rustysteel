@@ -424,7 +424,8 @@ struct Player {
 impl Player {
     fn new(id: &str, flags: u32) -> Result<Self> {
         let mut c = client(id)?;
-        let fits = |f: &WAVEFORMATEX| f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
+        let alone = device::sessions(id).is_ok_and(|s| s.iter().all(|s| !s.1));
+        let fits = |f: &WAVEFORMATEX| alone && f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
         let channels = match quick(&c, flags, fits) {
             Ok(Some(n)) => n,
             _ => {
