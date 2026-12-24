@@ -1,4 +1,4 @@
-//! Takes over what the user did with clips in SteelSeries Moments: trims, stars and names. Its database is copied first, so it is
+//! Takes over what the user did with clips in SteelSeries Moments: trims, stars and names, and where the clips are. Its database is copied first, so it is
 //! never opened itself.
 use rusqlite::Connection;
 use rustysteel_common::clips::{self, Note};
@@ -16,16 +16,23 @@ pub fn database() -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"SteelSeries\GG\apps\moments\db\database.db")
 }
 
-/// Writes notes for clips that have none here. Says how many.
-pub fn bring(dir: &Path, database: &Path) -> io::Result<usize> {
+/// Writes notes for clips that have none here. Says how many, and the folder of the clips if the user has chosen one.
+pub fn bring(dir: &Path, database: &Path) -> io::Result<(usize, Option<String>)> {
     let copies = dir.join("moments-copy");
-    let found = copy(database, &copies).and_then(|copy| read(&copy).map_err(io::Error::other));
+    let found = copy(database, &copies).and_then(|copy| Ok((read(&copy).map_err(io::Error::other)?, folder(&copy))));
     let _ = fs::remove_dir_all(&copies);
-    let new: HashMap<_, _> = found?.into_iter().filter(|(path, _)| Path::new(path).exists()).collect();
+    let (notes, folder) = found?;
+    let new: HashMap<_, _> = notes.into_iter().filter(|(path, _)| Path::new(path).exists()).collect();
     if new.is_empty() {
-        return Ok(0);
+        return Ok((0, folder));
     }
-    clips::add(dir, new)
+    Ok((clips::add(dir, new)?, folder))
+}
+
+/// Older versions have no such setting.
+fn folder(copy: &Path) -> Option<String> {
+    let find = "select value from moments_settings where key = 'captureDir' and value <> ''";
+    Connection::open(copy).ok()?.query_row(find, [], |r| r.get(0)).ok()
 }
 
 /// The database and the changes that are not in it yet, which lie beside it
@@ -119,16 +126,22 @@ mod tests {
         clips::edit(&dir, Path::new(&clip("mine")), |n| n.title = "Mine".into()).unwrap();
         let before = fs::read(&database).unwrap();
 
-        assert_eq!(bring(&dir, &database).unwrap(), 3);
+        assert_eq!(bring(&dir, &database).unwrap(), (3, None));
         let all = clips::notes(&dir);
         assert_eq!(all.len(), 4, "{all:?}");
         assert_eq!(all[&clip("trimmed")].edit, serde_json::json!({ "from": 10.5, "to": 0.0 }));
         assert_eq!(all[&clip("middle")].edit, serde_json::json!({ "from": 10.0, "to": 20.0 }));
         assert_eq!((all[&clip("named")].title.as_str(), all[&clip("named")].starred), ("My ace", true));
         assert_eq!((all[&clip("mine")].title.as_str(), all[&clip("mine")].starred), ("Mine", false));
-        assert_eq!(bring(&dir, &database).unwrap(), 0);
+        assert_eq!(bring(&dir, &database).unwrap(), (0, None));
 
         assert!(fs::read(&database).unwrap() == before && !dir.join("moments-copy").exists());
+        db.execute_batch(
+            "create table moments_settings(key text, value text);
+             insert into moments_settings values ('micMute', 'false'), ('captureDir', 'D:\\Clips');",
+        )
+        .unwrap();
+        assert_eq!(bring(&dir, &database).unwrap(), (0, Some(r"D:\Clips".into())));
         drop(db);
         fs::remove_dir_all(dir).unwrap();
     }

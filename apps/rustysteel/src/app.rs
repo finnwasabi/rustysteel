@@ -79,7 +79,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn recording(c: &config::Capture) -> config::Capture {
     let mut c = c.clone();
     (c.notify, c.notify_volume, c.show_gg_clips) = (false, 0.0, false);
-    (c.hotkey, c.desktop_hotkey, c.auto, c.review, c.gg_notes) = Default::default();
+    (c.hotkey, c.desktop_hotkey, c.auto, c.review, c.gg_notes, c.gg_clip_dir) = Default::default();
     c
 }
 
@@ -457,6 +457,7 @@ impl App {
                     first = false;
                 } else {
                     *lock(&self.playing) = None;
+                    first = true; // the game may be over when this is switched on again, and its preset still be in use
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -878,7 +879,7 @@ impl App {
         role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !lock(&self.config).capture.enabled)
     }
 
-    /// Takes over trims, stars and names from SteelSeries Moments, once. Without it on this PC nothing happens.
+    /// Takes over trims, stars, names and the clip folder from SteelSeries Moments, once. Without it on this PC nothing happens.
     pub fn bring_moments(self: Arc<Self>) {
         let database = moments::database();
         // A test run must not see the clips of the user.
@@ -886,10 +887,13 @@ impl App {
             return;
         }
         std::thread::spawn(move || {
-            let done = moments::bring(&self.dir, &database).and_then(|n| {
+            let done = moments::bring(&self.dir, &database).and_then(|(n, folder)| {
                 log!("notes of {n} clips taken over from SteelSeries Moments");
                 self.update(|c| {
                     c.capture.gg_notes = true;
+                    if let (true, Some(folder)) = (c.capture.gg_clip_dir.is_empty(), folder) {
+                        c.capture.gg_clip_dir = folder;
+                    }
                     Ok(())
                 })
             });

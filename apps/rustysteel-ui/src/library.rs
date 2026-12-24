@@ -165,11 +165,20 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Where our own clips are
 pub fn folder(videos: &Path, config: &Capture) -> PathBuf {
-    if config.clip_dir.is_empty() {
-        videos.join("RustySteelGG")
+    chosen(videos, &config.clip_dir, "RustySteelGG")
+}
+
+/// Where the clips of SteelSeries Moments are
+fn gg_folder(videos: &Path, config: &Capture) -> PathBuf {
+    chosen(videos, &config.gg_clip_dir, "SteelSeries Moments")
+}
+
+fn chosen(videos: &Path, dir: &str, usual: &str) -> PathBuf {
+    if dir.is_empty() {
+        videos.join(usual)
     } else {
         // The shell does not know paths with the other kind of slash.
-        PathBuf::from(config.clip_dir.replace('/', "\\"))
+        PathBuf::from(dir.replace('/', "\\"))
     }
 }
 
@@ -193,8 +202,7 @@ impl Library {
     }
 
     pub fn list(&self, videos: &Path, config: &Capture) -> Listing {
-        let own = folder(videos, config);
-        let gg = videos.join("SteelSeries Moments");
+        let (own, gg) = (folder(videos, config), gg_folder(videos, config));
         let notes = clips::notes(&data_dir());
         let mut found = vec![];
         let mut known = HashMap::new();
@@ -595,6 +603,11 @@ mod tests {
         assert_eq!((r.status(), r.body().as_slice()), (StatusCode::PARTIAL_CONTENT, b"234".as_slice()));
         assert_eq!(get("../../note.txt").status(), StatusCode::NOT_FOUND);
         assert!(library.edit("nothing", Patch::default()).is_err());
+        let moved = videos.join("Moved");
+        fs::rename(&gg, &moved).unwrap();
+        assert_eq!(names(&library.list(&videos, &config)), [("Game 1".into(), false)]);
+        config.gg_clip_dir = moved.display().to_string().replace('\\', "/");
+        assert_eq!(names(&library.list(&videos, &config)), names(&all));
         config.show_gg_clips = false;
         assert_eq!(names(&library.list(&videos, &config)), [("Game 1".into(), false)]);
         fs::remove_dir_all(videos).unwrap();

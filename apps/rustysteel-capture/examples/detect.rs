@@ -93,6 +93,7 @@ fn main() {
                 data: &picture,
                 stride: width * 4,
                 width,
+                soft: 0,
             };
             let start = std::time::Instant::now();
             let seen = view.read();

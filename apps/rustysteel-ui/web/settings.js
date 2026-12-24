@@ -102,6 +102,8 @@ function draw() {
   const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: latest(set('sound', 'boost')) });
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
+  const ggFolder = make('input', { type: 'text', value: capture.gg_clip_dir, placeholder: 'Videos\\SteelSeries Moments', ariaLabel: 'Folder of SteelSeries Moments' });
+  ggFolder.onchange = () => set('capture', 'gg_clip_dir')(ggFolder.value.trim());
 
   const chat = make('input', { type: 'text', value: capture.chat_apps.join(', '), placeholder: 'Discord.exe', ariaLabel: 'Chat programs', maxLength: 200, spellcheck: false });
   chat.onchange = () => set('capture', 'chat_apps')([...new Set(chat.value.split(',').map(n => n.trim()).filter(Boolean).map(n => /\.exe$/i.test(n) ? n : `${n}.exe`))]);
@@ -142,6 +144,7 @@ function draw() {
       record('Key that saves a clip', 'save_hotkey'), record('Key for recording on or off', 'hotkey'), record('Key for the desktop on or off', 'desktop_hotkey'), record('Key for the microphone in clips', 'mic_hotkey'),
       row('Show new clips after a game', 'Opens this window with the clips of the match, to keep, share or delete.', toggle('Show new clips after a game', capture.review, set('capture', 'review'))),
       row('Show clips from SteelSeries Moments', 'They stay where they are.', toggle('Show clips from SteelSeries Moments', capture.show_gg_clips, set('capture', 'show_gg_clips'))),
+      ...capture.show_gg_clips ? [row('Folder of SteelSeries Moments', '', ggFolder)] : [],
       row('Clip folder', '', folder)),
     group('About', row(`RustySteel GG ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : 'The recording process is not running', make('button', { textContent: 'Restart recording', icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording starts again'), fail('Not restarted')) })))));
   $('settings').scrollTop = at;

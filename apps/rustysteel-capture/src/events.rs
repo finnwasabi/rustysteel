@@ -1,6 +1,7 @@
 //! What can happen in a game that is worth a clip, and the clip that comes of it.
 use crate::clock::SECOND;
 use rustysteel_common::config::AutoClip;
+use std::collections::VecDeque;
 
 /// How much is kept before and after what happened
 const BEFORE: i64 = 10 * SECOND;
@@ -13,6 +14,8 @@ pub const WAIT: i64 = JOIN + 2 * SECOND;
 /// Later ones are worth more, and give the clip its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// The player's own. No rule clips it, it is only marked.
+    Death,
     RoundWon,
     Kill,
     Headshot,
@@ -84,6 +87,33 @@ impl Event {
     }
     pub fn since(kind: Kind, start: i64, time: i64) -> Self {
         Self { kind, start, time }
+    }
+}
+
+/// What happened lately, so that every clip can say what is in it, whoever asked for it
+#[cfg_attr(not(test), expect(dead_code, reason = "the recorder does not keep the marks of a clip yet"))]
+pub struct Recent {
+    all: VecDeque<Event>,
+    keep: i64,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "as above"))]
+impl Recent {
+    /// `keep` is how long the picture is kept.
+    pub fn new(keep: i64) -> Self {
+        Self { all: VecDeque::new(), keep }
+    }
+
+    pub fn add(&mut self, e: Event) {
+        while self.all.front().is_some_and(|old| e.time - old.time > self.keep) {
+            self.all.pop_front();
+        }
+        self.all.push_back(e);
+    }
+
+    /// Everything from `start` up to, but not including, `end`, oldest first
+    pub fn within(&self, start: i64, end: i64) -> Vec<Event> {
+        self.all.iter().filter(|e| (start..end).contains(&e.time)).cloned().collect()
     }
 }
 
@@ -226,6 +256,43 @@ mod tests {
         all.extend(d.ready(i64::MAX));
         assert!(all.len() > 1 && all.iter().all(|p| p.end - p.start <= 30 * S), "{all:?}");
         assert_eq!(all.last().unwrap().title, "Ace");
+    }
+
+    #[test]
+    fn a_clip_knows_what_is_in_it() {
+        let mut r = Recent::new(60 * S);
+        for (kind, t) in [
+            (Kind::Kill, 10),
+            (Kind::Death, 20),
+            (Kind::Kill, 65),
+            (Kind::Headshot, 65),
+            (Kind::Clutch, 75),
+        ] {
+            r.add(Event::new(kind, t * S));
+        }
+        let kinds = |a: i64, b: i64| r.within(a * S, b * S).iter().map(|e| e.kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds(0, 75),
+            [Kind::Death, Kind::Kill, Kind::Headshot],
+            "the first is too old, the last is after the end"
+        );
+        assert_eq!(kinds(65, 76), [Kind::Kill, Kind::Headshot, Kind::Clutch]);
+        assert!(kinds(21, 65).is_empty());
+    }
+
+    #[test]
+    fn a_death_makes_no_clip() {
+        let all = AutoClip::default().rules;
+        let mut d = Director::new(Title::Valorant, 60 * S);
+        d.add(
+            &Event::new(Kind::Death, S),
+            &AutoClip {
+                enabled: true,
+                rules: all,
+                keep: 0,
+            },
+        );
+        assert_eq!(d.ready(i64::MAX), None);
     }
 
     #[test]

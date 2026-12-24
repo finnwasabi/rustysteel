@@ -50,6 +50,8 @@ pub struct Capture {
     pub notify: bool,
     /// Show the clips of SteelSeries Moments in the library too. They are never changed, only sent to the bin on request.
     pub show_gg_clips: bool,
+    /// Where they are. Empty means `Videos\SteelSeries Moments`.
+    pub gg_clip_dir: String,
     /// Apps recorded on the chat track.
     pub chat_apps: Vec<String>,
     /// Executables to record besides the games that are recognised by their folder.
@@ -73,7 +75,7 @@ pub struct Capture {
     pub notify_volume: f32,
     /// Open the window with the new clips when a game has ended
     pub review: bool,
-    /// Trims, stars and names were taken over from SteelSeries Moments
+    /// Trims, stars, names and the folder of the clips were taken over from SteelSeries Moments
     pub gg_notes: bool,
     pub auto: AutoClip,
 }
@@ -312,6 +314,7 @@ impl Default for Capture {
             notify_volume: 1.0,
             review: true,
             gg_notes: false,
+            gg_clip_dir: String::new(),
             auto: AutoClip::default(),
         }
     }
