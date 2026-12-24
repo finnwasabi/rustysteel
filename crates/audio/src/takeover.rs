@@ -42,9 +42,34 @@ struct Shown {
     devices: Vec<String>,
     /// Flow, role and device id
     defaults: Vec<(i32, i32, String)>,
+    /// Flow and role of the defaults that the user has given to a real device while the channels were on
+    #[serde(default)]
+    own: Vec<(i32, i32)>,
 }
 
 impl Shown {
+    /// Takes in one default device. With `all_on` the channels were there to choose, so a real device is the choice of the
+    /// user. Otherwise Windows may have picked it because a channel had gone, and that does not replace what is known.
+    fn learn(&mut self, flow: i32, role: i32, id: &str, real: bool, all_on: bool) {
+        if all_on {
+            self.own.retain(|o| *o != (flow, role));
+            if real {
+                self.own.push((flow, role));
+            }
+        }
+        let known = self.defaults.iter().any(|(f, r, _)| (*f, *r) == (flow, role));
+        // Only a real device is worth coming back to.
+        if real && (all_on || !known) {
+            self.defaults.retain(|(f, r, _)| (*f, *r) != (flow, role));
+            self.defaults.push((flow, role, id.into()));
+        }
+    }
+
+    /// Defaults to bring back: those that are on a channel now, or on nothing. `now` has flow, role, and if that device is real.
+    fn back<'a>(&'a self, now: &'a [(i32, i32, bool)]) -> impl Iterator<Item = &'a (i32, i32, String)> {
+        self.defaults.iter().filter(|(f, r, _)| !now.contains(&(*f, *r, true)))
+    }
+
     /// Notes the default devices of now, `all` being the devices of that flow. Only a real one is worth coming back to.
     fn remember(&mut self, flow: EDataFlow, all: &[device::Device], now: Vec<(ERole, String)>) {
         for (role, id) in now {
@@ -242,18 +267,32 @@ fn missing(names: &[&str]) -> io::Result<Vec<device::Device>> {
 }
 
 /// Switches on the channels that are hidden, and makes them the default devices as Sonar does: `main` for programs, `chat`
-/// for calls and `mic` for recording. Returns how many were hidden. COM must be ready on this thread.
+/// for calls and `mic` for recording, except where the user has chosen a real device since. Returns how many were hidden. COM
+/// must be ready on this thread.
 pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io::Result<usize> {
     let _turn = turn();
     let hidden = missing(names)?;
-    if hidden.is_empty() && dir.join(SHOWN).exists() {
+    let again = dir.join(SHOWN).exists();
+    let mut saved = shown(dir);
+    let before = (saved.defaults.clone(), saved.own.clone());
+    let (outputs, inputs) = (device::list()?, device::inputs()?);
+    let find = |all: &[device::Device], name: &str| all.iter().find(|d| d.is_virtual() && d.name == name).map(|d| d.id.clone());
+    let wanted = |flow: EDataFlow, role: ERole| match () {
+        _ if flow == eCapture => mic,
+        _ if role == eCommunications => chat,
+        _ => main,
+    };
+    for (flow, all) in [(eRender, &outputs), (eCapture, &inputs)] {
+        for (role, id) in defaults(flow) {
+            let real = all.iter().any(|d| d.id == id && !d.is_virtual());
+            // The first time, the defaults are from before the channels, whatever is on.
+            let all_on = again && hidden.is_empty() && find(all, wanted(flow, role)).is_some();
+            saved.learn(flow.0, role.0, &id, real, all_on);
+        }
+    }
+    if again && hidden.is_empty() && before == (saved.defaults.clone(), saved.own.clone()) {
         return Ok(0);
     }
-    let policy = Policy::new()?;
-    let mut saved = shown(dir);
-    let (outputs, inputs) = (device::list()?, device::inputs()?);
-    saved.remember(eRender, &outputs, defaults(eRender));
-    saved.remember(eCapture, &inputs, defaults(eCapture));
     // Also those that GG left on, because without anybody to play them they would be silent after us.
     let on = outputs
         .iter()
@@ -269,10 +308,11 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
     if hidden.is_empty() {
         return Ok(0);
     }
+    let policy = Policy::new()?;
     for d in &hidden {
         policy.show(&d.id, true)?;
     }
-    make_default(&policy, main, chat, mic)?;
+    make_default(&policy, &saved.own, main, chat, mic)?;
     Ok(hidden.len())
 }
 
@@ -283,18 +323,25 @@ pub fn set_defaults(dir: &Path, main: &str, chat: &str, mic: &str) -> io::Result
     let mut saved = shown(dir);
     saved.remember(eRender, &device::list()?, defaults(eRender));
     saved.remember(eCapture, &device::inputs()?, defaults(eCapture));
+    // The user wants the channels for all of them again.
+    saved.own.clear();
     saved.write(dir)?;
-    Ok(make_default(&Policy::new()?, main, chat, mic)?)
+    Ok(make_default(&Policy::new()?, &saved.own, main, chat, mic)?)
 }
 
-fn make_default(policy: &Policy, main: &str, chat: &str, mic: &str) -> Result<()> {
+/// Leaves alone the flows and roles in `own`.
+fn make_default(policy: &Policy, own: &[(i32, i32)], main: &str, chat: &str, mic: &str) -> Result<()> {
     let find = |all: Vec<device::Device>, name: &str| all.into_iter().find(|d| d.is_virtual() && d.name == name).map(|d| d.id);
     for role in ROLES {
-        if let Some(id) = find(device::list()?, if role == eCommunications { chat } else { main }) {
-            policy.set_default(&id, role)?;
+        if !own.contains(&(eRender.0, role.0)) {
+            if let Some(id) = find(device::list()?, if role == eCommunications { chat } else { main }) {
+                policy.set_default(&id, role)?;
+            }
         }
-        if let Some(id) = find(device::inputs()?, mic) {
-            policy.set_default(&id, role)?;
+        if !own.contains(&(eCapture.0, role.0)) {
+            if let Some(id) = find(device::inputs()?, mic) {
+                policy.set_default(&id, role)?;
+            }
         }
     }
     Ok(())
@@ -305,8 +352,8 @@ fn shown(dir: &Path) -> Shown {
     read.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Hides the channels that `show` knows, and brings back the default devices. When GG runs again the channels are its own, and
-/// stay. COM must be ready on this thread.
+/// Hides the channels that `show` knows, and brings back the default devices, except where the user has chosen a real one since.
+/// When GG runs again the channels are its own, and stay. COM must be ready on this thread.
 pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
     let _turn = turn();
     let file = dir.join(SHOWN);
@@ -317,8 +364,15 @@ pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
     let mut n = 0;
     if !gg {
         let policy = Policy::new()?;
+        let mut now = vec![];
+        for (flow, all) in [(eRender, device::list()), (eCapture, device::inputs())] {
+            // When the devices cannot be listed, all defaults go back.
+            let all = all.unwrap_or_default();
+            let real = |id: &str| all.iter().any(|d| d.id == id && !d.is_virtual());
+            now.extend(defaults(flow).into_iter().map(|(role, id)| (flow.0, role.0, real(&id))));
+        }
         // First the defaults, so that programs move once and not twice. A device that is gone leaves the choice to Windows.
-        for (_, role, id) in &saved.defaults {
+        for (_, role, id) in saved.back(&now) {
             if let Err(e) = policy.set_default(id, ERole(*role)) {
                 log!("default device {id}: {e}");
             }
@@ -389,4 +443,43 @@ pub fn give_back(dir: &Path) -> io::Result<usize> {
     }
     fs::remove_file(dir.join(FILE))?;
     Ok(saved.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_that_the_user_chose_stays() {
+        let mut s = Shown::default();
+        s.learn(0, 0, "speakers", true, false); // before the channels
+        s.learn(0, 1, "speakers", true, false);
+        s.learn(0, 0, "game", false, true);
+        s.learn(0, 1, "headset", true, true);
+        assert_eq!(s.own, [(0, 1)]);
+        // Windows picks something when a channel goes. That is nobody's choice.
+        s.learn(0, 0, "monitor", true, false);
+        assert_eq!(s.own, [(0, 1)]);
+        assert_eq!(s.defaults, [(0, 0, "speakers".into()), (0, 1, "headset".into())]);
+        // Back on the channel by hand
+        s.learn(0, 1, "game", false, true);
+        assert!(s.own.is_empty());
+    }
+
+    #[test]
+    fn only_defaults_on_a_channel_go_back() {
+        let s = Shown {
+            defaults: vec![(0, 0, "a".into()), (0, 1, "b".into()), (1, 0, "c".into())],
+            ..Shown::default()
+        };
+        let back = |now: &[_]| s.back(now).map(|d| d.2.clone()).collect::<Vec<_>>();
+        assert_eq!(back(&[(0, 0, false), (0, 1, true), (1, 0, false)]), ["a", "c"]);
+        assert_eq!(back(&[]), ["a", "b", "c"]); // on nothing at all
+    }
+
+    #[test]
+    fn a_file_from_before_still_counts() {
+        let s: Shown = serde_json::from_str(r#"{"devices":["x"],"defaults":[[0,1,"y"]]}"#).unwrap();
+        assert_eq!((s.defaults.len(), s.own.len()), (1, 0));
+    }
 }

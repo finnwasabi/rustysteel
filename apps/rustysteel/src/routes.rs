@@ -1,7 +1,7 @@
 //! Which channel each program plays on, and keeping it there.
 use crate::{programs, sound, switcher};
 use rustysteel_audio::{
-    device::{self, Com},
+    device::{self, Com, Watch},
     mic, presets,
     routing::Router,
 };
@@ -155,11 +155,36 @@ pub fn adopt(routes: &mut BTreeMap<String, u32>, path: &str, channel: &str) {
 /// has put the program in another folder.
 #[derive(Default)]
 pub struct Keeper {
-    /// Files that are where they belong, and their channel. What the user changes in Windows later is left alone.
-    done: HashMap<String, u32>,
+    /// Files that are where they belong, and the device of their channel. What the user changes in Windows later is left alone.
+    done: HashMap<String, String>,
+    watch: Option<Watch>,
+    /// Device id of each channel. A new driver brings new ones.
+    ends: HashMap<u32, String>,
 }
 
 impl Keeper {
+    /// Device to give to a program, or nothing when it has that already or the channel is not there.
+    fn due(&self, path: &str, channel: u32) -> Option<&String> {
+        self.ends.get(&channel).filter(|end| self.done.get(path) != Some(*end))
+    }
+
+    fn find(&mut self) -> io::Result<()> {
+        let watch = match &mut self.watch {
+            Some(w) => w,
+            None => self.watch.insert(Watch::new()?),
+        };
+        if watch.changed() {
+            match device::list() {
+                Ok(all) => self.ends = all.into_iter().map(|d| (sound::number(&d), d.id)).filter(|e| e.0 != 0).collect(),
+                Err(e) => {
+                    watch.doubt();
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// COM must be ready on this thread.
     pub fn look(&mut self, routes: &BTreeMap<String, u32>) {
         if routes.is_empty() {
@@ -172,13 +197,14 @@ impl Keeper {
             }
             true
         });
+        // Without the devices of now, the next look tries again.
+        if here.is_empty() || self.find().is_err() {
+            return;
+        }
         for (pid, channel) in here {
             let Some(path) = programs::path(pid) else { continue };
-            if self.done.get(&path) == Some(&channel) {
-                continue;
-            }
-            let moved = Router::new().map_err(io::Error::from).and_then(|r| {
-                let device = sound::endpoint(channel)?;
+            let Some(device) = self.due(&path, channel).cloned() else { continue };
+            let moved = Router::new().and_then(|r| {
                 if r.device(pid)?.as_ref() != Some(&device) {
                     r.set(pid, Some(&device))?;
                     log!("{path}: channel {channel}");
@@ -187,7 +213,7 @@ impl Keeper {
             });
             // Most often it has not used sound yet. Then the next look tries again.
             if moved.is_ok() {
-                self.done.insert(path, channel);
+                self.done.insert(path, device);
             }
         }
     }
@@ -206,6 +232,18 @@ mod tests {
         assert_eq!(place(&[1, 4], Some(4), 1), 4);
         // It does not listen to Windows
         assert_eq!(place(&[0], Some(3), 1), 0);
+    }
+
+    #[test]
+    fn a_new_driver_moves_programs_again() {
+        let mut k = Keeper::default();
+        assert_eq!(k.due("discord.exe", 3), None); // no such channel
+        k.ends.insert(3, "old".into());
+        assert_eq!(k.due("discord.exe", 3).unwrap(), "old");
+        k.done.insert("discord.exe".into(), "old".into());
+        assert_eq!(k.due("discord.exe", 3), None);
+        k.ends.insert(3, "new".into());
+        assert_eq!(k.due("discord.exe", 3).unwrap(), "new");
     }
 
     #[test]
