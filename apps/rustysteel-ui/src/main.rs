@@ -24,8 +24,11 @@ use std::{
     time::Duration,
 };
 use tauri::{Manager, State, WebviewWindow};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+};
 use windows::{
-    core::w,
+    core::{w, Interface},
     Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNOACTIVATE},
 };
 
@@ -350,6 +353,31 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
     r.map_err(|e| e.to_string())
 }
 
+/// Tells WebView2 to give memory back while nobody sees the page, or to stop that. The page goes on, so an export and what it
+/// plays do too.
+fn save_memory(window: &WebviewWindow, on: bool) {
+    let level = if on {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let asked = window.with_webview(move |view| {
+        // SAFETY: plain calls on the thread of the window. A WebView2 that is too old for this says so.
+        let done = unsafe {
+            view.controller()
+                .CoreWebView2()
+                .and_then(|v| v.cast::<ICoreWebView2_19>())
+                .and_then(|v| v.SetMemoryUsageTargetLevel(level))
+        };
+        if let Err(e) = done {
+            log!("memory of the page: {e}");
+        }
+    });
+    if let Err(e) = asked {
+        log!("memory of the page: {e}");
+    }
+}
+
 /// Lets the page save what was changed a moment ago, and closes the window then. A page that hangs is not waited for.
 fn farewell(window: &WebviewWindow) {
     let _ = window.eval("dispatchEvent(new Event('closing'))");
@@ -392,6 +420,7 @@ fn main() {
                 let away = window.is_minimized().unwrap_or_default();
                 if AWAY.swap(away, Relaxed) != away {
                     if let Some(page) = window.get_webview_window(window.label()) {
+                        save_memory(&page, away);
                         let _ = page.eval(format!("dispatchEvent(new CustomEvent('away', {{ detail: {away} }}))"));
                     }
                 }
