@@ -178,6 +178,10 @@ fn main() {
         Ok(false) => {}
         Err(e) => log!("no copy of the driver: {e}"),
     });
+    // Windows makes a new headset the default by itself. Only who has put the notice about it away wants it to stay that way.
+    if known && !config.general.own_default {
+        takeover::forget_own(&dir);
+    }
     let app = Arc::new(app::App::new(dir, config, warning.and_then(|w| w.lines().next().map(String::from))));
     app.take_exclusions();
     app.serve(server);

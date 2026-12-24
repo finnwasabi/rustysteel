@@ -295,6 +295,11 @@ pub fn before(dir: &Path) -> (Vec<String>, Vec<String>) {
     (of(eRender), of(eCapture))
 }
 
+/// The next `show` takes all defaults, whatever the user had chosen before.
+pub fn forget_own(dir: &Path) {
+    let _ = fs::remove_file(dir.join(OWN));
+}
+
 fn turn() -> MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -595,6 +600,8 @@ mod tests {
         shown(&d).let_go(&d, vec![]).unwrap();
         assert!(!taken(&d));
         assert_eq!(shown(&d).own, [(0, 1)]);
+        forget_own(&d);
+        assert!(shown(&d).own.is_empty());
         // Back on the channels by hand, and then a quit
         with(vec![]).write(&d).unwrap();
         assert!(shown(&d).own.is_empty());
