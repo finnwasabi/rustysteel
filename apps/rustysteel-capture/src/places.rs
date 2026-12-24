@@ -1,6 +1,6 @@
 //! Where the programs play, which decides what each track records so that everything is in a clip once.
 use crate::audio::{self, Source};
-use rustysteel_audio::device::{self, Com};
+use rustysteel_audio::device::{self, Com, Programs, Watch};
 use rustysteel_common::{config::Capture, log};
 use std::{
     sync::{
@@ -16,8 +16,8 @@ const MEDIA: u32 = 4;
 const AUX: u32 = 5;
 /// Stands for every device that is no channel
 const REAL: u32 = 0;
-/// Between two looks. Each one costs a few milliseconds.
-const PAUSE: Duration = Duration::from_secs(5);
+/// Longest time between two looks. Windows wakes the thread when a program starts or stops playing, but not when a device changes.
+const PAUSE: Duration = Duration::from_secs(2);
 
 /// Names of the tracks and of the devices of the channels
 const fn channel(n: u32) -> (&'static str, &'static str) {
@@ -38,33 +38,64 @@ pub struct Places {
     game: Option<u32>,
 }
 
-impl Places {
-    fn look(self, cfg: &Capture, game: Option<u32>) -> windows::core::Result<Self> {
-        let _com = Com::new()?;
-        let (all, default) = (device::list()?, device::default()?);
-        let number = |d: &device::Device| {
-            let on = |n: &u32| d.is_virtual() && d.name == channel(*n).1;
-            [GAME, CHAT, MEDIA, AUX].into_iter().find(on).unwrap_or(REAL)
-        };
+/// Listens to all devices at once. Opening them takes long, so they are kept.
+struct Ears {
+    watch: Watch,
+    /// Number of the channel, and what plays on it
+    devices: Vec<(u32, Programs)>,
+    channels: bool,
+    _com: Com,
+}
+
+impl Ears {
+    fn new() -> windows::core::Result<Self> {
+        let com = Com::new()?;
+        Ok(Self {
+            watch: Watch::new()?,
+            devices: vec![],
+            channels: false,
+            _com: com,
+        })
+    }
+
+    /// Where the programs are now. `None` when nothing has happened since the last time.
+    fn listen(&mut self, before: Places, cfg: &Capture, game: Option<u32>) -> windows::core::Result<Option<Places>> {
+        let changed = self.watch.changed();
+        if changed {
+            let (all, default) = (device::list()?, device::default()?);
+            self.channels = all.iter().any(|d| d.id == default && d.is_virtual());
+            let number = |d: &device::Device| {
+                let on = |n: &u32| d.is_virtual() && d.name == channel(*n).1;
+                [GAME, CHAT, MEDIA, AUX].into_iter().find(on).unwrap_or(REAL)
+            };
+            // A device can go while it is being opened.
+            self.devices = all.iter().filter_map(|d| Some((number(d), Programs::watched(&d.id).ok()?))).collect();
+        }
+        // All of them are asked, so that none keeps its bell rung.
+        let rung = self.devices.iter().filter(|(_, p)| p.rung() | !p.wakes()).count() > 0;
+        if !changed && !rung {
+            return Ok(None);
+        }
         let (mut chat, mut played) = (vec![], vec![]);
-        for d in &all {
-            // A device can go while it is being asked.
-            for (pid, _) in device::sessions(&d.id).unwrap_or_default().into_iter().filter(|s| s.1) {
+        for (n, programs) in &mut self.devices {
+            for (pid, _) in programs.list().unwrap_or_default().into_iter().filter(|s| s.1) {
                 if game == Some(pid) {
-                    played.push(number(d));
+                    played.push(*n);
                 } else if device::program(pid).is_some_and(|p| cfg.chat_apps.iter().any(|c| c.eq_ignore_ascii_case(&p))) {
-                    chat.push(number(d));
+                    chat.push(*n);
                 }
             }
         }
         let place = |now: &[u32], before: Option<u32>| before.filter(|b| now.contains(b)).or(now.first().copied()).or(before);
-        Ok(Self {
-            channels: all.iter().any(|d| d.id == default && d.is_virtual()),
-            chat: place(&chat, self.chat),
-            game: place(&played, self.game),
-        })
+        Ok(Some(Places {
+            channels: self.channels,
+            chat: place(&chat, before.chat),
+            game: place(&played, before.game),
+        }))
     }
+}
 
+impl Places {
     /// The tracks beside the microphone. `game` is the process that is played. Their number and names stay the same while it is.
     fn tracks(&self, cfg: &Capture, game: Option<u32>) -> Vec<(&'static str, Source)> {
         let whole = |n: u32| Source::Channel(channel(n).1);
@@ -94,22 +125,31 @@ impl Places {
 
 /// The tracks of a clip beside the microphone. Each goes on with the right source when a program moves to another device.
 pub fn follow(cfg: &Capture, game: Option<u32>, stop: &Arc<AtomicBool>) -> Vec<(&'static str, audio::Shared)> {
-    let look = move |cfg: &Capture, before: Places| before.look(cfg, game).unwrap_or(before);
-    let mut now = look(cfg, Places::default());
-    let all: Vec<_> = now.tracks(cfg, game).into_iter().map(|(name, s)| (name, audio::shared(s))).collect();
+    let names = Places::default().tracks(cfg, game).into_iter().map(|t| t.0);
+    let all: Vec<_> = names.map(|n| (n, audio::shared(Source::Nothing))).collect();
     let (cfg, stop, shared) = (cfg.clone(), stop.clone(), all.clone());
     crate::named("places", move || {
+        let (mut ears, mut now, mut said) = (None, Places::default(), false);
         while !stop.load(Relaxed) {
+            let mut listen = || {
+                if ears.is_none() {
+                    ears = Some(Ears::new()?);
+                }
+                ears.as_mut().map_or(Ok(None), |e| e.listen(now, &cfg, game))
+            };
+            let next = listen().unwrap_or_else(|e| {
+                ears = None;
+                // Without an answer the usual places are better than silence.
+                (!said).then(|| log!("where programs play is not known: {e}")).map(|()| now)
+            });
+            if let Some(next) = next.filter(|n| !said || *n != now) {
+                log!("sound: {next:?}");
+                (now, said) = (next, true);
+                for ((_, to), (_, source)) in shared.iter().zip(now.tracks(&cfg, game)) {
+                    *to.lock().unwrap_or_else(|e| e.into_inner()) = source;
+                }
+            }
             std::thread::park_timeout(PAUSE);
-            let next = look(&cfg, now);
-            if next == now {
-                continue;
-            }
-            log!("programs play elsewhere now: {next:?}");
-            now = next;
-            for ((_, to), (_, source)) in shared.iter().zip(now.tracks(&cfg, game)) {
-                *to.lock().unwrap_or_else(|e| e.into_inner()) = source;
-            }
         }
     });
     all
@@ -165,8 +205,11 @@ mod tests {
     #[ignore = "asks this PC"]
     fn finds_what_plays_here() {
         let cfg = Capture::default();
-        let t = std::time::Instant::now();
-        let p = Places::default().look(&cfg, None).unwrap();
-        println!("{p:?} after {:?}", t.elapsed());
+        let mut ears = Ears::new().unwrap();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let p = ears.listen(Places::default(), &cfg, None).unwrap();
+            println!("{p:?} after {:?}", t.elapsed());
+        }
     }
 }
