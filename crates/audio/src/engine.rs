@@ -289,9 +289,7 @@ fn supervise(shared: &Arc<Shared>) {
             }
         }
         let before = sessions.len();
-        let (keep, gone) = sessions
-            .into_iter()
-            .partition(|s| !s.thread.is_finished() && wanted.contains(&s.setup));
+        let (keep, gone) = sessions.into_iter().partition(|s| !s.thread.is_finished() && wanted.contains(&s.setup));
         sessions = keep;
         let mut gone: Vec<Session> = gone;
         gone.extend(sessions.extract_if(.., |s| s.incomplete(&channels)));
