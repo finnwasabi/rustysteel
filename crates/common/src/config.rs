@@ -94,6 +94,51 @@ pub struct AutoClip {
     pub keep: u32,
 }
 
+/// The voice changer
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Voice {
+    pub on: bool,
+    /// Id of a voice, or `custom`
+    pub kind: String,
+    /// From 0 to 1
+    pub strength: f32,
+    /// Semitones of the custom voice
+    pub pitch: f32,
+    pub formant: f32,
+    /// Switches it on and off.
+    pub key: String,
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            on: false,
+            kind: "deep".into(),
+            strength: 1.0,
+            pitch: 0.0,
+            formant: 0.0,
+            key: String::new(),
+        }
+    }
+}
+
+/// What makes the user's own voice sound better, whatever preset is on
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Studio {
+    /// Uses `found`
+    pub on: bool,
+    /// Softens sharp s sounds.
+    pub sharp: bool,
+    /// Tames the pops of p and b.
+    pub plosive: bool,
+    /// Keeps the voice at one loudness.
+    pub level: bool,
+    /// The equaliser that was found for this voice, as the sound engine writes it
+    pub found: Option<serde_json::Value>,
+}
+
 /// The soundboard
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -211,6 +256,8 @@ pub struct Sound {
     pub mic: Channel,
     /// dB that the microphone is louder than Windows and its own knob make it, from 0 to 30
     pub mic_boost: f64,
+    pub voice: Voice,
+    pub studio: Studio,
     /// Microphones by device id, best first, like `outputs`
     pub inputs: Vec<String>,
     /// Microphones that are never used
@@ -274,6 +321,8 @@ impl Default for Sound {
             with_aux: false,
             mic: Channel::default(),
             mic_boost: 0.0,
+            voice: Voice::default(),
+            studio: Studio::default(),
             inputs: vec![],
             excluded_inputs: vec![],
             exclusions_taken: false,

@@ -638,6 +638,56 @@ impl App {
         }
     }
 
+    /// The key of the voice changer
+    pub fn flip_voice(&self) {
+        let flipped = self.update(|c| {
+            let v = &mut c.sound.voice;
+            v.on = !v.on;
+            Ok((v.on, crate::sound::voice_name(&v.kind), c.general.clone()))
+        });
+        match flipped {
+            Ok((on, name, look)) => overlay::show(
+                Note::Clip {
+                    title: if on { format!("Voice: {name}") } else { "Your own voice".into() },
+                    detail: "Voice changer".into(),
+                    good: true,
+                },
+                &look,
+            ),
+            Err(e) => log!("settings not saved: {e}"),
+        }
+    }
+
+    /// Records the voice as the microphone hears it, and finds the settings that suit it.
+    fn tune(self: &Arc<Self>) -> std::io::Result<()> {
+        lock(&self.sound).tune(&self.config().sound)?;
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let begun = Instant::now();
+            // Longer than the recording, because the microphone may have to start first.
+            while begun.elapsed() < Duration::from_secs(16) && lock(&app.sound).tuning() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Before the sound is locked again, because it takes a moment.
+            let found = lock(&app.sound).tuned();
+            let found = found.and_then(|tape| crate::sound::analyse(&tape));
+            let problem = match found {
+                Ok(f) => app
+                    .update(|c| {
+                        c.sound.studio.found = Some(f);
+                        c.sound.studio.on = true;
+                        Ok(())
+                    })
+                    .err()
+                    .map(|e| e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            lock(&app.sound).untuned(problem);
+            app.apply_sound();
+        });
+        Ok(())
+    }
+
     pub fn restart_capture(&self) {
         self.restart_capture.store(true, SeqCst);
     }
@@ -828,6 +878,10 @@ impl App {
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
                 Request::Inputs => tell(crate::sound::inputs()),
+                Request::Mic { action: ipc::MicAction::Tune } => done(self.tune()),
+                Request::Voices => Response::Voices {
+                    voices: crate::sound::voices(),
+                },
                 Request::Mic { action } => done(lock(&self.sound).mic(action)),
                 Request::PlaySound { id, quiet } => done(self.play_sound(&id, quiet)),
                 Request::StopSounds => {

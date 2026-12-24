@@ -558,3 +558,21 @@ dialog.board { width: 520px; }
 dialog.board .rows { margin-top: 16px; }
 dialog.board .row { padding: 12px 0; }
 dialog.board input.keys { width: 160px; margin: 0; }
+
+/* Voice changer and studio voice */
+.dot.voice { background: var(--mic); }
+.voices { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; margin-bottom: 20px; }
+.voices button { height: 44px; }
+.voices button[aria-pressed=true] { background: color-mix(in oklab, var(--mic) 20%, var(--panel)); border-color: var(--mic); color: color-mix(in oklab, var(--mic) 60%, var(--ink)); }
+.changed > header h2 { color: color-mix(in oklab, var(--mic) 85%, var(--ink)); }
+.panel .body > .slide + .pair { margin-top: 16px; }
+.panel .body > .also input.keys { width: 180px; }
+.tune { display: flex; align-items: center; gap: 24px; min-height: 72px; margin-bottom: 8px; }
+.tune > div:first-child { flex: 1; }
+.tune p { margin-top: 2px; text-wrap: pretty; }
+.tune p.bad { color: var(--bad); }
+.tune button { min-width: 132px; }
+.tune .bar { height: 4px; margin-top: 12px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.tune .bar i { display: block; height: 100%; background: var(--mic); transition: width 120ms linear; }
+.found { display: block; width: 280px; height: 72px; fill: none; stroke: var(--mic); stroke-width: 2; stroke-linejoin: round; }
+.found .zero { stroke: var(--line); stroke-width: 1; }

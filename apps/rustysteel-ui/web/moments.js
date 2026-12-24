@@ -38,7 +38,7 @@ function read(c) {
   const game = !m ? 'Other' : /^desktopcapture$/i.test(m[1]) ? 'Desktop' : m[1].replace(/[-_]+/g, ' ');
   return { date, game, label: c.title || `${game}, ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` };
 }
-export const megabytes = b => b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
+export const megabytes = b => b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} kB` : b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
 /// Lengths are a little short of the full second at times.
 export const clock = t => { const s = t + 0.01; return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 const midnights = d => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);

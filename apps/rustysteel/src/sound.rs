@@ -16,8 +16,9 @@ use rustysteel_common::{
 };
 use rustysteel_dsp::{
     chain::{surround_settings, Plan},
-    db, eq, head,
+    changer, db, eq, head, polish,
     preset::Preset,
+    studio::{self, Studio},
     surround::{Filters, Settings},
     voice,
 };
@@ -155,6 +156,43 @@ fn master(s: &config::Sound) -> f32 {
         return 0.0;
     }
     db(s.extra.clamp(-20.0, 20.0)) as f32
+}
+
+/// Id and name of every voice
+pub fn voices() -> Vec<(String, String)> {
+    changer::ALL.iter().map(|(id, name)| (id.to_string(), name.to_string())).collect()
+}
+
+pub fn voice_name(kind: &str) -> String {
+    let known = changer::ALL.iter().find(|v| v.0 == kind);
+    known.map_or("Custom", |v| v.1).into()
+}
+
+/// The voice that the user has chosen, `None` for the real one
+fn changed(v: &config::Voice) -> Option<changer::Settings> {
+    let part = |x: f32, most: f32| if x.is_finite() { x.clamp(-most, most) } else { 0.0 };
+    let kind = changer::Kind::from_id(&v.kind).unwrap_or(changer::Kind::Custom {
+        pitch: part(v.pitch, 12.0),
+        formant: part(v.formant, 8.0),
+    });
+    v.on.then_some(changer::Settings {
+        kind,
+        strength: part(v.strength, 1.0).max(0.0),
+    })
+}
+
+/// False for numbers that only a settings file edited by hand has. They would break the filters.
+fn sound_of(s: &Studio) -> bool {
+    let fine = |v: f64, from: f64, to: f64| (from..=to).contains(&v);
+    fine(s.highpass, 20.0, 300.0)
+        && fine(s.gain, 0.0, 30.0)
+        && s.bands.iter().all(|b| fine(b.hz, 20.0, 20_000.0) && fine(b.db, -20.0, 20.0) && fine(b.q, 0.1, 20.0))
+}
+
+/// What suits the voice in this recording
+pub fn analyse(tape: &[f32]) -> io::Result<serde_json::Value> {
+    let found = studio::analyse(tape).map_err(|p| io::Error::other(p.to_string()))?;
+    Ok(serde_json::to_value(found)?)
 }
 
 /// Linear gain of a sound that is in no channel, so that the master slider moves it too
@@ -467,6 +505,10 @@ pub struct Sound {
     /// Filters in use. The same settings give the same filters, so an equaliser change does not touch surround.
     filters: Vec<(Settings, Arc<Filters>)>,
     board: Board,
+    /// The microphone is recorded as it is, to find what suits the voice.
+    tuning: bool,
+    /// Why that found nothing
+    untuned: Option<String>,
     /// How loud the user wants the soundboard, before Master
     own: f32,
     /// How loud each channel is next to Master: its number, that part, and the volume it was given
@@ -484,6 +526,8 @@ impl Sound {
             keeper: None,
             filters: vec![],
             board: Board::default(),
+            tuning: false,
+            untuned: None,
             own: 0.0,
             shares: vec![],
         }
@@ -592,15 +636,7 @@ impl Sound {
             self.problem = Arc::new(Mutex::new(problem));
             self.keeper = Some(Keeper::start(&self.dir, config.with_aux, self.problem.clone()));
         }
-        let boost = if config.mic_boost.is_finite() {
-            config.mic_boost.clamp(0.0, 30.0)
-        } else {
-            0.0
-        };
-        let voice = voice::Plan {
-            gain: db(boost) as f32,
-            ..self.voice(&config.mic.preset)
-        };
+        let voice = self.own_voice(&config);
         match &self.mic {
             Some(m) => {
                 m.set_devices(inputs, outputs.clone());
@@ -655,6 +691,9 @@ impl Sound {
             bands: Plan::default().bands,
             gain: 1.0,
             echo: false,
+            changer: None,
+            polish: polish::Settings::OFF,
+            studio: None,
         };
         if id.is_empty() {
             return plain;
@@ -668,6 +707,68 @@ impl Sound {
         )
     }
 
+    /// The microphone with everything that the user has chosen for it
+    fn own_voice(&self, config: &config::Sound) -> voice::Plan {
+        let plan = self.voice(&config.mic.preset);
+        if self.tuning {
+            // The microphone itself, so that the taste of the preset does not count as a fault of it
+            return voice::Plan {
+                bands: Plan::default().bands,
+                ..plan
+            };
+        }
+        let s = &config.studio;
+        let boost = Some(config.mic_boost).filter(|b| b.is_finite()).unwrap_or_default();
+        voice::Plan {
+            gain: db(boost.clamp(0.0, 30.0)) as f32,
+            changer: changed(&config.voice),
+            polish: polish::Settings {
+                sharp: s.sharp,
+                plosive: s.plosive,
+                level: s.level,
+            },
+            studio: s.found.as_ref().filter(|_| s.on).and_then(|f| Studio::deserialize(f).ok()).filter(sound_of),
+            ..plan
+        }
+    }
+
+    /// Starts to record for `analyse`.
+    pub fn tune(&mut self, config: &config::Sound) -> io::Result<()> {
+        if self.mic.is_none() {
+            return Err(io::Error::other("the sound does not go through RustySteel"));
+        }
+        if self.tuning {
+            return Err(io::Error::other("your voice is being recorded already"));
+        }
+        (self.tuning, self.untuned) = (true, None);
+        let plan = self.own_voice(config);
+        if let Some(m) = &self.mic {
+            m.set(plan);
+            m.test(Test::Recording);
+        }
+        Ok(())
+    }
+
+    /// The recording for that still goes on.
+    pub fn tuning(&self) -> bool {
+        self.mic.as_ref().is_some_and(|m| m.stats().test == Test::Recording)
+    }
+
+    /// Ends the recording, and gives what is on it.
+    pub fn tuned(&mut self) -> io::Result<Vec<f32>> {
+        self.tuning = false;
+        let m = self.mic.as_ref().ok_or_else(|| io::Error::other("the sound was switched off"))?;
+        m.test(Test::Idle);
+        match m.stats().problem {
+            Some(p) => Err(io::Error::other(p)),
+            None => Ok(m.tape()),
+        }
+    }
+
+    pub fn untuned(&mut self, why: Option<String>) {
+        self.untuned = why;
+    }
+
     pub fn mic(&self, action: MicAction) -> io::Result<()> {
         let m = self
             .mic
@@ -679,6 +780,7 @@ impl Sound {
             MicAction::Stop => m.test(Test::Idle),
             MicAction::Listen => m.listen(true),
             MicAction::Deafen => m.listen(false),
+            MicAction::Tune => {} // needs the settings, see `App::tune`
         }
         Ok(())
     }
@@ -887,6 +989,8 @@ impl Sound {
                     playing: s.test == Test::Playing,
                     listening: m.listening(),
                     recorded: s.recorded,
+                    tuning: self.tuning,
+                    untuned: self.untuned.clone(),
                 }
             });
             ipc::Sound {

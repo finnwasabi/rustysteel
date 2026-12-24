@@ -50,6 +50,8 @@ const PREVIOUS_OUTPUT: usize = 91;
 /// Recording as a whole, and recording the desktop
 const RECORD: usize = 92;
 const DESKTOP: usize = 95;
+/// The voice changer
+const VOICE: usize = 96;
 /// From here on, the desktop and then each game profile
 const PROFILES: usize = 100;
 /// From here on, the key that stops all sounds and then each sound of the soundboard
@@ -243,6 +245,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let channel = wp.0 as u32 / 3;
                 match wp.0 % 3 {
                     _ if wp.0 == RECORD || wp.0 == DESKTOP => app.flip_recording(wp.0 == DESKTOP),
+                    _ if wp.0 == VOICE => app.flip_voice(),
                     _ if wp.0 >= SOUNDS => app.sound_key(wp.0 - SOUNDS),
                     _ if wp.0 >= PROFILES => profile(app, wp.0 - PROFILES),
                     // Away from the message loop: looking for devices can take a moment.
@@ -322,7 +325,7 @@ fn hotkeys(hwnd: HWND) {
             .map(|(n, c)| [(DEVICES + n * 2, c.next_output.clone()), (DEVICES + n * 2 + 1, c.previous_output.clone())]);
         let all = all
             .chain(devices.into_iter().flatten())
-            .chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output)]);
+            .chain([(NEXT_OUTPUT, c.next_output), (PREVIOUS_OUTPUT, c.previous_output), (VOICE, c.voice.key)]);
         let mut all: Vec<_> = all.chain(profiles.map(|(n, key)| (PROFILES + n, key))).collect();
         all.extend([(RECORD, capture.hotkey), (DESKTOP, capture.desktop_hotkey)]);
         let sounds = board.sounds.into_iter().map(|n| n.key);

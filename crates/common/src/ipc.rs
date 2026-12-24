@@ -173,6 +173,8 @@ pub enum Request {
         quiet: bool,
     },
     StopSounds,
+    /// Voices of the voice changer
+    Voices,
     /// What the soundboard plays
     Board,
 }
@@ -187,6 +189,8 @@ pub enum MicAction {
     /// Hear yourself, until `Deafen`
     Listen,
     Deafen,
+    /// Records the voice for up to 10 seconds, or until `Stop`, and finds the settings that suit it.
+    Tune,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -247,6 +251,10 @@ pub enum Response {
         profiles: usize,
         /// Presets that could not be read, and why
         skipped: Vec<String>,
+    },
+    /// Id and name of every voice of the voice changer
+    Voices {
+        voices: Vec<(String, String)>,
     },
     Board {
         /// Sounds that play, with how far they are from 0 to 1
@@ -351,6 +359,12 @@ pub struct Mic {
     pub listening: bool,
     /// Length of the test recording in seconds
     pub recorded: f32,
+    /// That recording is for `MicAction::Tune`.
+    #[serde(default)]
+    pub tuning: bool,
+    /// Why the last tuning found nothing
+    #[serde(default)]
+    pub untuned: Option<String>,
 }
 
 pub fn pipe_name() -> String {

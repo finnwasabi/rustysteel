@@ -195,6 +195,18 @@ export const question = ({ title, detail, action, bad, value }) => dialog('', cl
       make('button', { textContent: action, className: bad ? 'danger' : 'main', onclick: send }))].filter(Boolean);
 });
 
+/// Controls that belong to a setting follow it when it is changed elsewhere, but not while somebody moves them.
+export function follow(control, get) {
+  const old = control.oninput;
+  if (control.type === 'range') control.oninput = e => { control.held = Date.now(); old?.(e); };
+  onRefresh(() => {
+    const now = get(state.config);
+    if (control.type === 'checkbox') control.checked = now;
+    else if (Date.now() - (control.held || 0) > 600 && control.valueAsNumber !== now) control.set(now);
+  });
+  return control;
+}
+
 // Controls
 
 /// A slider whose colour starts at `zero`. `write` gives the text beside it, and where that is a number it can be typed too.
@@ -283,7 +295,7 @@ function hotkeys({ capture: r, sound: s, board: b }) {
   return [['saving a clip', r.save_hotkey], ['recording on or off', r.hotkey], ['the desktop on or off', r.desktop_hotkey], ['the microphone in clips', r.mic_hotkey],
     ['Master volume up', s.master_up], ['Master volume down', s.master_down], ['Master mute', s.master_mute], ['the next output device', s.next_output], ['the previous output device', s.previous_output],
     ...channels.flatMap(([name, c]) => [[`${name} volume up`, c.up], [`${name} volume down`, c.down], [`${name} mute`, c.mute], [`${name} next device`, c.next_output], [`${name} previous device`, c.previous_output]]),
-    ['stopping all sounds', b.stop_key], ...b.sounds.map(n => [`the sound ${n.name}`, n.key]),
+    ['the voice changer', s.voice.key], ['stopping all sounds', b.stop_key], ...b.sounds.map(n => [`the sound ${n.name}`, n.key]),
     ['the desktop preset', s.profiles.desktop_key], ...s.profiles.games.map(g => [`the preset of ${g.name}`, g.key])];
 }
 /// What has the key `keys` in these settings

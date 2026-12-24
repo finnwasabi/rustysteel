@@ -179,6 +179,11 @@ impl Mic {
         }
     }
 
+    /// The last recording
+    pub fn tape(&self) -> Vec<f32> {
+        lock(&self.shared.tape).clone()
+    }
+
     /// Sounds for this microphone. They only get anywhere while it is `used`.
     pub fn board(&self) -> &Queue {
         &self.shared.board

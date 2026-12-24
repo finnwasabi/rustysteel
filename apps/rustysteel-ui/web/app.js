@@ -43,7 +43,9 @@ $('bar').onmousedown = e => {
 onRefresh(() => {
   theme(['light', 'dark'].includes(state.config.general.theme) ? state.config.general.theme : '');
   const game = state.status.game;
-  $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), `Recording ${game}`] : []);
+  const voice = state.config.sound.voice.on && state.status.sound;
+  $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), `Recording ${game}`] : [],
+    ...voice ? [Object.assign(document.createElement('i'), { className: 'dot voice' }), 'Voice changer is on'] : []);
 });
 let clip;
 onRefresh(() => {
