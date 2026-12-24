@@ -1,7 +1,7 @@
 //! The programs that run now. Windows lists their numbers quickly, but their names only together with everything about every
 //! thread, so a name is looked up once and kept for as long as its number is there.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{hash_map::Entry, HashMap, HashSet},
     sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
@@ -49,9 +49,9 @@ impl Table {
         self.parents.retain(|p, _| here.contains(p));
         let mut refused = vec![];
         for pid in here {
-            if !self.names.contains_key(&pid) {
+            if let Entry::Vacant(e) = self.names.entry(pid) {
                 match path(pid) {
-                    Some(p) => _ = self.names.insert(pid, file(&p).to_string()),
+                    Some(p) => _ = e.insert(file(&p).to_string()),
                     None => refused.push(pid),
                 }
             }
