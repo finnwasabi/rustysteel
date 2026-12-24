@@ -142,6 +142,13 @@ struct Heard {
 
 const MEDIA: u32 = 4;
 const AUX: u32 = 5;
+/// Number, name and device of the channels
+const CHANNELS: [(u32, &str, &str); 4] = [
+    (1, "Game", "SteelSeries Sonar - Gaming"),
+    (3, "Chat", "SteelSeries Sonar - Chat"),
+    (MEDIA, "Media", "SteelSeries Sonar - Media"),
+    (AUX, "Aux", "SteelSeries Sonar - Aux"),
+];
 const SONAR: &str = "SteelSeriesSonar.exe";
 
 impl Heard {
@@ -153,15 +160,14 @@ impl Heard {
     /// The tracks of a clip beside the microphone. `game` is the number and the file of the program that is played.
     fn tracks(&self, cfg: &Capture, game: Option<(u32, &str)>, sonar: bool) -> Vec<(&'static str, audio::Source)> {
         let Some((pid, exe)) = game else {
-            // The programs play into the channels, and the mixer plays that again. Only one program can be left out, so it is
-            // the mixer, and then the chat is in the first track already.
-            return match (self.enabled, sonar) {
-                (true, _) => vec![("Game", audio::Source::Rest(vec!["rustysteel.exe".into()]))],
-                (_, true) => vec![("Game", audio::Source::Rest(vec![SONAR.into()]))],
-                _ => vec![
+            // The programs play into the channels, and the mixer plays that again. All of what is heard would have both.
+            return if self.enabled || sonar {
+                CHANNELS.map(|(_, name, device)| (name, audio::Source::Channel(device))).into()
+            } else {
+                vec![
                     ("Game", audio::Source::Rest(cfg.chat_apps.clone())),
                     ("Chat", audio::Source::Named(cfg.chat_apps.clone())),
-                ],
+                ]
             };
         };
         // A chat program on one of the other two channels is recorded there. A game is not, so then its channel is left out.
@@ -169,9 +175,8 @@ impl Heard {
         let chat = cfg.chat_apps.iter().filter(|c| other(c).is_none()).cloned().collect();
         let mut all = vec![("Game", audio::Source::Process(pid)), ("Chat", audio::Source::Named(chat))];
         if cfg.media {
-            let channels = [(MEDIA, "Media", "SteelSeries Sonar - Media"), (AUX, "Aux", "SteelSeries Sonar - Aux")];
-            let free = channels.into_iter().filter(|c| other(exe) != Some(c.0));
-            all.extend(free.map(|(_, name, device)| (name, audio::Source::Channel(device))));
+            let free = CHANNELS[2..].iter().filter(|c| other(exe) != Some(c.0));
+            all.extend(free.map(|(_, name, device)| (*name, audio::Source::Channel(device))));
         }
         all
     }
@@ -598,7 +603,7 @@ mod tests {
 
     #[test]
     fn no_sound_is_on_two_tracks() {
-        use audio::Source::{Named, Process, Rest};
+        use audio::Source::{Named, Process};
         let cfg = Capture {
             chat_apps: vec!["Discord.exe".into(), "ts3.exe".into()],
             media: true,
@@ -617,8 +622,10 @@ mod tests {
         assert_eq!(names(&moved), ["Game", "Chat", "Aux"]);
         assert_eq!(moved[1].1, Named(vec!["ts3.exe".into()]));
         // The desktop
-        assert_eq!(heard(&[], true).tracks(&cfg, None, true), [("Game", Rest(vec!["rustysteel.exe".into()]))]);
-        assert_eq!(heard(&[], false).tracks(&cfg, None, true), [("Game", Rest(vec![SONAR.into()]))]);
+        for all in [heard(&[], true).tracks(&cfg, None, false), heard(&[], false).tracks(&cfg, None, true)] {
+            assert_eq!(names(&all), ["Game", "Chat", "Media", "Aux"]);
+            assert_eq!(all[0].1, audio::Source::Channel("SteelSeries Sonar - Gaming"));
+        }
         assert_eq!(names(&heard(&[], false).tracks(&cfg, None, false)), ["Game", "Chat"]);
     }
 
