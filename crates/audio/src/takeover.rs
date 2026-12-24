@@ -4,7 +4,7 @@
 //! first. The file stays until everything is back, so a crash or a power cut in between can be repaired later.
 use crate::device;
 use rustysteel_common::log;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     ffi::c_void,
     fs, io,
@@ -27,6 +27,8 @@ pub const FILE: &str = "sonar-effects.json";
 const COPY: &str = "sonar-effects.copy.json";
 /// The channels that we play, and the default devices from before. Sonar hides its channels when GG is closed.
 const SHOWN: &str = "sonar-channels.json";
+/// Which defaults the user has given to a real device. Stays when the channels go, so that the next start leaves them alone.
+const OWN: &str = "own-defaults.json";
 /// The files and the effects change together, and more than one thread asks for that.
 static TURN: Mutex<()> = Mutex::new(());
 /// What Windows says about a device that it does not know (ERROR_NOT_FOUND)
@@ -76,6 +78,16 @@ impl Shown {
         self.defaults.iter().filter(|(f, r, _)| !now.contains(&(*f, *r, true)))
     }
 
+    /// Default devices from before the channels, the one for programs first
+    fn usual(&self, flow: EDataFlow) -> Vec<String> {
+        let of = |r: ERole| self.defaults.iter().find(|d| (d.0, d.1) == (flow.0, r.0));
+        [eMultimedia, eConsole, eCommunications]
+            .into_iter()
+            .filter_map(of)
+            .map(|d| d.2.clone())
+            .collect()
+    }
+
     /// Notes the default devices of now, `all` being the devices of that flow. Only a real one is worth coming back to.
     fn remember(&mut self, flow: EDataFlow, all: &[device::Device], now: Vec<(ERole, String)>) {
         for (role, id) in now {
@@ -89,6 +101,17 @@ impl Shown {
     fn write(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         rustysteel_common::write(&dir.join(SHOWN), &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Lets go of the channels, but not of what the user chose, and not of the channels in `left`: those are still on.
+    fn let_go(self, dir: &Path, left: Vec<String>) -> io::Result<()> {
+        if !self.own.is_empty() || dir.join(OWN).exists() {
+            rustysteel_common::write(&dir.join(OWN), &serde_json::to_vec(&self.own)?)?;
+        }
+        if left.is_empty() {
+            return fs::remove_file(dir.join(SHOWN));
+        }
+        Self { devices: left, ..self }.write(dir)
     }
 }
 
@@ -256,6 +279,22 @@ pub fn add_channel(name: &str) -> io::Result<()> {
     Ok(restore(&policy, &before)?)
 }
 
+/// Windows does not know this device any more.
+fn gone(device: &str) -> bool {
+    device::open(device).is_err_and(|e| e.code() == GONE)
+}
+
+/// The real default outputs and microphones, best first: those from before the channels, or else those of now. COM must be
+/// ready on this thread.
+pub fn before(dir: &Path) -> (Vec<String>, Vec<String>) {
+    let saved = shown(dir);
+    let of = |flow| match saved.usual(flow) {
+        ids if ids.is_empty() => defaults(flow).into_iter().map(|d| d.1).collect(),
+        ids => ids,
+    };
+    (of(eRender), of(eCapture))
+}
+
 fn turn() -> MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -353,21 +392,43 @@ fn make_default(policy: &Policy, own: &[(i32, i32)], main: &str, chat: &str, mic
     Ok(())
 }
 
+fn load<T: DeserializeOwned>(file: &Path) -> Option<T> {
+    serde_json::from_slice(&rustysteel_common::patiently(|| fs::read(file)).ok()?).ok()
+}
+
 fn shown(dir: &Path) -> Shown {
-    let read = rustysteel_common::patiently(|| fs::read(dir.join(SHOWN)));
-    read.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    load(&dir.join(SHOWN)).unwrap_or_else(|| Shown {
+        own: load(&dir.join(OWN)).unwrap_or_default(),
+        ..Shown::default()
+    })
+}
+
+/// Hides devices one by one. Returns how many went, and those that did not though they are still there.
+fn hide_all(devices: &[String], hide: impl Fn(&str) -> Result<()>, gone: impl Fn(&str) -> bool) -> (usize, Vec<String>) {
+    let (mut n, mut left) = (0, vec![]);
+    for id in devices {
+        match hide(id) {
+            Ok(()) => n += 1,
+            Err(e) => {
+                log!("cannot hide {id}: {e}");
+                if !gone(id) {
+                    left.push(id.clone());
+                }
+            }
+        }
+    }
+    (n, left)
 }
 
 /// Hides the channels that `show` knows, and brings back the default devices, except where the user has chosen a real one since.
 /// When GG runs again the channels are its own, and stay. COM must be ready on this thread.
 pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
     let _turn = turn();
-    let file = dir.join(SHOWN);
-    if !file.exists() {
+    if !dir.join(SHOWN).exists() {
         return Ok(0);
     }
     let saved = shown(dir);
-    let mut n = 0;
+    let (mut n, mut left) = (0, vec![]);
     if !gg {
         let policy = Policy::new()?;
         let mut now = vec![];
@@ -383,14 +444,10 @@ pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
                 log!("default device {id}: {e}");
             }
         }
-        for id in &saved.devices {
-            match policy.show(id, false) {
-                Ok(()) => n += 1,
-                Err(e) => log!("cannot hide {id}: {e}"),
-            }
-        }
+        (n, left) = hide_all(&saved.devices, |id| policy.show(id, false), gone);
     }
-    fs::remove_file(file)?;
+    // While some are left, the file stays, so that a repair tries again.
+    saved.let_go(dir, left)?;
     Ok(n)
 }
 
@@ -448,7 +505,7 @@ pub fn give_back(dir: &Path) -> io::Result<usize> {
     let mut saved = read(dir)?;
     // A new driver brings new devices, with their effects on.
     saved.retain(|e| {
-        let gone = device::open(&e.device).is_err_and(|x| x.code() == GONE);
+        let gone = gone(&e.device);
         if gone {
             log!("{} is not there any more", e.device);
         }
@@ -466,10 +523,9 @@ pub fn give_back(dir: &Path) -> io::Result<usize> {
             });
         }
     }
-    if saved.is_empty() {
-        return Ok(0);
+    if !saved.is_empty() {
+        change(&policy, &saved)?;
     }
-    change(&policy, &saved)?;
     for e in &saved {
         if policy.effect(&e.device)?.as_ref() != Some(&e.class) {
             return Err(io::Error::other(format!("the effect of {} did not come back", e.device)));
@@ -522,6 +578,61 @@ mod tests {
         let back = |now: &[_]| s.back(now).map(|d| d.2.clone()).collect::<Vec<_>>();
         assert_eq!(back(&[(0, 0, false), (0, 1, true), (1, 0, false)]), ["a", "c"]);
         assert_eq!(back(&[]), ["a", "b", "c"]); // on nothing at all
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rustysteel-takeover-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn what_the_user_chose_outlives_the_channels() {
+        let d = folder("own");
+        let with = |own| Shown { own, ..Shown::default() };
+        with(vec![(0, 1)]).write(&d).unwrap();
+        shown(&d).let_go(&d, vec![]).unwrap();
+        assert!(!taken(&d));
+        assert_eq!(shown(&d).own, [(0, 1)]);
+        // Back on the channels by hand, and then a quit
+        with(vec![]).write(&d).unwrap();
+        assert!(shown(&d).own.is_empty());
+        shown(&d).let_go(&d, vec![]).unwrap();
+        assert!(shown(&d).own.is_empty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_channel_that_stays_on_is_not_forgotten() {
+        let failed = || Err(windows::core::Error::from_hresult(HRESULT(-1)));
+        let all = ["fine", "busy", "gone"].map(String::from);
+        let (n, left) = hide_all(&all, |id| if id == "fine" { Ok(()) } else { failed() }, |id| id == "gone");
+        assert_eq!((n, &left[..]), (1, &all[1..2]));
+
+        let d = folder("left");
+        let s = Shown {
+            devices: all.into(),
+            defaults: vec![(0, 0, "speakers".into())],
+            ..Shown::default()
+        };
+        s.write(&d).unwrap();
+        s.let_go(&d, left).unwrap();
+        let now = shown(&d);
+        assert!(taken(&d) && now.devices == ["busy"] && now.defaults.len() == 1);
+        now.let_go(&d, vec![]).unwrap();
+        assert!(!taken(&d));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_device_from_before_the_channels() {
+        let s = Shown {
+            defaults: vec![(0, 2, "headset".into()), (1, 1, "mic".into()), (0, 1, "speakers".into())],
+            ..Shown::default()
+        };
+        assert_eq!(s.usual(eRender), ["speakers", "headset"]);
+        assert_eq!(s.usual(eCapture), ["mic"]);
     }
 
     #[test]
