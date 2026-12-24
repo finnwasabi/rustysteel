@@ -1,5 +1,5 @@
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
-import { ask, choose, dialog, fail, invoke, make, menu, once, readable, segments, square, text, toast } from './ui.js';
+import { ask, choose, dialog, fail, invoke, make, menu, once, readable, segments, square, text, toast, toggle } from './ui.js';
 import { address, clock, details, edit, library, megabytes, renew, show } from './moments.js';
 
 // Texts and pictures on a video
@@ -99,7 +99,15 @@ addEventListener('leave', once(async () => {
 }));
 
 const wantedName = c => (c.title || c.name).slice(0, 80);
-const MB = 1048576, SIZES = [['0', 'Original'], ['10', '10 MB'], ['25', '25 MB'], ['50', '50 MB'], ['100', '100 MB']];
+const MB = 1048576, SIZES = [['0', 'Original'], ['10', '10 MB'], ['20', '20 MB'], ['50', '50 MB'], ['100', '100 MB']];
+const FORMATS = [['sharper', 'Sharper'], ['everywhere', 'Plays everywhere']];
+const formats = JSON.parse(localStorage.formats || '{}');
+/// How a clip of a limited size is made for a place. Chosen once, it stays.
+const formatFor = place => formats[place] ?? (place === 'discord' ? 'sharper' : 'everywhere');
+const formatWords = { sharper: 'A better picture in the same size. Older iPhones and some other chats cannot play it.', everywhere: 'For older iPhones and chats other than Discord. The picture is softer.' };
+const formatChoice = (place, onchange) => segments('Format', FORMATS, formatFor(place), v => { formats[place] = v; localStorage.formats = JSON.stringify(formats); onchange(); });
+const isEven = () => localStorage.even !== '0';
+const evenChoice = onchange => make('label', { className: 'even', title: 'Makes every clip as loud as other videos. The original stays as it is.' }, toggle('Even loudness', isEven(), v => { localStorage.even = v ? '1' : '0'; onchange(); }), 'Even loudness');
 /// About how large the file gets
 const guess = (c, seconds) => { const e = c.edit || {}, long = (e.to || seconds) - (e.from || 0); return seconds ? c.size * long / seconds : c.size; };
 
@@ -128,14 +136,14 @@ export const exportClip = once(async (c, seconds) => {
   if (await unusable(c, seconds)) return;
   return dialog('', close => {
     let size = '0';
-    const about = text('dim');
-    const paint = () => { about.textContent = size === '0' ? `About ${megabytes(guess(c, seconds))}` : guess(c, seconds) > size * MB * 9 ? 'Long clips may lose a lot of quality at this size.' : `Not more than ${size} MB`; };
+    const about = make('div', { className: 'dim' }), format = make('div', {}, formatChoice('export', () => paint())), words = text('dim');
+    const paint = () => { format.hidden = words.hidden = size === '0'; words.textContent = formatWords[formatFor('export')]; about.textContent = size === '0' ? `About ${megabytes(guess(c, seconds))}` : guess(c, seconds) > size * MB * 9 ? 'Long clips may lose a lot of quality at this size.' : `Not more than ${size} MB`; };
     paint();
-    return [make('h2', { textContent: 'Export' }), make('p', { textContent: 'Saves the clip as you see it here, where you want it.' }), segments('File size', SIZES, size, v => { size = v; paint(); }), about,
+    return [make('h2', { textContent: 'Export' }), make('p', { textContent: 'Saves the clip as you see it here, where you want it.' }), segments('File size', SIZES, size, v => { size = v; paint(); }), about, format, words, evenChoice(() => {}),
       make('div', { className: 'buttons' }, make('button', { textContent: 'Cancel', onclick: () => close() }), make('button', { className: 'main', textContent: 'Export', onclick: () => close(size) }))];
   }).then(async size => {
     if (size === undefined) return;
-    const made = await run('Exporting', async () => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB }), 'export', wantedName(c));
+    const made = await run('Exporting', () => shareJob(c, size, formatFor('export')), 'export', wantedName(c));
     if (made) toast('Clip exported', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id })]);
   });
 });
@@ -144,7 +152,7 @@ export const exportClip = once(async (c, seconds) => {
 
 const SITES = {
   youtube: ['YouTube', 'Drag the clip into the upload page.'],
-  discord: ['Discord', 'Drag the clip into any chat, or paste it with Ctrl+V.', '10'],
+  discord: ['Discord', 'Drag the clip into any chat, or paste it with Ctrl+V.', '20'],
   tiktok: ['TikTok', 'Drag the clip into the upload page of TikTok Studio.'],
   x: ['X', 'Drag the clip into your post or reply.'],
   facebook: ['Facebook', 'Drag the clip into a new post or a comment.'],
@@ -220,14 +228,14 @@ const limit = v => Math.max(0, Math.min(1, v));
 
 /// How many sound tracks a clip has. Other programs and sites play only the first one. Nothing for a file that cannot be exported.
 const soundsOf = c => invoke('clip_tracks', { id: c.id }).then(t => t.sounds.length, () => undefined);
-const shareJob = async (c, size) => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB });
+const shareJob = async (c, size, format) => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB, format: size === '0' ? 'everywhere' : format, even: isEven() });
 /// Drags a clip out of the library. One with several sound tracks is given as the file that was prepared of it, if there is one.
 export const grabClip = c => async e => {
   e.preventDefault();
   const box = e.currentTarget.closest('.clip').querySelector('.shot');
   // Asked for while the card is already in the hand, or it would come late.
   try {
-    const apart = await soundsOf(c) > 1, made = apart && await invoke('prepared', { job: await shareJob(c, 0) });
+    const apart = await soundsOf(c) > 1, made = apart && await invoke('prepared', { job: await shareJob(c, '0') });
     if (await carry(e, box, made ? made.id : c.id, box.querySelector('img'), c.label, megabytes(made ? made.bytes : c.size)) && apart && !made) toast('The clip has its sounds apart', 'Most programs play only the first one, the game. Share the clip to get a file with all of them.');
   } catch (err) { fail('The clip cannot be dragged')(err); }
 };
@@ -244,16 +252,16 @@ function leaning(card) {
 
 export const share = once(async (c, seconds) => {
   if (await unusable(c, seconds)) return;
-  const whole = !(await soundsOf(c) > 1);
+  const sounds = await soundsOf(c), whole = !(sounds > 1);
   let site = localStorage.site in SITES ? localStorage.site : 'discord';
   const ready = {}, sizes = {}, failed = {};
-  let open = true, job; // the size that is being prepared, and the promise of it
+  let open = true, job; // what is being prepared, and the promise of it
   const answer = dialog('share', close => {
     const list = make('div', { className: 'sites', role: 'group', ariaLabel: 'Where to' }, ...Object.entries(SITES).map(([k, [name]]) => make('button', { icon: k, data: { site: k }, onclick: () => { localStorage.site = site = k; paint(); } }, name)));
     const img = make('img', { crossOrigin: 'anonymous', src: address('thumb', c.id), alt: '', draggable: false, onerror: noPicture }), size = text('dim number'), state = make('output'), bar = make('progress', { max: 1, value: 0, ariaLabel: 'Preparing the clip' });
     const card = make('div', { className: 'print' }, make('div', { className: 'photo' }, img, make('time', { textContent: clock((c.edit?.to || seconds) - (c.edit?.from || 0)) }), make('div', { className: 'wait' }, state, bar)), make('footer', {}, text('cut', c.label), size));
-    const slot = make('div', { className: 'place' }, card), how = text('how'), sizing = make('div'), buttons = make('div', { className: 'buttons' });
-    const now = () => sizes[site] ?? SITES[site][2] ?? '0', file = s => ready[s] || (s === '0' && whole && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
+    const slot = make('div', { className: 'place' }, card), how = text('how'), sizing = make('div'), choices = make('div', { className: 'choices' }), buttons = make('div', { className: 'buttons' });
+    const now = () => sizes[site] ?? SITES[site][2] ?? '0', key = () => `${now()} ${now() === '0' ? '' : formatFor(site)} ${isEven()}`, file = () => ready[key()] || (now() === '0' && whole && !(sounds && isEven()) && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
     leaning(card);
     const given = async () => {
       await edit(c, { shared: site });
@@ -261,7 +269,7 @@ export const share = once(async (c, seconds) => {
     };
     card.ondragstart = async e => {
       e.preventDefault();
-      const f = file(now());
+      const f = file();
       if (!f) return;
       card.onpointerleave();
       slot.classList.add('out');
@@ -277,36 +285,40 @@ export const share = once(async (c, seconds) => {
     };
     /// Makes the file for the chosen place without being asked. That takes a moment at the most in the original size.
     async function prepare() {
-      const s = now();
-      if (file(s) || failed[s] || !open) return;
+      const s = now(), k = key(), format = formatFor(site);
+      if (file() || failed[k] || !open) return;
       if (job) {
-        if (job.size !== s && !job.stopped) { job.stopped = true; if (job.runs) invoke('stop_export'); }
+        if (job.key !== k && !job.stopped) { job.stopped = true; if (job.runs) invoke('stop_export'); }
         return; // and again when that has ended
       }
-      const mine = job = { size: s };
+      const mine = job = { key: k };
       paint();
       try {
         // A clip from before may still be on its way, even this one.
         await idle();
         if (!open) return;
-        ready[s] = await invoke('prepared', { job: await shareJob(c, s) }).catch(() => {}) || undefined;
+        ready[k] = await invoke('prepared', { job: await shareJob(c, s, format) }).catch(() => {}) || undefined;
         await idle();
         mine.runs = true;
         progress();
-        ready[s] ||= !mine.stopped && open && await run('Preparing the clip', () => shareJob(c, s), 'share', wantedName(c), v => { mine.done = v; progress(); if (mine.stopped) invoke('stop_export'); /* the first one may have come before the work began */ });
-        if (!ready[s] && !mine.stopped && open) failed[s] = true;
-      } catch (e) { failed[s] = readable(e); }
+        ready[k] ||= !mine.stopped && open && await run('Preparing the clip', () => shareJob(c, s, format), 'share', wantedName(c), v => { mine.done = v; progress(); if (mine.stopped) invoke('stop_export'); /* the first one may have come before the work began */ });
+        if (!ready[k] && !mine.stopped && open) failed[k] = true;
+      } catch (e) { failed[k] = readable(e); }
       job = undefined;
-      const made = ready[s];
+      const made = ready[k];
       if (!open) return made && toast('Clip ready to share', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id }).catch(fail('Folder not opened'))]);
       paint();
     }
-    const progress = () => { const v = job?.size === now() ? job.done || 0 : 0; bar.value = v; state.textContent = running && !job?.runs ? 'Another clip comes first' : `Preparing ${Math.round(v * 100)}%`; };
-    let segment;
+    const progress = () => { const v = job?.key === key() ? job.done || 0 : 0; bar.value = v; state.textContent = running && !job?.runs ? 'Another clip comes first' : `Preparing ${Math.round(v * 100)}%`; };
+    let segment, limited;
+    const hint = text('dim');
     function paint() {
-      const [name, words] = SITES[site], s = now(), f = file(s), bad = !f && failed[s];
+      const [name, words] = SITES[site], s = now(), k = key(), f = file(), bad = !f && failed[k];
       for (const b of list.children) b.ariaPressed = b.dataset.site === site;
       if (segment !== site) sizing.replaceChildren(segments('File size', SIZES, s, v => { sizes[site] = v; paint(); }));
+      if (segment !== site || limited !== (s !== '0')) choices.replaceChildren(...s === '0' ? [] : [formatChoice(site, paint)], evenChoice(paint), hint);
+      hint.textContent = s === '0' ? '' : formatWords[formatFor(site)];
+      limited = s !== '0';
       segment = site;
       card.draggable = !!f;
       card.classList.toggle('waits', !f);
@@ -315,15 +327,15 @@ export const share = once(async (c, seconds) => {
       progress();
       if (bad) state.textContent = 'Not ready';
       how.textContent = bad ? (bad === true ? 'The file could not be made.' : bad) : words;
-      buttons.replaceChildren(...bad ? [make('button', { className: 'main', onclick: () => { delete failed[s]; prepare(); } }, 'Try again')] : [
+      buttons.replaceChildren(...bad ? [make('button', { className: 'main', onclick: () => { delete failed[k]; prepare(); } }, 'Try again')] : [
         make('button', { icon: 'folder', disabled: !f, onclick: () => invoke('reveal_clip', { id: f.id }).catch(fail('Folder not opened')) }, 'Show in folder'),
         make('button', { icon: 'copy', className: site === 'discord' ? 'main' : '', disabled: !f, onclick: () => invoke('copy_clip', { id: f.id }).then(() => { toast('Clip copied', 'Paste it with Ctrl+V.'); given(); }, fail('Not copied')) }, 'Copy file'),
         site !== 'discord' && make('button', { className: 'main', icon: 'leave', disabled: !f, onclick: () => { invoke('reveal_clip', { id: f.id }); invoke('open_site', { site }).then(given, fail('Page not opened')); } }, `Open ${name}`),
       ].filter(Boolean));
-      if (!f && !bad && (!job || job.size !== s)) prepare();
+      if (!f && !bad && (!job || job.key !== k)) prepare();
     }
     paint();
-    return [make('header', {}, make('h2', { textContent: 'Share your clip' }), square('close', 'Close', () => close())), list, make('div', { className: 'stage' }, slot, how), make('div', { className: 'foot' }, sizing, buttons)];
+    return [make('header', {}, make('h2', { textContent: 'Share your clip' }), square('close', 'Close', () => close())), list, make('div', { className: 'stage' }, slot, how), make('div', { className: 'foot' }, sizing, choices, buttons)];
   });
   answer.then(() => { open = false; });
   return answer;

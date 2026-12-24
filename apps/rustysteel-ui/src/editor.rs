@@ -60,6 +60,14 @@ pub fn peaks(path: &Path, track: usize) -> io::Result<Vec<u8>> {
     sound::peaks(&clip, track, BAR)
 }
 
+/// How loud each sound track is between two times in seconds, in LUFS. `to` 0 means the end.
+pub fn loudness(path: &Path, from: f64, to: f64) -> io::Result<Vec<Option<f64>>> {
+    let clip = Mp4::open(path)?;
+    let frame = |s: f64| (s * sound::RATE as f64) as i64;
+    let to = if to > 0.0 { frame(to) } else { i64::MAX };
+    apart(|| clip.sounds().map(|t| sound::loudness(&clip, t, frame(from), to)).collect())
+}
+
 /// Two seconds of a sound track: left and right in turn, 16 bit
 pub fn piece(path: &Path, track: usize, number: i64) -> io::Result<Vec<u8>> {
     rustysteel_media::start()?;

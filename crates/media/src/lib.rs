@@ -1,5 +1,6 @@
 //! Pictures and sound of clips: hardware encoding, MP4 files, and everything the clip editor does with them.
 pub mod amf;
+pub mod av1;
 pub mod export;
 pub mod gpu;
 pub mod h264;

@@ -3,6 +3,7 @@ use crate::{
     mf::{self, Packet},
     mp4::{self, Mp4, Track, SECOND},
 };
+use rustysteel_dsp::loudness::Listener;
 use std::{io, mem::ManuallyDrop, path::Path, sync::Arc};
 use windows::{
     core::{Result, GUID},
@@ -491,6 +492,22 @@ pub fn peaks(clip: &Mp4, track: &Track, step: usize) -> io::Result<Vec<u8>> {
     }
     out.truncate((length as usize).div_ceil(step));
     Ok(out)
+}
+
+/// Loudness of a part of a track in LUFS, all of its pauses left out. `None` when nothing is heard.
+pub fn loudness(clip: &Mp4, track: &Track, from: i64, to: i64) -> io::Result<Option<f64>> {
+    let mut tape = Tape::new(track)?;
+    let mut heard = Listener::default();
+    let mut mix = vec![[0.0; 2]; BLOCK * 64];
+    let (mut at, to) = (from.max(0), to.min(tape.length()));
+    while at < to {
+        let n = (to - at).min(mix.len() as i64) as usize;
+        mix.fill([0.0; 2]);
+        tape.add(clip, at, &mut mix[..n], |_| 1.0)?;
+        heard.add(&mix[..n]);
+        at += n as i64;
+    }
+    Ok(heard.loudness())
 }
 
 /// The data of the encoder's packets with their number of frames, for a file

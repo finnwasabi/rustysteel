@@ -5,6 +5,7 @@ pub mod clean;
 pub mod eq;
 pub mod head;
 pub mod level;
+pub mod loudness;
 pub mod measure;
 mod net;
 pub mod polish;

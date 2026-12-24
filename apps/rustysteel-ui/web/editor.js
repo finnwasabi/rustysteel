@@ -9,6 +9,8 @@ import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, saveTri
 // The channels of the mixer, in its order. A clip has a sound track for each, so that every one can be made louder, quieter or silent.
 const NAMES = { game: 'Game', chat: 'Chat', media: 'Media', aux: 'Aux', mic: 'Mic', mix: 'Sound' }, ORDER = Object.keys(NAMES);
 const kind = (name, i) => ({ game: 'game', chat: 'chat', media: 'media', aux: 'aux', mic: 'mic', microphone: 'mic', sound: 'mix' })[name.toLowerCase()] || ['game', 'chat', 'mic', 'media', 'aux'][i];
+// What is said should lie this many dB over the game. A voice quieter than FAINT is only the noise of the room.
+const VOICES = ['chat', 'mic'], ABOVE = 4, FAINT = -45;
 const percent = v => `${Math.round(v * 100)}%`;
 const limit = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -178,6 +180,23 @@ export async function play(c) {
     make('div', { className: 'looks' }, ...Object.entries(STYLES).map(([style, s]) => { const b = make('button', { ariaLabel: s.name, title: s.name }, drawText(make('canvas'), { text: 'Text', style }, style === 'loud' ? 64 : style === 'box' ? 34 : 44)); b.onclick = () => { b.closest('.pop').hidePopover(); add({ text: 'Text', style, size: s.size }); setTimeout(() => words.querySelector('textarea')?.select(), 50); }; return b; })),
     make('button', { icon: 'picture', onclick: ev => { ev.target.closest('.pop').hidePopover(); file.click(); } }, 'Picture or GIF from a file')) }, 'Add texts');
 
+  /// Brings the voices to where they are heard well over the game. A volume that the user has chosen stays.
+  async function balance() {
+    const levels = await invoke('clip_loudness', { id: c.id, from: e.from, to: e.to }), names = info.sounds.map(kind), game = names.indexOf('game');
+    if (closed) return;
+    const goal = !e.muted[game] && levels[game] !== null && levels[game] + 20 * Math.log10(e.gains[game] ?? 1) + ABOVE, set = {};
+    names.forEach((n, i) => {
+      if (!VOICES.includes(n) || e.gains[i] != null || e.muted[i] || levels[i] === null || levels[i] < FAINT || !Number.isFinite(goal) || Math.abs(goal - levels[i]) < 1) return;
+      set[i] = limit(Math.round(10 ** ((goal - levels[i]) / 20) * 100) / 100, 0.1, 2);
+    });
+    const done = Object.entries(set);
+    if (!done.length) return toast('Nothing to balance', 'The voices fit the game, or you have set their volumes yourself.');
+    const put = f => { done.forEach(f); rows(); changed(); };
+    put(([i, v]) => { e.gains[i] = v; });
+    toast('Voices balanced', `${done.map(([i, v]) => `${NAMES[names[i]]} ${percent(v)}`).join(', ')}.`, false, ['Undo', () => { if (!closed) put(([i, v]) => { if (e.gains[i] === v) delete e.gains[i]; }); }]);
+  }
+  const balancing = make('button', { icon: 'mic', title: 'Sets the volumes of the voices to fit the game', onclick: () => { balancing.disabled = true; balance().catch(fail('Not balanced')).finally(() => { balancing.disabled = false; }); } }, 'Balance voices');
+
   // The timeline
 
   const time = make('output'), whole = text('dim'), ruler = make('div', { className: 'ruler' }), head = make('i', { className: 'head' }), left = make('div', { className: 'names' }), lanes = make('div', { className: 'lanes' });
@@ -232,7 +251,7 @@ export async function play(c) {
         show();
         return box;
       }),
-      ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), adding, file].filter(Boolean));
+      ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), make('div', { className: 'adds' }, adding, names.some(n => n.channel === 'game') && names.some(n => VOICES.includes(n.channel)) && balancing), file].filter(Boolean));
     lanes.replaceChildren(ruler, ...marked ? [marks] : [], make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
       ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i])),
       ...e.items.map(i => {
