@@ -313,6 +313,7 @@ main > section { --wide: 100%; height: 100%; overflow: hidden auto; padding: 24p
 .tone { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin: 20px 0 0 60px; padding-top: 20px; border-top: 1px solid var(--line); }
 .slide { display: flex; align-items: center; gap: 14px; }
 .slide output { width: 60px; text-align: right; }
+.panel output input.typed, output input.typed { width: 52px; min-width: 0; height: 24px; padding: 0 6px; text-align: right; }
 .space { display: grid; grid-template-columns: 236px 1fr; gap: 40px; align-items: center; }
 .ring { position: relative; width: 236px; height: 236px; border-radius: 50%; border: 1px solid var(--line); background: radial-gradient(closest-side, var(--well) 38%, transparent 38.5% 70%, transparent 0), var(--raised); }
 .ring > svg { position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; fill: var(--ink); }

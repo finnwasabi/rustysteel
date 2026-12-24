@@ -170,12 +170,24 @@ pub fn list(dir: &Path, channel: u32) -> io::Result<Vec<(String, Stored)>> {
     Ok(all)
 }
 
+/// The same settings? The window writes `0` where Sonar has `0.0`.
+fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Number, Object};
+    match (a, b) {
+        (Number(a), Number(b)) => a.as_f64() == b.as_f64(),
+        (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+        (Object(a), Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same(a, b))),
+        _ => a == b,
+    }
+}
+
 /// Stores changed settings, after checking that they can be used.
 pub fn save(dir: &Path, id: &str, data: serde_json::Value) -> io::Result<()> {
     Preset::deserialize(&data)?;
     let mut stored = read(dir, id)?;
     let old = std::mem::replace(&mut stored.data, data);
-    stored.original.get_or_insert(old);
+    // Changed back by hand is not changed.
+    stored.original = Some(stored.original.unwrap_or(old)).filter(|o| !same(o, &stored.data));
     write(dir, id, &stored)
 }
 
@@ -355,6 +367,34 @@ pub fn import(database: &Path, dir: &Path) -> io::Result<Imported> {
     Ok(out)
 }
 
+/// Outputs and microphones that Sonar was told never to use by itself. It keeps a list for each channel and we have one for all,
+/// so only what is on all of them counts. Aux is left out, because most people never add it.
+pub fn excluded(database: &Path) -> io::Result<(Vec<String>, Vec<String>)> {
+    #[derive(Deserialize)]
+    struct List {
+        devices: Vec<String>,
+    }
+    let read = || -> rusqlite::Result<_> {
+        let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let mut q = db.prepare("select value from key_value where key = ?1")?;
+        let mut list = |channel: &str| -> rusqlite::Result<Vec<String>> {
+            let mut rows = q.query([format!("{channel}_FALLBACK_EXCLUDED_DEVICES")])?;
+            let text: Option<String> = rows.next()?.map(|r| r.get(0)).transpose()?;
+            Ok(text.and_then(|t| serde_json::from_str::<List>(&t).ok()).map_or(vec![], |l| l.devices))
+        };
+        let (mut outputs, chat, media) = (list("GAME")?, list("CHAT_RENDER")?, list("MEDIA")?);
+        outputs.retain(|d| chat.contains(d) && media.contains(d));
+        Ok((outputs, list("CHAT_CAPTURE")?))
+    };
+    read().map_err(|e| io::Error::other(format!("{}: {e}", database.display())))
+}
+
+/// True when presets were copied from Sonar before
+pub fn imported(dir: &Path) -> bool {
+    let own = |f: fs::DirEntry| f.file_name().to_string_lossy().starts_with("own-");
+    fs::read_dir(dir).is_ok_and(|all| all.flatten().any(|f| !own(f)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,6 +459,44 @@ mod tests {
         assert_eq!(import(&database, &dir).unwrap().new, 0);
         assert_eq!(load(&dir, "aa-1").unwrap().equalizer().bands()[0].gain, 2.0);
         drop(db);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn only_devices_that_no_channel_uses_are_excluded() {
+        let d = folder("excluded");
+        let database = d.join("sonar.db");
+        assert!(excluded(&database).is_err() && !database.exists());
+        let db = Connection::open(&database).unwrap();
+        db.execute_batch(
+            r#"create table key_value (key text, value text);
+               insert into key_value values ('GAME_FALLBACK_EXCLUDED_DEVICES', '{"devices":["pad","tv"]}'),
+                                            ('CHAT_RENDER_FALLBACK_EXCLUDED_DEVICES', '{"devices":["pad"]}'),
+                                            ('MEDIA_FALLBACK_EXCLUDED_DEVICES', '{"devices":["tv","pad"]}'),
+                                            ('CHAT_CAPTURE_FALLBACK_EXCLUDED_DEVICES', '{"devices":["pad mic"]}');"#,
+        )
+        .unwrap();
+        assert_eq!(excluded(&database).unwrap(), (vec!["pad".into()], vec!["pad mic".into()]));
+        db.execute("delete from key_value where key like 'MEDIA%' or key like '%CAPTURE%'", [])
+            .unwrap();
+        assert_eq!(excluded(&database).unwrap(), (vec![], vec![]));
+        drop(db);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_preset_that_was_changed_back_is_not_changed() {
+        let d = folder("back");
+        let value = |g: &str| serde_json::from_str::<serde_json::Value>(&voice(1.5).replace("1.5", g)).unwrap();
+        assert!(!imported(&d));
+        let id = add(&d, "Mine", MIC, value("0.0")).unwrap();
+        assert!(!imported(&d));
+        save(&d, &id, value("2.5")).unwrap();
+        assert!(read(&d, &id).unwrap().original.is_some());
+        save(&d, &id, value("0")).unwrap();
+        assert_eq!(read(&d, &id).unwrap().original, None);
+        write(&d, "aa-1", &read(&d, &id).unwrap()).unwrap();
+        assert!(imported(&d));
         fs::remove_dir_all(d).unwrap();
     }
 

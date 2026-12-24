@@ -13,12 +13,13 @@ export async function show() {
 
 export const devices = () => ask({ type: 'outputs' });
 /// Every device that is there, in the order in which they are used
-export const ordered = all => {
-  const { outputs } = state.config.sound, at = d => (outputs.indexOf(d[0]) + 1) || Infinity;
+export const ordered = (all, wanted = state.config.sound.outputs) => {
+  const at = d => (wanted.indexOf(d[0]) + 1) || Infinity;
   return all.toSorted((a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0);
 };
 /// Puts a device first, or all of them in a new order. Devices that are unplugged keep their place behind.
-export const prefer = (...ids) => change(c => { c.sound.outputs = [...ids, ...c.sound.outputs.filter(o => !ids.includes(o))]; });
+const put = (key, ids) => change(c => { c.sound[key] = [...ids, ...c.sound[key].filter(o => !ids.includes(o))]; });
+export const prefer = (...ids) => put('outputs', ids);
 export async function importSonar() {
   try {
     const r = await ask({ type: 'import_sonar' });
@@ -91,15 +92,13 @@ function draw() {
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
   const key = (title, name) => row(title, '', hotkey(title, () => state.config.sound[name], (c, v) => { c.sound[name] = v; }));
-  const all = ordered(outputs);
-  const move = (i, step) => { const ids = all.map(d => d[0]); [ids[i], ids[i + step]] = [ids[i + step], ids[i]]; prefer(...ids); };
-  const device = ([id, name], i) => {
-    const out = s.excluded.includes(id), arrow = (icon, label, step) => { const b = square(icon, `${label} ${name}`, () => move(i, step)); b.disabled = !all[i + step]; return b; };
+  /// `wanted` and `unwanted` are the settings with the order and with the devices that are switched off.
+  const order = (found, wanted, unwanted) => make('ol', { className: 'order' }, ...ordered(found, s[wanted]).map(([id, name], i, all) => {
+    const move = (i, step) => { const ids = all.map(d => d[0]); [ids[i], ids[i + step]] = [ids[i + step], ids[i]]; put(wanted, ids); };
+    const out = s[unwanted].includes(id), arrow = (icon, label, step) => { const b = square(icon, `${label} ${name}`, () => move(i, step)); b.disabled = !all[i + step]; return b; };
     return make('li', { className: out ? 'out' : '' }, make('span', { className: 'cut', textContent: name, title: name }), arrow('up', 'Move up', -1), arrow('down', 'Move down', 1),
-      toggle(`Use ${name}`, !out, v => change(c => { c.sound.excluded = [...c.sound.excluded.filter(o => o !== id), ...v ? [] : [id]]; })));
-  };
-  const mic = s.inputs[0] || '', mics = [['', 'Any microphone'], ...inputs];
-  if (!mics.some(d => d[0] === mic)) mics.push([mic, 'Chosen microphone, not connected']);
+      toggle(`Use ${name}`, !out, v => change(c => { c.sound[unwanted] = [...c.sound[unwanted].filter(o => o !== id), ...v ? [] : [id]]; })));
+  }));
   const gain = slider({ least: -12, most: 12, step: 0.5, value: s.boost, zero: 0, label: 'Loudness', write: decibels, oninput: latest(set('sound', 'boost')) });
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
@@ -116,10 +115,10 @@ function draw() {
       row('Start with Windows', 'Runs quietly in the tray, so the volume knob and clips always work.', toggle('Start with Windows', general.start_with_windows, set('general', 'start_with_windows')))),
     group('Sound',
       row('Sound through RustySteel', s.enabled ? 'On. SteelSeries Sonar\'s own effect is off while this runs.' : 'Off. SteelSeries Sonar handles your sound.', toggle('Sound through RustySteel', s.enabled, v => { sound(v).then(show); })),
-      make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Output devices' }), make('p', { textContent: 'The first one that is connected plays. Switch off devices that you never want to use.' }), make('ol', { className: 'order' }, ...all.map(device)))),
-      row('Use the next device when one is unplugged', s.fallback ? '' : 'The sound waits until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
+      make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Output devices' }), make('p', { textContent: 'The first one that is connected plays. Switch off devices that you never want to use.' }), order(outputs, 'outputs', 'excluded'))),
+      make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Microphones' }), make('p', { textContent: 'The first one that is connected is used. Apps hear it as SteelSeries Sonar - Microphone, with the effects of the Mic channel.' }), order(inputs, 'inputs', 'excluded_inputs'))),
+      row('Use the next device when one is unplugged', s.fallback ? 'For the sound and the microphone.' : 'The sound and the microphone wait until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
       key('Next output device', 'next_output'), key('Previous output device', 'previous_output'),
-      row('Microphone', 'Apps hear it as SteelSeries Sonar - Microphone, with the effects of the Mic channel.', choose('Microphone', mics, mic, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); }))),
       row('Loudness', '+4.5 dB is as loud as Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),
       row('Head for spatial audio', 'Ears differ. Pick the one where sounds seem to come from outside your head.', choose('Head for spatial audio', heads.map(h => [h, h]), s.head, set('sound', 'head'))),
       row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from Sonar', icon: 'bring', onclick: importSonar }))),

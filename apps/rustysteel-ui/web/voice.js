@@ -11,13 +11,13 @@ export function voice(data, mic, panel, edited) {
     const s = slider({ least, most, step, value: from(data[key].value), label, write, oninput: v => { data[key].value = to(v); edited(); } });
     return make('label', { className: 'slide' }, text('', label), s, s.out);
   };
-  const box = (title, key, ...children) => {
-    const p = panel(title, flip(title, key, () => show()), ...children);
+  const box = (title, key, also, ...children) => {
+    const p = panel(title, flip(title, key, () => show()), [key, ...also], ...children);
     return [p, () => p.classList.toggle('off', !data[key].enabled)];
   };
 
   // The number in the preset is a share of 60 dB. Sonar's slider runs along the gain, so most of it is the strong end.
-  const [ai, aiShow] = box('AI noise cancelling', 'noiseCancelingState',
+  const [ai, aiShow] = box('AI noise cancelling', 'noiseCancelingState', mic ? ['acousticEchoCancelingState'] : [],
     make('p', { className: 'dim', textContent: mic ? 'Lets only your voice through. Adds about 10 ms of delay.' : 'Lets only the voices of the others through.' }),
     slide('Effect', 'noiseCancelingState', { most: 100, step: 1, write: v => `${v}%`, from: v => 100 * 10 ** (3 * v - 3), to: v => v ? Math.max(0, (60 + 20 * Math.log10(v / 100)) / 60) : 0 }),
     mic && make('div', { className: 'also' }, make('div', {}, make('h3', { textContent: 'Echo cancelling' }), make('p', { className: 'dim', textContent: 'For when you use speakers. Windows does this and takes some noise out too. Leave it off with a headset.' })),
@@ -29,14 +29,14 @@ export function voice(data, mic, panel, edited) {
   };
   const [steady, steadyShow] = one('Background noise', 'noiseReductionState'), [knock, knockShow] = one('Key presses and knocks', 'impactNoiseReductionState');
   const why = make('p', { className: 'dim why' });
-  const reduction = panel('Noise reduction', undefined, why, steady, knock);
+  const reduction = panel('Noise reduction', undefined, ['noiseReductionState', 'impactNoiseReductionState'], why, steady, knock);
 
-  const threshold = slide('Threshold', 'noiseGateState', { least: -60, most: -10, step: 0.5, write: decibels });
-  const [gate, gateShow] = box('Noise gate', 'noiseGateState',
+  const threshold = slide('Threshold', 'noiseGateState', { least: -60, most: -10, step: 0.1, write: decibels });
+  const [gate, gateShow] = box('Noise gate', 'noiseGateState', ['automaticNoiseGateState'],
     make('p', { className: 'dim', textContent: mic ? 'Silent until you talk.' : 'Silent until somebody talks.' }),
     make('label', { className: 'amount' }, flip('Automatic', 'automaticNoiseGateState', () => show()), text('', 'Automatic, follows the noise in the room')), threshold);
 
-  const [stabiliser, stabiliserShow] = box('Volume stabiliser', 'volumeStabilizerState',
+  const [stabiliser, stabiliserShow] = box('Volume stabiliser', 'volumeStabilizerState', [],
     make('p', { className: 'dim', textContent: 'Brings whispers and shouts closer to one level.' }), slide('Level', 'volumeStabilizerState'));
 
   const show = () => {
@@ -58,7 +58,7 @@ const act = action => ask({ type: 'mic', action }).catch(fail('Microphone test')
 export function check() {
   const device = make('div', { className: 'cut' });
   ask({ type: 'inputs' }).then(({ inputs }) => {
-    const now = state.config.sound.inputs[0] || '', all = [['', 'Any microphone'], ...inputs];
+    const now = state.config.sound.inputs[0] || '', all = [['', 'Any microphone'], ...inputs.filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now)];
     if (!all.some(d => d[0] === now)) all.push([now, 'Chosen microphone, not connected']);
     device.replaceChildren(choose('Microphone', all, now, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); })));
   }).catch(fail('Microphones not found'));

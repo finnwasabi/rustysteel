@@ -116,7 +116,7 @@ fn main() -> windows::core::Result<()> {
         while start.elapsed().as_secs_f64() < seconds {
             // After the app, as in real life. The driver adds 25 ms more when its other end is already running.
             if let Some(plan) = ours.clone().filter(|_| mic.is_none() && start.elapsed().as_secs_f64() > 0.3) {
-                let m = Mic::start(plan, vec![], Default::default());
+                let m = Mic::start(plan, Default::default(), Default::default());
                 m.run_beside_sonar();
                 mic = Some(m);
             }

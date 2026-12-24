@@ -277,7 +277,8 @@ impl App {
         });
         let changed = self.update(|config| {
             let s = &mut config.sound;
-            let all: Vec<_> = outputs.iter().map(|o| o.0.clone()).filter(|d| !s.excluded.contains(d)).collect();
+            let out = if mic { &s.excluded_inputs } else { &s.excluded };
+            let all: Vec<_> = outputs.iter().map(|o| o.0.clone()).filter(|d| !out.contains(d)).collect();
             let Some(new) = crate::sound::step(
                 &all,
                 &s.outputs,
@@ -489,6 +490,7 @@ impl App {
         let found = crate::sound::import(&self.dir)?;
         let games = crate::sound::quickset(&self.dir).map_err(|e| log!("QuickSet: {e}")).ok();
         let keys = crate::sound::hotkeys().map_err(|e| log!("hotkeys: {e}")).unwrap_or_default();
+        let exclusions = crate::sound::exclusions();
         let loudest = lock(&self.sound).loudest().ok().filter(|v| *v > 0.0);
         let mut profiles = 0;
         self.update(|config| {
@@ -508,6 +510,9 @@ impl App {
             if s.inputs.is_empty() {
                 s.inputs.extend(found.input);
             }
+            if let Some(e) = exclusions {
+                crate::sound::take_exclusions(s, e);
+            }
             if let (true, Some((games, desktop))) = (s.profiles.games.is_empty(), games) {
                 profiles = games.len();
                 s.profiles.games = games;
@@ -522,6 +527,21 @@ impl App {
             presets: found.new,
             skipped: found.skipped,
         })
+    }
+
+    /// For people who imported from Sonar before its excluded devices came along
+    pub fn take_exclusions(&self) {
+        if self.config().sound.exclusions_taken || !presets::imported(&self.dir.join("presets")) {
+            return;
+        }
+        let Some(found) = crate::sound::exclusions() else { return };
+        let taken = self.update(|c| {
+            crate::sound::take_exclusions(&mut c.sound, found);
+            Ok(())
+        });
+        if let Err(e) = taken {
+            log!("Sonar's excluded devices: {e}");
+        }
     }
 
     /// Turns the recording on or off, or that of the desktop, and says so on the screen.
@@ -701,6 +721,7 @@ impl App {
                 Request::Apps => tell(routes::apps()),
                 Request::RouteApp { exe, channel } => done(self.route(&exe, channel)),
                 Request::AddChannel { channel } => done(self.add_channel(channel)),
+                Request::SetDefaults => done(lock(&self.sound).set_defaults()),
                 Request::InstallChannels => done(self.install_channels()),
                 Request::TestSpeakers { channel } => done(self.test_speakers(channel)),
                 Request::ImportSonar => tell(self.import_sonar()),

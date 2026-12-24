@@ -129,6 +129,8 @@ pub enum Request {
     AddChannel {
         channel: u32,
     },
+    /// Makes the channels the default devices of Windows, as Sonar does.
+    SetDefaults,
     /// Installs the driver of the channels from the copy that the app keeps. Windows asks for an administrator.
     InstallChannels,
     /// Plays a quiet test sound from one speaker after the other into a channel. `None` stops it.
@@ -197,6 +199,9 @@ pub enum Response {
     Preset {
         data: serde_json::Value,
         changed: bool,
+        /// The settings that it came with, when they were changed
+        #[serde(default)]
+        original: Option<serde_json::Value>,
         /// Gain in dB of the whole equaliser at `CURVE` frequencies from 20 Hz to 20 kHz, evenly spaced to the ear
         curve: Vec<f64>,
     },
@@ -293,6 +298,9 @@ pub struct Sound {
     pub underruns: u32,
     /// What went wrong when Sonar's effect was taken off
     pub problem: Option<String>,
+    /// Windows plays on a device that is not one of our channels, so programs go past us.
+    #[serde(default)]
+    pub elsewhere: bool,
     pub mic: Mic,
 }
 
