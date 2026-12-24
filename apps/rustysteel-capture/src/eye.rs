@@ -21,6 +21,8 @@ pub struct Look {
     pub time: i64,
     pub data: Vec<u8>,
     pub width: usize,
+    /// `View::soft`
+    pub soft: i32,
 }
 
 struct Way {
@@ -31,6 +33,7 @@ struct Way {
     /// Where the processor can read it
     copy: ID3D11Texture2D,
     width: u32,
+    soft: i32,
 }
 
 pub struct Eye {
@@ -43,8 +46,9 @@ pub struct Eye {
     waiting: Option<i64>,
 }
 
-/// The part of a game picture with the HUD at the top, from left of the middle to the right edge, and its width at 1080p
-fn part(all: RECT) -> (RECT, u32) {
+/// The part of a game picture with the HUD at the top, from left of the middle to the right edge, its width at 1080p, and the size of the
+/// HUD compared with 1080p
+fn part(all: RECT) -> (RECT, u32, f32) {
     let (w, h) = ((all.right - all.left) as f32, (all.bottom - all.top) as f32);
     let scale = (w / 1920.0).min(h / 1080.0);
     let left = (w / 2.0 - valorant::LEFT as f32 * scale).max(0.0);
@@ -53,7 +57,7 @@ fn part(all: RECT) -> (RECT, u32) {
         bottom: all.top + ((valorant::HEIGHT as f32 * scale).round() as i32).min(all.bottom - all.top),
         ..all
     };
-    (r, (((w - left) / scale) as u32) & !1)
+    (r, (((w - left) / scale) as u32) & !1, scale)
 }
 
 impl Eye {
@@ -92,6 +96,7 @@ impl Eye {
                 time,
                 data,
                 width: way.width as usize,
+                soft: way.soft,
             });
         }
         let now = clock::now();
@@ -99,7 +104,7 @@ impl Eye {
             return Ok(());
         }
         self.next = now + SECOND / valorant::RATE;
-        let (from, width) = part(image.part);
+        let (from, width, scale) = part(image.part);
         if self
             .way
             .as_ref()
@@ -118,6 +123,7 @@ impl Eye {
                 small: self.texture(width, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?,
                 copy: self.texture(width, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)?,
                 width,
+                soft: valorant::soft(scale),
             });
         }
         if let Some(way) = &self.way {
@@ -155,6 +161,7 @@ pub fn read(looks: &Receiver<Look>, tell: &Sender<Event>) {
             data: &l.data,
             stride: l.width * 4,
             width: l.width,
+            soft: l.soft,
         };
         for e in watch.look(l.time, &view.read()) {
             rustysteel_common::log!("{:?}", e.kind);
@@ -178,9 +185,9 @@ mod tests {
             })
         };
         let r = |left, right, bottom| RECT { left, top: 0, right, bottom };
-        assert_eq!(of(1920, 1080), (r(440, 1920, 330), 1480));
-        assert_eq!(of(2560, 1440), (r(587, 2560, 440), 1480));
-        assert_eq!(of(3440, 1440), (r(1027, 3440, 440), 1810));
-        assert_eq!(of(1440, 1080), (r(330, 1440, 248), 1480));
+        assert_eq!(of(1920, 1080), (r(440, 1920, 330), 1480, 1.0));
+        assert_eq!(of(2560, 1440), (r(587, 2560, 440), 1480, 4.0 / 3.0));
+        assert_eq!(of(3440, 1440), (r(1027, 3440, 440), 1810, 4.0 / 3.0));
+        assert_eq!(of(1440, 1080), (r(330, 1440, 248), 1480, 0.75));
     }
 }

@@ -104,6 +104,7 @@ fn kind(e: &Value, me: &str) -> Option<Kind> {
     let stolen = e["Stolen"].as_bool().unwrap_or(text("Stolen").eq_ignore_ascii_case("true"));
     match text("EventName") {
         "ChampionKill" if mine => Some(Kind::Kill),
+        "ChampionKill" if !me.is_empty() && plain(text("VictimName")) == plain(me) => Some(Kind::Death),
         "Multikill" if mine => Some(Kind::Kills(e["KillStreak"].as_u64()?.clamp(2, 5) as u8)),
         "DragonKill" if mine && stolen => Some(Kind::Steal("Dragon")),
         "BaronKill" if mine && stolen => Some(Kind::Steal("Baron")),
@@ -198,12 +199,13 @@ mod tests {
         .unwrap();
         let mut seen = 0;
         let kinds: Vec<_> = fresh(&all, &mut seen).into_iter().filter_map(|e| kind(e, "Me#EUW")).collect();
-        assert_eq!(kinds, [Kind::Kill, Kind::Kills(3), Kind::Steal("Baron"), Kind::Victory]);
+        assert_eq!(kinds, [Kind::Kill, Kind::Death, Kind::Kills(3), Kind::Steal("Baron"), Kind::Victory]);
         assert_eq!(seen, 6);
         assert!(fresh(&all, &mut seen).is_empty());
         assert!(fresh(&Value::Null, &mut seen).is_empty());
         // Without a name nobody is the player.
         assert_eq!(kind(&all["Events"][1], ""), None);
+        assert_eq!(kind(&all["Events"][2], ""), None);
     }
 
     /// Needs a stand-in for the game on port 2999 that adds an event later. Prints what it was told.

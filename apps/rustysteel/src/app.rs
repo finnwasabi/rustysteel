@@ -426,6 +426,7 @@ impl App {
                     first = false;
                 } else {
                     *lock(&self.playing) = None;
+                    first = true; // the game may be over when this is switched on again, and its preset still be in use
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
