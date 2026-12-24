@@ -2,8 +2,7 @@
 use crate::{
     autostart::{self, Rescue},
     children::Job,
-    keys,
-    moments,
+    keys, moments,
     overlay::{self, Note},
     routes,
     sound::{Gauges, Sound},

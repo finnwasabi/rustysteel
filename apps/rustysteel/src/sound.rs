@@ -313,13 +313,7 @@ impl Keeper {
         }
     }
 
-    fn watch(
-        dir: &Path,
-        stop: &AtomicBool,
-        aux: &AtomicBool,
-        problem: &Mutex<Option<String>>,
-        away: &AtomicBool,
-    ) -> windows::core::Result<()> {
+    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool, problem: &Mutex<Option<String>>, away: &AtomicBool) -> windows::core::Result<()> {
         let mut watch = device::Watch::new()?;
         let mut due = Due::default();
         let mut absence = Absence::default();

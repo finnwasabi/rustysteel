@@ -165,15 +165,15 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Where our own clips are
 pub fn folder(videos: &Path, config: &Capture) -> PathBuf {
-    chosen(videos, &config.clip_dir, "RustySteelGG")
+    or_usual(videos, &config.clip_dir, "RustySteelGG")
 }
 
 /// Where the clips of SteelSeries Moments are
 fn gg_folder(videos: &Path, config: &Capture) -> PathBuf {
-    chosen(videos, &config.gg_clip_dir, "SteelSeries Moments")
+    or_usual(videos, &config.gg_clip_dir, "SteelSeries Moments")
 }
 
-fn chosen(videos: &Path, dir: &str, usual: &str) -> PathBuf {
+fn or_usual(videos: &Path, dir: &str, usual: &str) -> PathBuf {
     if dir.is_empty() {
         videos.join(usual)
     } else {
