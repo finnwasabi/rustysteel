@@ -188,7 +188,12 @@ impl<const C: usize> Bank<C> {
 
     /// Goes on from where the bands before were. Starting from silence would ring, for longer than the fade in the bass.
     fn after(mut self, before: &Self) -> Self {
-        self.state = before.state;
+        for (i, z) in self.state.iter_mut().enumerate() {
+            // A band that does nothing has nothing to go on from. What it kept would come out as a thump once it is used again.
+            if self.sections[i].is_some() && before.sections[i].is_some() {
+                *z = before.state[i];
+            }
+        }
         self
     }
 
@@ -430,6 +435,23 @@ mod tests {
             let db = 20.0 * (worst / 0.25).log10();
             assert!(db < -78.0, "{hertz} Hz: {db} dB");
         }
+    }
+
+    #[test]
+    fn a_band_that_was_off_comes_back_without_its_old_sound() {
+        let on = [band(Kind::Peak, 60.0, 12.0, 0.707)];
+        let mut eq = Equalizer::<1>::new(&on, 48000.0);
+        let mut x: Vec<[f32; 1]> = (0..9600).map(|i| [(TAU * 60.0 * i as f64 / 48000.0).sin() as f32 * 0.5]).collect();
+        eq.process(&mut x[..4830]);
+        eq.set(&[]);
+        eq.process(&mut x[4830..]);
+        let mut silence = vec![[0.0]; 9600];
+        eq.process(&mut silence);
+        assert!(eq.at_rest());
+        eq.set(&on);
+        eq.process(&mut silence);
+        let peak = silence.iter().fold(0f32, |m, v| m.max(v[0].abs()));
+        assert_eq!(peak, 0.0, "a thump out of silence");
     }
 
     #[test]

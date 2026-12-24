@@ -50,6 +50,9 @@ impl Settings {
         }
         let amount = |a: preset::Amount| if a.enabled { a.value.clamp(0.0, 1.0) as f32 } else { 0.0 };
         let ai = p.noise_canceling_state;
+        if ai.enabled {
+            clean::warm(); // here and not on the audio thread
+        }
         Self {
             // Sonar's value is in units of 60 dB.
             clean: ai.enabled.then(|| db(-60.0 * ai.value.clamp(0.0, 1.0)) as f32),
@@ -132,7 +135,7 @@ impl<const N: usize> Voice<N> {
 
     /// True when sound passes unchanged.
     pub fn idle(&self) -> bool {
-        self.settings == Settings::OFF && self.cleaning == Cleaning::Off && self.fade == FADE && self.gate.open()
+        self.settings == Settings::OFF && self.cleaning == Cleaning::Off && self.fade == FADE && self.gate.open() && self.stabiliser.done()
     }
 
     /// Calls `out` with sound as it gets ready.
@@ -290,7 +293,6 @@ impl<const N: usize> Gater<N> {
 }
 
 /// Brings a voice that goes up and down in level closer to one level, `USUAL`.
-#[derive(Default)]
 struct Stabiliser<const N: usize> {
     follower: Follower<N>,
     square: f32,
@@ -304,7 +306,25 @@ struct Stabiliser<const N: usize> {
 /// Level in dB that stays as it is: a normal voice close to a microphone
 const USUAL: f32 = -20.0;
 
+impl<const N: usize> Default for Stabiliser<N> {
+    fn default() -> Self {
+        Self {
+            follower: Follower::default(),
+            square: 0.0,
+            gain: 0.0,
+            goal: 0.0,
+            linear: 1.0,
+            count: 0,
+        }
+    }
+}
+
 impl<const N: usize> Stabiliser<N> {
+    /// Faded back to no change
+    fn done(&self) -> bool {
+        self.gain == 0.0 && self.linear == 1.0
+    }
+
     fn process(&mut self, sound: &mut [[f32; N]], amount: f32) {
         if amount == 0.0 && self.gain.abs() < 0.01 {
             self.gain = 0.0;
@@ -529,6 +549,43 @@ mod tests {
         }
         let step = y.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0f32, f32::max);
         assert!(step < 0.3 * 0.13 * 1.1, "a jump of {step}");
+    }
+
+    /// A channel leaves out the voice effects while they do nothing.
+    #[test]
+    fn stabiliser_comes_and_goes_without_a_click() {
+        use crate::chain::{Chain, Plan};
+        let on = Plan {
+            voice: Settings {
+                stabilise: 1.0,
+                ..Settings::OFF
+            },
+            ..Plan::default()
+        };
+        for level in [0.02, 0.5] {
+            let mut c = Chain::new(&Plan::default(), 480);
+            let mut out = vec![];
+            for (n, x) in tone(level, 48_000 * 4 + 240).chunks(480).enumerate() {
+                match n {
+                    100 | 300 => c.set(&on),
+                    200 => c.set(&Plan::default()),
+                    _ => {}
+                }
+                let x: Vec<_> = x.iter().map(|v| [v[0], v[0], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).collect();
+                let mut y = vec![[0.0; 2]; x.len()];
+                c.process(&x, &mut y);
+                out.extend(y);
+            }
+            let top = out.iter().fold(0f32, |m, v| m.max(v[0].abs()));
+            let step = out.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0f32, f32::max);
+            assert!(step < top * 0.13 * 1.1, "{level}: a jump of {step}, the tone goes up to {top}");
+        }
+        let mut v = Voice::<1>::new(&on.voice);
+        v.process(&tone(0.02, 48_000), |_| {});
+        v.set(&Settings::OFF);
+        assert!(!v.idle());
+        v.process(&tone(0.02, 96_000), |_| {});
+        assert!(v.idle());
     }
 
     #[test]
