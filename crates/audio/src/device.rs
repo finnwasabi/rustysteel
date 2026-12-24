@@ -1,21 +1,23 @@
 //! Render endpoints: Sonar's virtual channels, and the real devices to play on.
 use windows::{
-    core::{implement, Interface, Result, HSTRING, PCWSTR, PWSTR},
+    core::{implement, Interface, Ref, Result, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
         Foundation::{CloseHandle, PROPERTYKEY},
         Media::Audio::{
-            eCapture, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow, ERole,
+            eCapture, eMultimedia, eRender, AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive, AudioSessionStateExpired,
+            EDataFlow, ERole,
             Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl, IAudioMeterInformation},
-            IAudioClient, IAudioClient3, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+            IAudioClient, IAudioClient3, IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl,
+            IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
             IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
         },
         System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
-        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
-    },
         System::SystemInformation::GetTickCount64,
-};
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
         System::WindowsProgramming::QueryUnbiasedInterruptTime,
+    },
+};
 
 use std::{
     cell::Cell,
@@ -439,25 +441,98 @@ pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
     Programs::new(id)?.list()
 }
 
-/// The programs of one device, kept open for whoever asks several times a second
-pub struct Programs(IAudioSessionManager2);
+#[implement(IAudioSessionNotification, IAudioSessionEvents)]
+struct Came(std::thread::Thread);
+
+impl IAudioSessionNotification_Impl for Came_Impl {
+    fn OnSessionCreated(&self, _: Ref<IAudioSessionControl>) -> Result<()> {
+        self.0.unpark();
+        Ok(())
+    }
+}
+
+/// Windows allows next to nothing in here, but waking a thread is fine.
+impl IAudioSessionEvents_Impl for Came_Impl {
+    fn OnStateChanged(&self, _: AudioSessionState) -> Result<()> {
+        self.0.unpark();
+        Ok(())
+    }
+    fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> Result<()> {
+        self.0.unpark();
+        Ok(())
+    }
+    fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnIconPathChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnSimpleVolumeChanged(&self, _: f32, _: BOOL, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnChannelVolumeChanged(&self, _: u32, _: *const f32, _: u32, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnGroupingParamChanged(&self, _: *const GUID, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The programs of one device, kept open for whoever asks again and again
+pub struct Programs {
+    all: IAudioSessionManager2,
+    bell: Option<(IAudioSessionNotification, IAudioSessionEvents)>,
+    /// Sessions that ring the bell when they start or stop, by the name that Windows gives each of them
+    heard: Vec<(String, IAudioSessionControl2)>,
+    /// One of them would not take the bell.
+    deaf: bool,
+}
 
 impl Programs {
     pub fn new(id: &str) -> Result<Self> {
         // SAFETY: plain COM calls on an interface that lives through this block.
-        unsafe { Ok(Self(open(id)?.Activate(CLSCTX_ALL, None)?)) }
+        let all = unsafe { open(id)?.Activate(CLSCTX_ALL, None)? };
+        Ok(Self {
+            all,
+            bell: None,
+            heard: vec![],
+            deaf: false,
+        })
+    }
+
+    /// Also wakes the thread that made it whenever a program comes, starts, stops or goes. That works from the first `list` on.
+    pub fn watched(id: &str) -> Result<Self> {
+        let mut this = Self::new(id)?;
+        let bell: IAudioSessionNotification = Came(std::thread::current()).into();
+        // SAFETY: `bell` is taken back when this value goes.
+        if unsafe { this.all.RegisterSessionNotification(&bell) }.is_ok() {
+            let events = bell.cast()?;
+            this.bell = Some((bell, events));
+        }
+        Ok(this)
+    }
+
+    /// Whether the thread is woken. Otherwise it has to look by itself.
+    pub fn wakes(&self) -> bool {
+        self.bell.is_some() && !self.deaf
     }
 
     /// See `sessions`.
-    pub fn list(&self) -> Result<Vec<(u32, bool)>> {
+    pub fn list(&mut self) -> Result<Vec<(u32, bool)>> {
+        self.deaf = false;
+        let mut here = vec![];
         // SAFETY: plain COM calls on interfaces that live through this block.
         unsafe {
-            let all = self.0.GetSessionEnumerator()?;
+            let all = self.all.GetSessionEnumerator()?;
             let mut out = vec![];
             for i in 0..all.GetCount()? {
                 let Ok(s) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else {
                     continue;
                 };
+                // Before the state is read, so that no change is missed in between.
+                if self.bell.is_some() {
+                    here.extend(self.hear(&s));
+                }
                 let state = s.GetState()?;
                 // The pid is 0 for the system sounds.
                 let pid = s.GetProcessId().unwrap_or_default();
@@ -465,7 +540,46 @@ impl Programs {
                     out.push((pid, state == AudioSessionStateActive));
                 }
             }
+            if let Some((_, events)) = &self.bell {
+                self.heard.retain(|(name, s)| {
+                    let stays = here.contains(name) && s.GetState().is_ok_and(|s| s != AudioSessionStateExpired);
+                    if !stays {
+                        let _ = s.UnregisterAudioSessionNotification(events);
+                    }
+                    stays
+                });
+            }
             Ok(out)
+        }
+    }
+
+    /// Hangs the bell on a session that has none yet, and returns its name.
+    fn hear(&mut self, s: &IAudioSessionControl2) -> Option<String> {
+        let (_, events) = self.bell.as_ref()?;
+        // SAFETY: the name is ours to free, and the bell is taken back before the session goes.
+        let hung = unsafe {
+            s.GetSessionInstanceIdentifier().map(|n| take(n)).and_then(|name| {
+                if !self.heard.iter().any(|(n, _)| *n == name) {
+                    s.RegisterAudioSessionNotification(events)?;
+                    self.heard.push((name.clone(), s.clone()));
+                }
+                Ok(name)
+            })
+        };
+        self.deaf |= hung.is_err();
+        hung.ok()
+    }
+}
+
+impl Drop for Programs {
+    fn drop(&mut self) {
+        let Some((bell, events)) = &self.bell else { return };
+        // SAFETY: all of them were registered here.
+        unsafe {
+            for (_, s) in &self.heard {
+                let _ = s.UnregisterAudioSessionNotification(events);
+            }
+            let _ = self.all.UnregisterSessionNotification(bell);
         }
     }
 }
@@ -511,6 +625,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn looks_again_now_and_then_and_after_a_sleep() {
+        let (mut s, start) = (Sweep::default(), Instant::now());
+        let slept = Duration::from_secs(7000); // before this program started
+        let mut due = |rung, slept, at| s.due(rung, slept, start + Duration::from_secs(at));
+        assert!(due(false, slept, 0));
+        assert!(!due(false, slept, 59) && due(false, slept, 61));
+        assert!(due(true, slept, 62) && !due(false, slept, 63));
+        // The clocks do not tick together.
+        assert!(!due(false, slept + Duration::from_millis(30), 64) && !due(false, slept, 65));
+        let slept = slept + Duration::from_secs(300);
+        assert!(due(false, slept, 400));
+        assert!(!due(false, slept, 409) && due(false, slept, 411));
+        assert!(due(false, slept, 455) && !due(false, slept, 480) && due(false, slept, 516));
+    }
+
+    #[test]
+    fn the_time_asleep_stands_still_while_awake() {
+        let before = slept();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(slept().abs_diff(before) < Duration::from_millis(100));
+    }
+
+    #[test]
     fn output_choice() {
         let d = |id: &str, adapter: &str| Device {
             id: id.into(),
@@ -541,26 +678,3 @@ mod tests {
         assert_eq!(id(&[], &[], true), Some("a"));
     }
 }
-    #[test]
-    fn looks_again_now_and_then_and_after_a_sleep() {
-        let (mut s, start) = (Sweep::default(), Instant::now());
-        let slept = Duration::from_secs(7000); // before this program started
-        let mut due = |rung, slept, at| s.due(rung, slept, start + Duration::from_secs(at));
-        assert!(due(false, slept, 0));
-        assert!(!due(false, slept, 59) && due(false, slept, 61));
-        assert!(due(true, slept, 62) && !due(false, slept, 63));
-        // The clocks do not tick together.
-        assert!(!due(false, slept + Duration::from_millis(30), 64) && !due(false, slept, 65));
-        let slept = slept + Duration::from_secs(300);
-        assert!(due(false, slept, 400));
-        assert!(!due(false, slept, 409) && due(false, slept, 411));
-        assert!(due(false, slept, 455) && !due(false, slept, 480) && due(false, slept, 516));
-    }
-
-    #[test]
-    fn the_time_asleep_stands_still_while_awake() {
-        let before = slept();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(slept().abs_diff(before) < Duration::from_millis(100));
-    }
-

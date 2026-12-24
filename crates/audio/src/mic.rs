@@ -36,10 +36,12 @@ use windows::{
 pub const NAME: &str = "SteelSeries Sonar - Microphone";
 /// Sonar writes into the virtual microphone too when an app records. Two voices at once would be no use to anybody.
 const OTHER: &str = "SteelSeriesSonar.exe";
-/// How often to look whether an app records
+/// How often to look whether an app records, when Windows does not tell
 const LOOK: Duration = Duration::from_millis(200);
-/// How long to trust an open device while waiting
-const FRESH: Duration = Duration::from_secs(5);
+/// The same when it does, in case it forgot to
+const SURE: Duration = Duration::from_secs(2);
+/// The same while the microphone runs, or cannot. Then only another device can be news.
+const STEADY: Duration = Duration::from_secs(1);
 /// Sound that comes this close to the last moment counts as lucky, see `Line::take`.
 const CLOSE: Duration = Duration::from_millis(2);
 /// How long before the last moment a piece is handed over. Goes up when the PC turns out to be too busy for it.
@@ -77,8 +79,6 @@ struct Shared {
     stop: AtomicBool,
     /// Ends the current session only
     reopen: AtomicBool,
-    /// Wakes the supervisor before its next look
-    hurry: AtomicBool,
     plan: Mutex<Option<Plan>>,
     fresh: AtomicBool,
     /// Run all the time, even while Sonar does. Only for measuring.
@@ -122,27 +122,35 @@ impl Mic {
         }
     }
 
+    /// Makes the supervisor look now.
+    fn wake(&self) {
+        if let Some(t) = &self.supervisor {
+            t.thread().unpark();
+        }
+    }
+
     pub fn set(&self, plan: Plan) {
         *lock(&self.shared.plan) = Some(plan);
         self.shared.fresh.store(true, Relaxed);
-        self.shared.hurry.store(true, Relaxed);
+        self.wake();
     }
 
     /// Only for measuring: an app hears the voice twice.
     pub fn run_beside_sonar(&self) {
         self.shared.beside.store(true, Relaxed);
+        self.wake();
     }
 
     pub fn set_devices(&self, inputs: Choice, outputs: Choice) {
         *lock(&self.shared.inputs) = inputs;
         *lock(&self.shared.outputs) = outputs;
-        self.shared.hurry.store(true, Relaxed);
+        self.wake();
     }
 
     /// Hear yourself, on the output device.
     pub fn listen(&self, on: bool) {
         self.shared.listen.store(on, Relaxed);
-        self.shared.hurry.store(true, Relaxed);
+        self.wake();
     }
 
     pub fn listening(&self) -> bool {
@@ -161,7 +169,7 @@ impl Mic {
                 *tape = Vec::with_capacity(TAPE * RATE as usize);
                 s.taped.store(0, Relaxed);
                 s.recording.store(true, Relaxed);
-                s.hurry.store(true, Relaxed);
+                self.wake();
             }
             Test::Playing => {
                 s.playing.store(true, Relaxed);
@@ -203,6 +211,7 @@ impl Drop for Mic {
         self.shared.stop.store(true, Relaxed);
         self.shared.playing.store(false, Relaxed);
         if let Some(t) = self.supervisor.take() {
+            t.thread().unpark();
             let _ = t.join();
         }
     }
@@ -221,25 +230,24 @@ struct Setup {
 }
 
 impl Setup {
-    /// `None` while nobody needs the microphone. `known` is the end that apps record from, kept by the caller: opening it
-    /// several times a second is most of the work.
-    fn find(shared: &Shared, known: &mut Option<(Programs, Instant)>) -> std::result::Result<Option<Self>, String> {
+    /// `None` while nobody needs the microphone. `known` is the end that apps record from, kept by the caller until
+    /// the devices change: it also tells when an app starts to record.
+    fn find(shared: &Shared, known: &mut Option<Programs>) -> std::result::Result<Option<Self>, String> {
         let text = |e: windows::core::Error| e.to_string();
         let ends = |all: &[Device]| all.iter().find(|d| d.is_virtual() && d.name == NAME).map(|d| d.id.clone());
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
         let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);
         if !used {
-            // A device that was taken out and came back may not say that this is the old one, so open it again some time.
-            let programs = match known.take_if(|(_, since)| since.elapsed() < FRESH) {
-                Some(k) => known.insert(k),
+            let programs = match known {
+                Some(k) => k,
                 None => {
                     let id = ends(&device::inputs().map_err(text)?).ok_or("the virtual microphone is not there")?;
-                    known.insert((Programs::new(&id).map_err(text)?, Instant::now()))
+                    known.insert(Programs::watched(&id).map_err(text)?)
                 }
             };
             // An error means that it has gone, so look for it again next time.
-            let apps = programs.0.list().map_err(|e| {
+            let apps = programs.list().map_err(|e| {
                 *known = None;
                 text(e)
             })?;
@@ -266,6 +274,23 @@ impl Setup {
     }
 }
 
+/// Keeps the microphone open for a moment after an app has stopped, because many stop and start again at once, and opening it
+/// takes a part of the first word.
+#[derive(Default)]
+struct Linger(Option<Instant>);
+
+impl Linger {
+    /// How long to go on without anybody who needs it, or `None` when that is over
+    fn on(&mut self, needed: bool, now: Instant) -> Option<Duration> {
+        if needed {
+            self.0 = None;
+            return Some(STEADY);
+        }
+        let since = *self.0.get_or_insert(now);
+        Some(STEADY.saturating_sub(now - since)).filter(|left| !left.is_zero())
+    }
+}
+
 /// Starts a session when somebody needs the microphone, and ends it after that.
 fn supervise(shared: &Arc<Shared>) {
     let _com = match Com::new() {
@@ -273,17 +298,32 @@ fn supervise(shared: &Arc<Shared>) {
         Err(e) => return log!("microphone: {e}"),
     };
     let mut session: Option<(Setup, JoinHandle<Result<()>>)> = None;
+    // Without it the device is opened anew each time.
+    let mut watch = device::Watch::new().map_err(|e| log!("microphone: {e}")).ok();
     let mut known = None;
+    let mut linger = Linger::default();
     let mut said = None;
     let mut wait = Instant::now();
     let mut shown = wait;
     let mut delay = LOOK;
     while !shared.stop.load(Relaxed) {
-        let (wanted, mut problem) = match Setup::find(shared, &mut known) {
+        if watch.as_mut().is_none_or(device::Watch::changed) {
+            known = None; // a device that was taken out and came back may not say that this is the old one
+        }
+        let (mut wanted, mut problem) = match Setup::find(shared, &mut known) {
             Ok(s) => (s, None),
             Err(e) => (None, Some(e)),
         };
         let ended = session.as_ref().is_some_and(|(_, t)| t.is_finished());
+        let mut pause = STEADY;
+        if let Some((setup, _)) = session.as_ref().filter(|_| !ended) {
+            let left = linger.on(wanted.is_some(), Instant::now());
+            // Whoever stops hearing himself wants that at once.
+            if let (None, None, None, Some(left)) = (&wanted, &problem, &setup.monitor, left) {
+                wanted = Some(setup.clone());
+                pause = left;
+            }
+        }
         if ended || session.as_ref().map(|(s, _)| s) != wanted.as_ref() {
             if let Some((_, t)) = session.take() {
                 shared.reopen.store(true, Relaxed);
@@ -318,11 +358,20 @@ fn supervise(shared: &Arc<Shared>) {
             *lock(&shared.problem) = problem.clone();
             said = problem;
         }
-        // Slower while it runs: then only the end of a call or another device can be news.
-        let until = Instant::now() + if session.is_some() { LOOK * 5 } else { LOOK };
-        while Instant::now() < until && !shared.stop.load(Relaxed) && !shared.hurry.swap(false, Relaxed) {
-            std::thread::sleep(Duration::from_millis(20));
+        if session.is_none() {
+            linger = Linger::default();
+            pause = if wait > Instant::now() {
+                wait - Instant::now()
+            } else if said.is_some() {
+                STEADY
+            } else if known.as_ref().is_some_and(Programs::wakes) {
+                SURE
+            } else {
+                LOOK
+            };
         }
+        // Whoever changes something wakes this thread, and so does an app that starts or stops to record.
+        std::thread::park_timeout(pause);
     }
     if let Some((_, t)) = session {
         shared.reopen.store(true, Relaxed);
@@ -625,4 +674,22 @@ fn play(shared: &Shared) -> Result<()> {
         std::thread::sleep(Duration::from_millis(5));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stays_open_for_an_app_that_starts_again_at_once() {
+        let (mut l, start) = (Linger::default(), Instant::now());
+        let mut on = |needed, ms| l.on(needed, start + Duration::from_millis(ms));
+        assert_eq!(on(true, 0), Some(STEADY));
+        assert_eq!(on(true, 5000), Some(STEADY));
+        assert_eq!(on(false, 5900), Some(STEADY));
+        assert_eq!(on(false, 6500), Some(Duration::from_millis(400)));
+        assert_eq!(on(true, 6800), Some(STEADY));
+        assert!(on(false, 7000).is_some() && on(false, 7999).is_some());
+        assert!(on(false, 8000).is_none() && on(false, 9000).is_none());
+    }
 }
