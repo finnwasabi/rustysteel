@@ -27,6 +27,19 @@ fn net() -> Arc<Net> {
     NET.get_or_init(Arc::default).clone()
 }
 
+/// The weights that `warm` went through
+static WARM: OnceLock<Arc<Net>> = OnceLock::new();
+
+/// Works on one block, for whoever is about to turn this on. The first one has to fetch all weights from the disk, which takes
+/// longer than the audio thread has.
+pub fn warm() {
+    WARM.get_or_init(|| {
+        let mut c = Cleaner::<1>::default();
+        c.process(&[[0.1]; HOP], 0.0, |x| _ = std::hint::black_box(x));
+        c.net
+    });
+}
+
 /// All `N` channels get the same treatment, decided from their mean.
 pub struct Cleaner<const N: usize> {
     net: Arc<Net>,
@@ -278,6 +291,23 @@ mod tests {
             let db = 10.0 * (power(&x) / power(&y).max(1e-12)).log10();
             assert!(db > 25.0, "only {db} dB on channel {c}");
         }
+    }
+
+    /// Nothing else calls `warm`, so this fails when the settings do not.
+    #[test]
+    fn settings_with_ai_warm_the_weights_that_everybody_uses() {
+        let off = r#"{"enabled":false,"value":0}"#;
+        let band = r#"{"enabled":false,"qFactor":1,"frequency":100,"gain":0,"type":"peakingEQ"}"#;
+        let bands: Vec<_> = (1..=10).map(|i| format!(r#""filter{i}":{band}"#)).collect();
+        let preset = format!(
+            r#"{{"noiseReductionState":{off},"impactNoiseReductionState":{off},"noiseCancelingState":{{"enabled":true,"value":0.9}},
+            "noiseGateState":{off},"automaticNoiseGateState":{off},"volumeStabilizerState":{off},"acousticEchoCancelingState":false,
+            "parametricEQ":{{"enabled":false,{}}},"globalEnableState":true}}"#,
+            bands.join(",")
+        );
+        crate::voice::Settings::new(&serde_json::from_str(&preset).unwrap());
+        let warm = WARM.get().expect("nobody warmed them");
+        assert!(Arc::ptr_eq(warm, &Cleaner::<1>::default().net) && Arc::ptr_eq(warm, &Cleaner::<2>::default().net));
     }
 
     #[test]

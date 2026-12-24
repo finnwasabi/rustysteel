@@ -95,8 +95,9 @@ impl Leveler {
         }
         let goal = crate::db(self.gain);
         self.slope = (goal - self.now) / STEP as f64;
-        if self.gain == 0.0 && (self.now - 1.0).abs() < 1e-9 {
-            (self.now, self.slope) = (1.0, 0.0);
+        // Steps too small for `now` to follow would go on for ever, and silence would never be at rest.
+        if (self.now - goal).abs() < 1e-9 {
+            (self.now, self.slope) = (goal, 0.0);
         }
     }
 }
@@ -254,6 +255,18 @@ mod tests {
         assert!(!l.idle(None));
         l.process(&mut tone(0.5, 48000 * 3), None, 0.0);
         assert!(l.idle(None));
+    }
+
+    #[test]
+    fn silence_comes_to_rest_while_switched_on() {
+        let t = Some(Target { level: -23.0, amount: 0.5 });
+        for i in 0..10 {
+            let mut l = Leveler::default();
+            l.process(&mut tone(0.05 + 0.05 * i as f32, 48000 + 4800 * i), t, 0.0);
+            assert!(!l.at_rest(t));
+            l.process(&mut vec![[0.0; 2]; 48000 * 60], t, 0.0);
+            assert!(l.at_rest(t), "run {i}: {} per frame", l.slope);
+        }
     }
 
     /// Highest point of the wave between the samples, eight times as fine
