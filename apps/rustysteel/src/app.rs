@@ -3,6 +3,7 @@ use crate::{
     autostart::{self, Rescue},
     children::Job,
     keys,
+    moments,
     overlay::{self, Note},
     routes,
     sound::{Gauges, Sound},
@@ -28,8 +29,10 @@ use std::{
 };
 
 const TICK: Duration = Duration::from_millis(100);
-/// Time for the capture process to end. It may still have a clip to write.
-const STOP: Duration = Duration::from_secs(8);
+/// Time for the capture process to end. It may still have a clip to write, and a long one takes longer.
+fn time_to_stop(c: &config::Capture) -> Duration {
+    Duration::from_secs(8 + c.clip_seconds as u64 / 20)
+}
 const MAX_DELAY: Duration = Duration::from_secs(30);
 /// Time for the window to save what was changed, when nobody can be asked. It takes at most 1.5 s.
 const FAREWELL: Duration = Duration::from_millis(2500);
@@ -46,6 +49,8 @@ pub struct App {
     capture_restarts: AtomicU32,
     save_clip: AtomicBool,
     game: Mutex<Option<String>>,
+    /// Process id of the game that was last said to be recorded
+    announced: AtomicU32,
     last_clip: Mutex<Option<Result<String, String>>>,
     /// Clips since the last game ended
     fresh: Mutex<Vec<String>>,
@@ -69,12 +74,39 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The settings without those that the capture process never reads. Starting it again would cost the last minute.
+/// The settings without those that the capture process never reads or is told of while it records, see `news`. Starting it
+/// again would cost the last minute.
 fn recording(c: &config::Capture) -> config::Capture {
     let mut c = c.clone();
     (c.notify, c.notify_volume, c.show_gg_clips) = (false, 0.0, false);
-    (c.hotkey, c.desktop_hotkey, c.auto.keep) = Default::default();
+    (c.hotkey, c.desktop_hotkey, c.auto, c.review, c.gg_notes) = Default::default();
     c
+}
+
+/// What a running recording has to hear about, when it is not what it was `told` last
+fn news(c: &config::Capture, told: &mut Option<(config::AutoClip, bool)>) -> Option<Response> {
+    let (auto, review) = told.as_ref()?;
+    if (auto, review) == (&c.auto, &c.review) {
+        return None;
+    }
+    *told = Some((c.auto.clone(), c.review));
+    Some(Response::Rules {
+        auto: c.auto.clone(),
+        review: c.review,
+    })
+}
+
+/// How to save a clip, for the message that a recording has started
+fn how_to_save(c: &config::Capture) -> String {
+    let last = match c.clip_seconds {
+        60 => "minute".into(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    };
+    match c.save_hotkey.as_str() {
+        "" => "No key saves clips. Choose one in the settings".into(),
+        key => format!("{key} saves the last {last}"),
+    }
 }
 
 impl App {
@@ -99,6 +131,7 @@ impl App {
             capture_restarts: AtomicU32::new(0),
             save_clip: AtomicBool::new(false),
             game: Mutex::new(None),
+            announced: AtomicU32::new(0),
             last_clip: Mutex::new(None),
             fresh: Mutex::default(),
             review: Mutex::default(),
@@ -112,9 +145,9 @@ impl App {
     /// Settings from the window. The volume of everything has a request of its own, so the one in here can only be old.
     pub fn set_config(&self, new: Config) -> std::io::Result<()> {
         self.update(|c| {
-            let now = (c.sound.master, c.sound.master_muted);
+            let now = (c.sound.master, c.sound.master_muted, c.capture.gg_notes);
             *c = new;
-            (c.sound.master, c.sound.master_muted) = now;
+            (c.sound.master, c.sound.master_muted, c.capture.gg_notes) = now;
             Ok(())
         })
     }
@@ -125,6 +158,7 @@ impl App {
         let mut cur = lock(&self.config);
         let mut new = cur.clone();
         let result = edit(&mut new)?;
+        new.capture.check_memory(&cur.capture, config::memory_for_clips())?;
         if new == *cur {
             return Ok(result);
         }
@@ -666,6 +700,7 @@ impl App {
     fn talk(self: &Arc<Self>, mut conn: Conn) {
         let mut role = None;
         let mut gauges = Gauges::default();
+        let mut told = None;
         loop {
             let req = match conn.receive() {
                 Ok(Some(r)) => r,
@@ -686,9 +721,15 @@ impl App {
                 }
                 Request::Poll if self.stopping.load(SeqCst) || self.capture_should_stop(role) => Response::Stop,
                 Request::Poll if role == Some(Role::Capture) && self.save_clip.swap(false, SeqCst) => Response::SaveClip,
-                Request::Poll => Response::Ok,
+                Request::Poll => news(&lock(&self.config).capture, &mut told).unwrap_or(Response::Ok),
                 Request::Status => Response::Status { status: self.status() },
-                Request::GetConfig => Response::Config { config: self.config() },
+                Request::GetConfig => {
+                    let config = self.config();
+                    if role == Some(Role::Capture) {
+                        told = Some((config.capture.auto.clone(), config.capture.review));
+                    }
+                    Response::Config { config }
+                }
                 Request::SetConfig { config } => done(self.set_config(config)),
                 Request::RestartCapture => {
                     self.restart_capture();
@@ -704,6 +745,15 @@ impl App {
                 Request::Recording { game } => {
                     log!("recording: {game:?}");
                     *lock(&self.game) = game;
+                    Response::Ok
+                }
+                Request::Started { game, pid } => {
+                    let config = self.config();
+                    // The recording starts again when the window changes, and that is no news.
+                    if self.announced.swap(pid, SeqCst) != pid && config.capture.notify {
+                        let (title, detail) = (format!("Recording {game}"), how_to_save(&config.capture));
+                        overlay::show(Note::Clip { title, detail, good: true }, &config.general);
+                    }
                     Response::Ok
                 }
                 Request::ClipSaved { result, title } => {
@@ -828,6 +878,27 @@ impl App {
         role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !lock(&self.config).capture.enabled)
     }
 
+    /// Takes over trims, stars and names from SteelSeries Moments, once. Without it on this PC nothing happens.
+    pub fn bring_moments(self: Arc<Self>) {
+        let database = moments::database();
+        // A test run must not see the clips of the user.
+        if lock(&self.config).capture.gg_notes || !rustysteel_common::instance().is_empty() || !database.exists() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let done = moments::bring(&self.dir, &database).and_then(|n| {
+                log!("notes of {n} clips taken over from SteelSeries Moments");
+                self.update(|c| {
+                    c.capture.gg_notes = true;
+                    Ok(())
+                })
+            });
+            if let Err(e) = done {
+                log!("nothing taken over from SteelSeries Moments: {e}");
+            }
+        });
+    }
+
     /// Keeps the capture process running while it is enabled. Repeated crashes wait longer each time.
     pub fn supervise_capture(self: Arc<Self>) -> JoinHandle<()> {
         std::thread::spawn(move || {
@@ -876,7 +947,7 @@ impl App {
                 Err(_) => return false,
             }
             let stop = self.stopping.load(SeqCst) || self.capture_should_stop(Some(Role::Capture));
-            if stop && asked.get_or_insert_with(Instant::now).elapsed() > STOP {
+            if stop && asked.get_or_insert_with(Instant::now).elapsed() > time_to_stop(&lock(&self.config).capture) {
                 log!("capture did not stop in time");
                 let _ = child.kill();
                 let _ = child.wait();
@@ -884,5 +955,52 @@ impl App {
             }
             std::thread::sleep(TICK);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::Capture;
+
+    #[test]
+    fn new_rules_are_told_once_and_cost_no_recording() {
+        let old = Capture::default();
+        let mut new = old.clone();
+        new.auto.enabled = true;
+        new.auto.rules.clear();
+        new.review = false;
+        assert_eq!(recording(&old), recording(&new));
+        let other = Capture {
+            microphone: false,
+            ..old.clone()
+        };
+        assert_ne!(recording(&old), recording(&other));
+
+        // Whoever never asked for the settings is not recording.
+        assert_eq!(news(&new, &mut None), None);
+        let mut told = Some((old.auto.clone(), old.review));
+        assert_eq!(news(&old, &mut told), None);
+        let rules = Response::Rules {
+            auto: new.auto.clone(),
+            review: false,
+        };
+        assert_eq!(news(&new, &mut told), Some(rules));
+        assert_eq!(news(&new, &mut told), None);
+    }
+
+    #[test]
+    fn the_start_message_names_the_key_and_the_length() {
+        let of = |clip_seconds, key: &str| {
+            how_to_save(&Capture {
+                clip_seconds,
+                save_hotkey: key.into(),
+                ..Capture::default()
+            })
+        };
+        assert_eq!(of(60, "Alt+S"), "Alt+S saves the last minute");
+        assert_eq!(of(1200, "F9"), "F9 saves the last 20 minutes");
+        assert_eq!(of(45, "F9"), "F9 saves the last 45 seconds");
+        assert!(of(45, "").starts_with("No key"));
     }
 }

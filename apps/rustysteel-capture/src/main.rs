@@ -90,7 +90,7 @@ fn run() -> io::Result<()> {
         role: Role::Capture,
         pid: std::process::id(),
     })?;
-    let (cfg, profiles) = match main.ask(&Request::GetConfig)? {
+    let (mut cfg, profiles) = match main.ask(&Request::GetConfig)? {
         Response::Config { config } => (config.capture.checked(), config.sound.profiles.games),
         r => return Err(io::Error::other(format!("no settings: {r:?}"))),
     };
@@ -100,8 +100,10 @@ fn run() -> io::Result<()> {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
     }
     loop {
-        if main.ask(&Request::Poll)? == Response::Stop {
-            return Ok(());
+        match main.ask(&Request::Poll)? {
+            Response::Stop => return Ok(()),
+            Response::Rules { auto, review } => (cfg.auto, cfg.review) = (auto, review),
+            _ => {}
         }
         if let Some(g) = game::find(&cfg, &profiles) {
             return record(&mut main, &cfg, &profiles, Some(g));
@@ -127,7 +129,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
     let stop = Arc::new(AtomicBool::new(false));
     let keep = cfg.clip_seconds as i64 * clock::SECOND;
-    let title = game.as_ref().and_then(|g| Title::of(&played(&g.exe))).filter(|_| cfg.auto.enabled);
+    let title = game.as_ref().and_then(|g| Title::of(&played(&g.exe)));
+    // Both can change while this records. The game is only watched while somebody wants to know.
+    let (mut auto, mut review) = (cfg.auto.clone(), cfg.review);
+    let wanted = Arc::new(AtomicBool::new(auto.enabled));
     // An automatic clip is written some time after its last picture.
     let longer = if title.is_some() { events::WAIT } else { 0 };
     // Sound is kept longer: a clip starts up to one key frame interval early, and is copied a moment after the request.
@@ -162,8 +167,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             named("look", move || eye::read(&looks, &tell));
         }
         Some(Title::League) => {
-            let stop = stop.clone();
-            named("events", move || league::watch(&stop, &tell));
+            let (stop, wanted) = (stop.clone(), wanted.clone());
+            named("events", move || league::watch(&stop, &wanted, &tell));
         }
         None => {}
     }
@@ -183,7 +188,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         stop: stop.clone(),
         beat: beat.clone(),
         ready,
-        look,
+        look: look.map(|to| (to, wanted.clone())),
     };
     let video = named("picture", move || {
         // SAFETY: COM for this thread.
@@ -194,6 +199,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     // Another program may hold a key, and may let go of it later.
     let mut keys_left = vec![(SAVE, cfg.save_hotkey.clone()), (MIC, cfg.mic_hotkey.clone())];
     register(&mut keys_left);
+    // A message on the screen takes the place of the one before, so that of the start gives way to warnings.
+    let mut warned = !keys_left.is_empty();
     main.ask(&Request::Recording { game: Some(name.clone()) })?;
     for (id, text) in &keys_left {
         log!("hotkey {text} is taken");
@@ -208,6 +215,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     }
     let folder = clip_folder(cfg);
     if let Some(free) = disk::free(&folder).filter(|f| *f < disk::LOW) {
+        warned = true;
         main.ask(&Request::Tell {
             title: "The disk is nearly full".into(),
             detail: format!("{:.1} GB left for clips", free as f64 / 1e9),
@@ -243,11 +251,22 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         match main.ask(&Request::Poll) {
             Ok(Response::Stop) => stopped = true, // after what is still to be saved
             Ok(Response::SaveClip) => plans.push(None),
+            Ok(Response::Rules { auto: a, review: r }) => {
+                log!("auto-clipping is {}", if a.enabled { "on" } else { "off" });
+                (auto, review) = (a, r);
+                wanted.store(auto.enabled, Relaxed);
+            }
             Ok(_) => {}
             Err(e) => break Err(e),
         }
         if picture_type.is_none() {
             picture_type = got_type.try_recv().ok().map(Arc::new);
+            if let (Some(_), Some(g), false) = (&picture_type, &game, warned) {
+                main.ask(&Request::Started {
+                    game: name.clone(),
+                    pid: g.pid,
+                })?;
+            }
         }
         // Counted and not timed, because the PC may have been asleep.
         let now = beat.load(Relaxed);
@@ -262,7 +281,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         }
         if let Some(d) = &mut director {
             for e in happened.try_iter() {
-                plans.extend(d.add(&e, &cfg.auto).map(Some));
+                plans.extend(d.add(&e, &auto).map(Some));
             }
             plans.extend(d.ready(if over.is_some() { i64::MAX } else { clock::now() }).map(Some));
         }
@@ -319,7 +338,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     for s in saves {
         let _ = finish(main, s);
     }
-    if !clipped.is_empty() && !cfg.review {
+    if !clipped.is_empty() && !review {
         let _ = main.ask(&Request::Tell {
             title: match clipped.len() {
                 1 => "1 moment clipped".into(),

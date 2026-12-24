@@ -2,7 +2,7 @@
 use crate::editor;
 use rustysteel_common::{
     clips::{self, Note, Share},
-    config::Capture,
+    config::{self, Capture},
     data_dir, log,
 };
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,8 @@ pub struct Listing {
     clips: Vec<Clip>,
     free: u64,
     total: u64,
+    /// The most that a recording may take, in bytes
+    memory: u64,
 }
 
 /// Clips by id. Only files that were listed can be read, played or deleted by the page.
@@ -234,6 +236,7 @@ impl Library {
             clips: found,
             free,
             total,
+            memory: config::memory_for_clips(),
         }
     }
 

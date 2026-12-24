@@ -7,6 +7,7 @@ use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 pub const FILE: &str = "config.toml";
 
@@ -72,6 +73,8 @@ pub struct Capture {
     pub notify_volume: f32,
     /// Open the window with the new clips when a game has ended
     pub review: bool,
+    /// Trims, stars and names were taken over from SteelSeries Moments
+    pub gg_notes: bool,
     pub auto: AutoClip,
 }
 
@@ -236,11 +239,50 @@ pub struct Channel {
 impl Capture {
     /// Values the encoder can work with, whatever the file says.
     pub fn checked(mut self) -> Self {
-        self.clip_seconds = self.clip_seconds.clamp(5, 600);
         self.height = self.height.clamp(360, 2160) & !1;
         self.fps = self.fps.clamp(15, 240);
         self.bitrate_kbps = self.bitrate_kbps.clamp(1_000, 150_000);
+        let fits = (memory_for_clips() / self.memory_per_second()).min(LONGEST as u64) as u32;
+        self.clip_seconds = self.clip_seconds.clamp(5, fits.max(5));
         self
+    }
+
+    /// Bytes that the recording keeps in memory for each second: the picture, and three tracks of sound that is not encoded yet
+    fn memory_per_second(&self) -> u64 {
+        self.bitrate_kbps as u64 * 125 + 3 * 48_000 * 4
+    }
+
+    pub fn memory(&self) -> u64 {
+        self.memory_per_second() * self.clip_seconds as u64
+    }
+
+    /// Refuses a change that would take the memory away from the game. Steps in the right direction are always fine.
+    pub fn check_memory(&self, before: &Self, room: u64) -> io::Result<()> {
+        if self.memory() <= room.max(before.memory()) {
+            return Ok(());
+        }
+        Err(io::Error::other(format!(
+            "clips of this length and quality need {:.1} GB of memory, and {:.1} GB is the most this PC should give. \
+             Choose shorter clips or a lower quality",
+            self.memory() as f64 / 1e9,
+            room as f64 / 1e9
+        )))
+    }
+}
+
+/// Longest clip in seconds
+const LONGEST: u32 = 1200;
+
+/// The part of the memory of this PC that a recording may take, in bytes: a quarter
+pub fn memory_for_clips() -> u64 {
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the size is set as required, and the struct lives through the call.
+    match unsafe { GlobalMemoryStatusEx(&mut m) } {
+        Ok(()) => m.ullTotalPhys / 4,
+        Err(_) => 2 << 30,
     }
 }
 
@@ -269,6 +311,7 @@ impl Default for Capture {
             mic_hotkey: String::new(),
             notify_volume: 1.0,
             review: true,
+            gg_notes: false,
             auto: AutoClip::default(),
         }
     }
@@ -344,6 +387,23 @@ mod tests {
         fs::write(d.join(FILE), "[capture]\nfps = 30\n").unwrap();
         let (c, w) = Config::load(&d);
         assert_eq!((c.capture.fps, c.capture.clip_seconds, w), (30, 60, None));
+    }
+
+    #[test]
+    fn long_clips_only_where_the_memory_is_enough() {
+        let c = |clip_seconds, bitrate_kbps| Capture {
+            clip_seconds,
+            bitrate_kbps,
+            ..Capture::default()
+        };
+        let room = 8 << 30;
+        assert!(c(1200, 40_000).check_memory(&c(60, 40_000), room).is_ok());
+        assert!(c(1200, 80_000).check_memory(&c(1200, 40_000), room).is_err());
+        assert!(c(1200, 80_000).check_memory(&c(60, 80_000), room).is_err());
+        // A file from elsewhere may ask for too much, and has to be changeable.
+        assert!(c(900, 150_000).check_memory(&c(1200, 150_000), room).is_ok());
+        let most = c(9999, 150_000).checked();
+        assert!(most.clip_seconds <= LONGEST && most.memory() <= memory_for_clips().max(5 * most.memory_per_second()));
     }
 
     #[test]

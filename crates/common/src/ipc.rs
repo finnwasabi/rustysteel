@@ -1,5 +1,8 @@
 //! Named pipe protocol: one JSON object per line, the client asks and the main process answers.
-use crate::{config::Config, games::Game};
+use crate::{
+    config::{AutoClip, Config},
+    games::Game,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs::File,
@@ -51,6 +54,11 @@ pub enum Request {
     /// Sent by the capture process: the game being recorded, if any.
     Recording {
         game: Option<String>,
+    },
+    /// Sent by the capture process once the first pictures of a game are there
+    Started {
+        game: String,
+        pid: u32,
     },
     /// Sent by the capture process after a save.
     ClipSaved {
@@ -183,6 +191,11 @@ pub enum Response {
     Stop,
     /// Answer to `Poll`: write the clip now.
     SaveClip,
+    /// Answer to `Poll`: settings that a running recording takes over without starting again
+    Rules {
+        auto: AutoClip,
+        review: bool,
+    },
     Mixer {
         /// Master first
         strips: Vec<Strip>,

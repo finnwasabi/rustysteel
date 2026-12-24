@@ -103,6 +103,8 @@ function draw() {
   const folder = make('input', { type: 'text', value: capture.clip_dir, placeholder: 'Videos\\RustySteelGG', ariaLabel: 'Clip folder' });
   folder.onchange = () => set('capture', 'clip_dir')(folder.value.trim());
 
+  const chat = make('input', { type: 'text', value: capture.chat_apps.join(', '), placeholder: 'Discord.exe', ariaLabel: 'Chat programs', maxLength: 200, spellcheck: false });
+  chat.onchange = () => set('capture', 'chat_apps')([...new Set(chat.value.split(',').map(n => n.trim()).filter(Boolean).map(n => /\.exe$/i.test(n) ? n : `${n}.exe`))]);
   const record = (title, name) => row(title, '', hotkey(title, () => state.config.capture[name], (c, v) => { c.capture[name] = v; }));
   const chime = slider({ least: 0, most: 1, step: 0.05, value: capture.notify_volume, label: 'Loudness of that sound', write: v => `${Math.round(v * 100)}%`, oninput: latest(set('capture', 'notify_volume')) });
   const displays = [['', 'Main screen'], ...screens.filter(s => !s[3]).map(([name, w, h]) => [name, `${name.replace(/^\W+DISPLAY/i, 'Screen ')}, ${w} by ${h}`])];
@@ -133,8 +135,9 @@ function draw() {
       row('Screen for the desktop', '', choose('Screen for the desktop', displays, capture.screen, set('capture', 'screen'))),
       row('Show the mouse pointer', '', toggle('Show the mouse pointer', capture.cursor, set('capture', 'cursor'))),
       row('Video format', 'H.264 plays everywhere. The newer ones look better at the same size, but not every program can open them.', choose('Video format', [['h264', 'H.264'], ['hevc', 'HEVC'], ['av1', 'AV1']], capture.codec, set('capture', 'codec'))),
-      row('Record the microphone', 'On its own sound track.', toggle('Record the microphone', capture.microphone, set('capture', 'microphone'))),
-      row('Tell me when a clip is saved', 'A sound and a message.', toggle('Tell me when a clip is saved', capture.notify, set('capture', 'notify'))),
+      row('Record the microphone', 'On its own sound track. A change starts the recording anew, so do it before the match.', toggle('Record the microphone', capture.microphone, set('capture', 'microphone'))),
+      row('Chat programs', 'File names with commas between them. The first one that runs gets a sound track of its own. A change starts the recording anew.', chat),
+      row('Tell me when a clip is saved', 'A sound and a message. Also a message when the recording of a game starts.', toggle('Tell me when a clip is saved', capture.notify, set('capture', 'notify'))),
       row('Loudness of that sound', '', make('div', { className: 'slide' }, chime, chime.out)),
       record('Key that saves a clip', 'save_hotkey'), record('Key for recording on or off', 'hotkey'), record('Key for the desktop on or off', 'desktop_hotkey'), record('Key for the microphone in clips', 'mic_hotkey'),
       row('Show new clips after a game', 'Opens this window with the clips of the match, to keep, share or delete.', toggle('Show new clips after a game', capture.review, set('capture', 'review'))),

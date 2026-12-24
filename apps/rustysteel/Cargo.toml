@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
 rustysteel-audio.workspace = true
 rustysteel-common.workspace = true
 rustysteel-dsp.workspace = true
