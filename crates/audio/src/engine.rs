@@ -3,7 +3,7 @@
 //! There is one session for each device in use, with a thread of its own that follows the clock of that device. A channel
 //! plays on one device, so nothing has to pass between two clocks, and with a single device there is a single session.
 use crate::{
-    device::{self, Choice, Com, Device, Slider},
+    device::{self, Choice, Com, Device, Programs, Slider},
     mix::{Source, LEAD, PACKET, SPARE},
 };
 use rustysteel_common::log;
@@ -42,8 +42,10 @@ use windows::{
 };
 
 pub(crate) const RATE: u32 = 48_000;
-/// How often to look for devices that came or went.
+/// How often to look whether there is something to do. That alone costs nothing.
 const LOOK: Duration = Duration::from_millis(500);
+/// How often to go through everything although nothing seems to have changed
+const ROUND: Duration = Duration::from_secs(2);
 /// Rounds after the start in which a device still finds its pace, about a second
 const LOOSE: u32 = 100;
 /// Silence before a channel may rest, and the device with the last of them. Windows never sleeps while a stream runs, and headsets stay awake too.
@@ -85,6 +87,8 @@ struct Shared {
     /// Counts changes to `channels`
     version: AtomicU32,
     outputs: Mutex<Choice>,
+    /// There is something in the two for the supervisor.
+    asked: AtomicBool,
     playing: Mutex<Stats>,
     underruns: AtomicU32,
     cuts: AtomicU32,
@@ -145,7 +149,7 @@ impl Engine {
                 kept.push(f.clone());
             }
         }
-        let route = |c: &[Channel]| c.iter().map(|c| c.output.clone()).collect::<Vec<_>>();
+        let route = |c: &[Channel]| c.iter().map(|c| (c.output.clone(), c.own_volume)).collect::<Vec<_>>();
         // One lock at a time, here and in `supervise`, so that the two can never wait for each other.
         let before = std::mem::replace(&mut *lock(&self.shared.outputs), outputs.clone());
         let mut now = lock(&self.shared.channels);
@@ -154,6 +158,7 @@ impl Engine {
         drop(now);
         self.shared.version.fetch_add(1, Relaxed);
         if let (true, Some(t)) = (moved, &self.supervisor) {
+            self.shared.asked.store(true, Relaxed);
             t.thread().unpark();
         }
     }
@@ -249,6 +254,91 @@ struct Wait {
     delay: Duration,
 }
 
+/// When to ask Windows about a channel. The volume tells when it changes. The pace of the mixer does not, but only a program
+/// that has just come can change it.
+#[derive(Default)]
+struct Pulse {
+    volume: Option<Instant>,
+    pace: Option<Instant>,
+    came: Option<Instant>,
+}
+
+impl Pulse {
+    const VOLUME: Duration = Duration::from_secs(5);
+    const PACE: Duration = Duration::from_secs(2);
+
+    /// Whether to read the volume, and the pace. Never the volume alone: when it got stuck in the meantime, the new one would
+    /// pass for the one that stays, see `Stuck`.
+    fn due(&mut self, turned: bool, came: bool, now: Instant) -> (bool, bool) {
+        if came {
+            self.came = Some(now);
+        }
+        let over = |since: Option<Instant>, limit| since.is_none_or(|t| now - t >= limit);
+        let volume = turned || over(self.volume, Self::VOLUME);
+        // A program that has come may still be about to begin.
+        let pace = volume || over(self.pace, Self::PACE) || !over(self.came, Self::PACE);
+        if volume {
+            self.volume = Some(now);
+        }
+        if pace {
+            self.pace = Some(now);
+        }
+        (volume, pace)
+    }
+}
+
+/// The slider of one channel
+struct End {
+    index: usize,
+    id: String,
+    slider: Slider,
+    /// Those who play there. Without them the pace is looked at more often.
+    programs: Option<Programs>,
+    pulse: Pulse,
+    /// Position, volume in dB, and pace, as they were last read
+    seen: Option<(f32, f32, u32)>,
+}
+
+impl End {
+    fn new(index: usize, id: &str) -> Result<Self> {
+        let programs = Programs::watched(id).and_then(|mut p| p.list().map(|_| p));
+        Ok(Self {
+            index,
+            id: id.into(),
+            slider: Slider::new(id)?,
+            programs: programs.ok(),
+            pulse: Pulse::default(),
+            seen: None,
+        })
+    }
+
+    fn look(&mut self, now: Instant) -> Option<(f32, f32, u32)> {
+        let mut came = true;
+        if let Some(p) = &mut self.programs {
+            came = p.rung();
+            if came {
+                let _ = p.list(); // new ones get the bell
+            }
+            came |= !p.wakes();
+        }
+        if self.seen.is_none() {
+            self.pulse = Pulse::default();
+        }
+        let (volume, pace) = self.pulse.due(self.slider.turned(), came, now);
+        let before = self.seen.take();
+        let (at, live) = match before {
+            Some((at, live, _)) if !volume => (at, live),
+            _ => self.slider.volume().ok()?,
+        };
+        let round = match before {
+            Some((.., round)) if !pace => round,
+            _ => self.slider.round().ok()?,
+        };
+        self.seen = Some((at, live, round));
+        self.seen
+    }
+}
+
 /// Decides what to play on, and starts a new session whenever that changes or the old one failed.
 fn supervise(shared: &Arc<Shared>) {
     let _com = match Com::new() {
@@ -262,7 +352,10 @@ fn supervise(shared: &Arc<Shared>) {
         Err(e) => return log!("sound: {e}"),
     };
     let mut all = vec![];
-    let mut sliders: Vec<(usize, String, Slider)> = vec![];
+    let mut channels = vec![];
+    let (mut wanted, mut main) = (vec![], None);
+    let mut last: Option<Instant> = None;
+    let mut ends: Vec<End> = vec![];
     let mut stuck: Vec<(String, Stuck)> = vec![];
     let mut said = String::new();
     let mut say = |s: String| {
@@ -272,45 +365,60 @@ fn supervise(shared: &Arc<Shared>) {
         }
     };
     while !shared.stop.load(Relaxed) {
-        let outputs = lock(&shared.outputs).clone();
-        let channels = lock(&shared.channels).clone();
-        let changed = watch.changed();
-        if changed {
-            match device::list() {
-                Ok(a) => all = a,
-                Err(e) => {
-                    say(format!("cannot list devices: {e}"));
-                    watch.doubt();
-                    std::thread::park_timeout(LOOK);
-                    continue;
+        let now = Instant::now();
+        let whole = shared.asked.swap(false, Relaxed)
+            || watch.rung()
+            || last.is_none_or(|t| now - t >= ROUND || waits.iter().any(|w| w.until > t && w.until <= now))
+            || sessions.iter().any(|s| s.thread.is_finished());
+        if whole {
+            last = Some(now);
+            let outputs = lock(&shared.outputs).clone();
+            channels = lock(&shared.channels).clone();
+            let changed = watch.changed();
+            if changed {
+                match device::list() {
+                    Ok(a) => all = a,
+                    Err(e) => {
+                        say(format!("cannot list devices: {e}"));
+                        watch.doubt();
+                        last = None;
+                        std::thread::park_timeout(LOOK);
+                        continue;
+                    }
                 }
             }
+            (wanted, main) = (setups(&all, &channels, &outputs), device::pick(&all, &outputs).map(|d| d.id.clone()));
+            // Also when only our own choice of devices changed: a channel without its slider plays at full volume.
+            let sources = || wanted.iter().flat_map(|w| &w.sources);
+            if changed || !sources().map(|(i, id)| (i, id)).eq(ends.iter().map(|e| (&e.index, &e.id))) {
+                ends = sources().filter_map(|(i, id)| End::new(*i, id).ok()).collect();
+            }
         }
-        let (wanted, main) = (setups(&all, &channels, &outputs), device::pick(&all, &outputs).map(|d| d.id.clone()));
-        // Also when only our own choice of devices changed: a channel without its slider plays at full volume.
-        let sources = || wanted.iter().flat_map(|w| &w.sources);
-        if changed || !sources().map(|(i, id)| (i, id)).eq(sliders.iter().map(|(i, id, _)| (i, id))) {
-            sliders = sources().filter_map(|(i, id)| Some((*i, id.clone(), Slider::new(id).ok()?))).collect();
-        }
-        for (i, id, slider) in &sliders {
-            let (Ok((at, live)), Ok(round)) = (slider.volume(), slider.round()) else {
-                continue;
-            };
-            let n = stuck.iter().position(|(d, _)| d == id).unwrap_or_else(|| {
+        for end in &mut ends {
+            let (i, id) = (end.index, end.id.clone());
+            if !stuck.iter().any(|(d, _)| *d == id) {
+                end.seen = None; // to begin with what is true now
+            }
+            let Some((at, live, round)) = end.look(now) else { continue };
+            let n = stuck.iter().position(|(d, _)| *d == id).unwrap_or_else(|| {
                 stuck.push((id.clone(), Stuck::new(round, live)));
                 stuck.len() - 1
             });
             if stuck[n].1.look(round, live) {
                 log!(
                     "sound: another program changed the pace of {}, its volume is made here now",
-                    channels[*i].name
+                    channels[i].name
                 );
             }
             let done = stuck[n].1.at.unwrap_or(live);
-            let gain = if channels[*i].own_volume { missing_gain(at, done) } else { 1.0 };
-            for (to, v) in shared.sliders[*i].iter().zip([done, gain]) {
+            let gain = if channels[i].own_volume { missing_gain(at, done) } else { 1.0 };
+            for (to, v) in shared.sliders[i].iter().zip([done, gain]) {
                 to.store(v.to_bits(), Relaxed);
             }
+        }
+        if !whole {
+            std::thread::park_timeout(LOOK);
+            continue;
         }
         let before = sessions.len();
         let (keep, gone) = sessions.into_iter().partition(|s| !s.thread.is_finished() && wanted.contains(&s.setup));
@@ -910,6 +1018,25 @@ mod tests {
         assert!(s.look(128, -3.0));
         assert_eq!(s.at, Some(-6.0));
         assert!(!s.look(128, 0.0) && s.at == Some(-6.0));
+    }
+
+    #[test]
+    fn asks_about_a_channel_when_something_happened() {
+        let (mut p, start) = (Pulse::default(), Instant::now());
+        let mut due = |turned, came, ms| p.due(turned, came, start + Duration::from_millis(ms));
+        assert_eq!(due(false, false, 0), (true, true));
+        assert_eq!(due(false, false, 1500), (false, false));
+        assert_eq!(due(false, false, 2000), (false, true));
+        // Never the volume alone
+        assert_eq!(due(true, false, 2100), (true, true));
+        assert_eq!(due(false, false, 2600), (false, false));
+        // A program came, and gets a closer look for a while.
+        assert_eq!(due(false, true, 2700), (false, true));
+        assert_eq!(due(false, false, 3200), (false, true));
+        assert_eq!(due(false, false, 4600), (false, true));
+        assert_eq!(due(false, false, 5100), (false, false));
+        // In case Windows forgot to tell
+        assert_eq!(due(false, false, 7100), (true, true));
     }
 
     #[test]

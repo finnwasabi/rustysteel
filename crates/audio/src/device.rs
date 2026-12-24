@@ -230,6 +230,11 @@ impl Watch {
         self.sweep.due(rung, slept(), Instant::now())
     }
 
+    /// Whether Windows has told of something since the last `changed`
+    pub fn rung(&self) -> bool {
+        self.rung.load(Relaxed)
+    }
+
     /// Makes the next `changed` say yes.
     pub fn doubt(&mut self) {
         self.sweep.looked = None;
@@ -317,13 +322,35 @@ impl Gauge {
     }
 }
 
+/// Wakes a thread, and notes why.
+#[derive(Clone)]
+struct Waker {
+    thread: std::thread::Thread,
+    rung: Arc<AtomicBool>,
+}
+
+impl Waker {
+    /// For the current thread
+    fn new() -> Self {
+        Self {
+            thread: std::thread::current(),
+            rung: Arc::default(),
+        }
+    }
+
+    fn ring(&self) -> Result<()> {
+        self.rung.store(true, Relaxed);
+        self.thread.unpark();
+        Ok(())
+    }
+}
+
 #[implement(IAudioEndpointVolumeCallback)]
-struct Turned(std::thread::Thread);
+struct Turned(Waker);
 
 impl IAudioEndpointVolumeCallback_Impl for Turned_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        self.0.unpark();
-        Ok(())
+        self.0.ring()
     }
 }
 
@@ -331,20 +358,29 @@ impl IAudioEndpointVolumeCallback_Impl for Turned_Impl {
 pub struct Slider {
     gauge: Gauge,
     bell: IAudioEndpointVolumeCallback,
+    turned: Arc<AtomicBool>,
     engine: IAudioClient3,
 }
 
 impl Slider {
     pub fn new(id: &str) -> Result<Self> {
-        let (gauge, bell) = (Gauge::new(id)?, Turned(std::thread::current()).into());
+        let waker = Waker::new();
+        let turned = waker.rung.clone();
+        let (gauge, bell) = (Gauge::new(id)?, Turned(waker).into());
         // SAFETY: plain COM activation.
         let engine = unsafe { open(id)?.Activate(CLSCTX_ALL, None)? };
         // SAFETY: `bell` is taken back when this value goes.
         unsafe { gauge.volume.RegisterControlChangeNotify(&bell)? };
-        Ok(Self { gauge, bell, engine })
+        Ok(Self { gauge, bell, turned, engine })
+    }
+
+    /// Whether the volume was changed since the last time that this was asked
+    pub fn turned(&self) -> bool {
+        self.turned.swap(false, Relaxed)
     }
 
     /// Frames in one round of the Windows mixer on this device. A program can ask for shorter rounds.
+    /// This takes milliseconds.
     pub fn round(&self) -> Result<u32> {
         let (mut format, mut frames) = (std::ptr::null_mut(), 0);
         // SAFETY: on success the format is ours to free.
@@ -442,24 +478,21 @@ pub fn sessions(id: &str) -> Result<Vec<(u32, bool)>> {
 }
 
 #[implement(IAudioSessionNotification, IAudioSessionEvents)]
-struct Came(std::thread::Thread);
+struct Came(Waker);
 
 impl IAudioSessionNotification_Impl for Came_Impl {
     fn OnSessionCreated(&self, _: Ref<IAudioSessionControl>) -> Result<()> {
-        self.0.unpark();
-        Ok(())
+        self.0.ring()
     }
 }
 
 /// Windows allows next to nothing in here, but waking a thread is fine.
 impl IAudioSessionEvents_Impl for Came_Impl {
     fn OnStateChanged(&self, _: AudioSessionState) -> Result<()> {
-        self.0.unpark();
-        Ok(())
+        self.0.ring()
     }
     fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> Result<()> {
-        self.0.unpark();
-        Ok(())
+        self.0.ring()
     }
     fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
         Ok(())
@@ -486,6 +519,7 @@ pub struct Programs {
     heard: Vec<(String, IAudioSessionControl2)>,
     /// One of them would not take the bell.
     deaf: bool,
+    rung: Arc<AtomicBool>,
 }
 
 impl Programs {
@@ -497,13 +531,16 @@ impl Programs {
             bell: None,
             heard: vec![],
             deaf: false,
+            rung: Arc::default(),
         })
     }
 
     /// Also wakes the thread that made it whenever a program comes, starts, stops or goes. That works from the first `list` on.
     pub fn watched(id: &str) -> Result<Self> {
         let mut this = Self::new(id)?;
-        let bell: IAudioSessionNotification = Came(std::thread::current()).into();
+        let waker = Waker::new();
+        this.rung = waker.rung.clone();
+        let bell: IAudioSessionNotification = Came(waker).into();
         // SAFETY: `bell` is taken back when this value goes.
         if unsafe { this.all.RegisterSessionNotification(&bell) }.is_ok() {
             let events = bell.cast()?;
@@ -515,6 +552,11 @@ impl Programs {
     /// Whether the thread is woken. Otherwise it has to look by itself.
     pub fn wakes(&self) -> bool {
         self.bell.is_some() && !self.deaf
+    }
+
+    /// Whether something has happened since the last time that this was asked. `list` has to follow, for the new ones.
+    pub fn rung(&self) -> bool {
+        self.rung.swap(false, Relaxed)
     }
 
     /// See `sessions`.
