@@ -195,6 +195,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         video::record(&job)
     });
 
+    // The user may have switched the microphone off in the recording before this one.
+    if let Response::Microphone { off } = main.ask(&Request::Microphone { off: None })? {
+        audio::MIC_OFF.store(off, Relaxed);
+    }
     // Another program may hold a key, and may let go of it later.
     let all_keys = || vec![(SAVE, cfg.save_hotkey.clone()), (MIC, cfg.mic_hotkey.clone())];
     let mut keys_left = all_keys();
@@ -240,6 +244,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         }
         if keys.contains(&MIC) && cfg.microphone {
             let off = !audio::MIC_OFF.fetch_xor(true, Relaxed);
+            main.ask(&Request::Microphone { off: Some(off) })?;
             main.ask(&Request::Tell {
                 title: if off { "Microphone not recorded" } else { "Microphone recorded" }.into(),
                 detail: if off {

@@ -54,6 +54,8 @@ pub struct App {
     game: Mutex<Option<String>>,
     /// Process id of the game that was last said to be recorded
     announced: AtomicU32,
+    /// The microphone is switched off in clips, until this program ends
+    mic_off: AtomicBool,
     last_clip: Mutex<Option<Result<String, String>>>,
     /// Clips since the last game ended
     fresh: Mutex<Vec<String>>,
@@ -137,6 +139,7 @@ impl App {
             free_keys: Mutex::default(),
             game: Mutex::new(None),
             announced: AtomicU32::new(0),
+            mic_off: AtomicBool::new(false),
             last_clip: Mutex::new(None),
             fresh: Mutex::default(),
             review: Mutex::default(),
@@ -889,6 +892,14 @@ impl App {
                     }
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
+                }
+                Request::Microphone { off } => {
+                    if let Some(off) = off {
+                        self.mic_off.store(off, SeqCst);
+                    }
+                    Response::Microphone {
+                        off: self.mic_off.load(SeqCst),
+                    }
                 }
                 Request::GameOver { pid } => {
                     let app = self.clone();

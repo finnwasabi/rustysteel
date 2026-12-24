@@ -226,6 +226,19 @@ fn settings_and_restart_reach_the_capture_process() {
     assert_eq!(rustysteel_common::config::Config::load(&run.dir), (config, None));
 }
 
+/// Each recording runs in a process of its own, and the microphone must not come back with the next one.
+#[test]
+fn the_microphone_stays_off_until_the_program_ends() {
+    let run = Run::new("mic");
+    let mut c = run.connect();
+    let mut say = |off| c.ask(&Request::Microphone { off }).unwrap();
+    assert_eq!(say(None), Response::Microphone { off: false });
+    assert_eq!(say(Some(true)), Response::Microphone { off: true });
+    let mut other = run.connect();
+    assert_eq!(other.ask(&Request::Microphone { off: None }).unwrap(), Response::Microphone { off: true });
+    assert_eq!(say(Some(false)), Response::Microphone { off: false });
+}
+
 #[test]
 fn the_preset_follows_the_game() {
     let run = Run::new("profiles");
