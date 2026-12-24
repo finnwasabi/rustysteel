@@ -207,6 +207,9 @@ struct Session {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Result<()>>,
     born: Instant,
+    /// Frames that it keeps queued, 0 before the start, and what the log says about it
+    queue: Arc<AtomicU32>,
+    logged: u32,
 }
 
 impl Session {
@@ -214,13 +217,32 @@ impl Session {
         let stop = Arc::new(AtomicBool::new(false));
         let missing = Arc::new(Mutex::new(vec![]));
         let (s, now, end, out) = (shared.clone(), setup.clone(), stop.clone(), missing.clone());
+        let queue = Arc::new(AtomicU32::new(0));
+        let q = queue.clone();
         Self {
             setup,
             missing,
             again: Instant::now() + SLOWEST,
             stop,
-            thread: std::thread::spawn(move || run(&s, &now, &end, &out)),
+            thread: std::thread::spawn(move || run(&s, &now, &end, &out, &q)),
             born: Instant::now(),
+            queue,
+            logged: LEAD as u32,
+        }
+    }
+
+    /// Writes down when the queue has changed. Not on the audio thread, which cannot wait for the disk.
+    fn note(&mut self) {
+        let now = self.queue.load(Relaxed);
+        if now != 0 && now != self.logged {
+            let ms = |frames: u32| frames as f32 * 1000.0 / RATE as f32;
+            log!(
+                "sound: {} has {} ms queued now, before {}",
+                self.setup.output.name,
+                ms(now),
+                ms(self.logged)
+            );
+            self.logged = now;
         }
     }
 
@@ -365,6 +387,7 @@ fn supervise(shared: &Arc<Shared>) {
         }
     };
     while !shared.stop.load(Relaxed) {
+        sessions.iter_mut().for_each(Session::note);
         let now = Instant::now();
         let whole = shared.asked.swap(false, Relaxed)
             || watch.rung()
@@ -820,8 +843,60 @@ fn full_speed() {
     };
 }
 
-/// One session, on its own thread. Ends without an error only when asked to.
-fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(usize, String)>>) -> Result<()> {
+/// Frames to keep queued in the output device. More of them after this thread came too late, and fewer again when all is calm.
+struct Lead {
+    now: usize,
+    least: usize,
+    most: usize,
+    since: Instant,
+    /// How long it has to be calm
+    patience: Duration,
+    lowered: Option<Instant>,
+}
+
+impl Lead {
+    const STEP: usize = LEAD / 4;
+    const CALM: Duration = Duration::from_secs(60);
+    const LONGEST: Duration = Duration::from_secs(3600);
+
+    /// `size` is what the device has room for.
+    fn new(size: usize, now: Instant) -> Self {
+        let least = LEAD.min(size);
+        Self {
+            now: least,
+            least,
+            most: size,
+            since: now,
+            patience: Self::CALM,
+            lowered: None,
+        }
+    }
+
+    fn look(&mut self, late: bool, now: Instant) {
+        if late {
+            if let Some(t) = self.lowered.take() {
+                // It was needed after all. Without more patience there would be a gap every minute.
+                let soon = now - t < self.patience;
+                self.patience = if soon { (self.patience * 2).min(Self::LONGEST) } else { Self::CALM };
+            }
+            self.now = (self.now + Self::STEP).min(self.most);
+            self.since = now;
+        } else if self.now > self.least && now - self.since >= self.patience {
+            self.now = self.now.saturating_sub(Self::STEP).max(self.least);
+            self.since = now;
+            self.lowered = Some(now);
+        }
+    }
+
+    /// For when the device starts anew
+    fn rest(&mut self) {
+        self.now = self.least;
+        self.lowered = None;
+    }
+}
+
+/// One session, on its own thread. Ends without an error only when asked to. `queue` is told how much is queued.
+fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(usize, String)>>, queue: &AtomicU32) -> Result<()> {
     let _com = Com::new()?;
     let mut task = 0;
     // SAFETY: `task` lives through the call. Without the priority sound still works, just less safely.
@@ -865,7 +940,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
         out.SetEventHandle(event.0)?;
         (event, out.GetService::<IAudioRenderClient>()?, out.GetBufferSize()?)
     };
-    let mut lead = LEAD.min(size as usize);
+    let mut lead = Lead::new(size as usize, Instant::now());
     let mut mix = vec![[0f32; 2]; size as usize];
     let mut limiter = Limiter::default();
     let mut gain = f32::from_bits(shared.master.load(Relaxed));
@@ -880,7 +955,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             out.Start()
         }
     };
-    begin(lead)?;
+    begin(lead.now)?;
     let result = (|| {
         let (mut underruns, mut cuts, mut rounds, mut last) = (0, 0, 0u32, 0f32);
         while !stop.load(Relaxed) {
@@ -907,16 +982,15 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             // SAFETY: the client is running.
             let late = rounds > LOOSE && unsafe { out.GetCurrentPadding()? } == 0;
             rounds = rounds.saturating_add(1);
-            if late {
-                lead = (lead + LEAD / 4).min(size as usize);
-            }
+            lead.look(late, woke);
+            queue.store(lead.now as u32, Relaxed);
             let free = loop {
                 for i in &mut inputs {
                     i.read(&shared.peaks[i.index])?;
                 }
                 // SAFETY: the client is running.
                 let queued = unsafe { out.GetCurrentPadding()? } as usize;
-                let free = lead.saturating_sub(queued);
+                let free = lead.now.saturating_sub(queued);
                 // A packet and our wake can land at the same moment, so a packet is sometimes just late.
                 if queued <= SPARE || !inputs.iter().any(|i| i.source.short(free)) {
                     break free;
@@ -975,7 +1049,8 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 if stop.load(Relaxed) {
                     break;
                 }
-                begin(lead)?;
+                lead.rest();
+                begin(lead.now)?;
                 rounds = 0;
             }
         }
@@ -1018,6 +1093,50 @@ mod tests {
         assert!(s.look(128, -3.0));
         assert_eq!(s.at, Some(-6.0));
         assert!(!s.look(128, 0.0) && s.at == Some(-6.0));
+    }
+
+    #[test]
+    fn the_queue_grows_when_it_ran_dry_and_shrinks_when_all_is_calm() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut q = Lead::new(4800, start);
+        q.look(false, at(100));
+        assert_eq!(q.now, LEAD);
+        q.look(true, at(100));
+        q.look(true, at(101));
+        assert_eq!(q.now, LEAD + 2 * Lead::STEP);
+        q.look(false, at(160));
+        assert_eq!(q.now, LEAD + 2 * Lead::STEP);
+        q.look(false, at(161));
+        q.look(false, at(162));
+        assert_eq!(q.now, LEAD + Lead::STEP);
+        // It was needed: twice the patience, also when it runs dry again right after.
+        q.look(true, at(170));
+        q.look(true, at(171));
+        q.look(false, at(290));
+        assert_eq!(q.now, LEAD + 3 * Lead::STEP);
+        q.look(false, at(291));
+        assert_eq!(q.now, LEAD + 2 * Lead::STEP);
+        // A long time later that has nothing to do with it.
+        q.look(true, at(420));
+        q.look(false, at(480));
+        assert_eq!(q.now, LEAD + 2 * Lead::STEP);
+        q.rest();
+        q.look(false, at(9999));
+        assert_eq!(q.now, LEAD);
+    }
+
+    #[test]
+    fn the_queue_stays_within_the_device() {
+        let start = Instant::now();
+        let mut q = Lead::new(1000, start);
+        (0..5).for_each(|_| q.look(true, start));
+        assert_eq!(q.now, 1000);
+        (1..5).for_each(|m| q.look(false, start + Lead::CALM * m));
+        assert_eq!(q.now, LEAD);
+        let mut small = Lead::new(500, start);
+        small.look(true, start);
+        assert_eq!(small.now, 500);
     }
 
     #[test]
