@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 /// How much is kept before and after what happened
 const BEFORE: i64 = 10 * SECOND;
 const AFTER: i64 = 5 * SECOND;
+/// Room that a clip gets at least, however short the clips are that a key saves
+pub const LEAST: i64 = BEFORE + AFTER;
 /// Things that follow each other this quickly share a clip.
 const JOIN: i64 = 8 * SECOND;
 /// The picture has to be kept this much longer than a clip, because a clip is written when nothing more came.
@@ -174,7 +176,7 @@ impl Director {
     pub fn new(title: Title, most: i64) -> Self {
         Self {
             title,
-            most: most.max(BEFORE + AFTER),
+            most: most.max(LEAST),
             open: None,
             done: i64::MIN,
         }

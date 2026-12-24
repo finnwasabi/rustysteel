@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 mod audio;
 mod clock;
+mod cover;
 mod disk;
 mod events;
 mod eye;
@@ -12,6 +13,7 @@ mod media;
 mod places;
 mod ring;
 mod source;
+mod unfinished;
 mod valorant;
 mod video;
 
@@ -139,8 +141,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let title = game.as_ref().and_then(|g| Title::of(&played(&g.exe)));
     // Both can change while this records. The game is watched anyway, because clips saved by key say what is in them too.
     let (mut auto, mut review) = (cfg.auto.clone(), cfg.review);
-    // An automatic clip is written some time after its last picture.
-    let longer = if title.is_some() { events::WAIT } else { 0 };
+    // An automatic clip is written some time after its last picture, and can be longer than those saved by key.
+    let longer = title.map_or(0, |_| events::WAIT + (events::LEAST - keep).max(0));
     // Sound is kept longer: a clip starts up to one key frame interval early, and is copied a moment after the request.
     let new_ring = |extra: i64| Arc::new(Mutex::new(Ring::new(keep + longer + extra * clock::SECOND)));
 
@@ -212,6 +214,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         })?;
     }
     let folder = clip_folder(cfg);
+    let old = folder.clone();
+    named("tidy", move || unfinished::tidy(&old));
     if let Some(free) = disk::free(&folder).filter(|f| *f < disk::LOW) {
         warned = true;
         main.ask(&Request::Tell {
@@ -331,7 +335,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                     other = if another.is_some() { other + 1 } else { 0 };
                     if let Some(o) = another.filter(|_| other >= SETTLED && saves.is_empty()) {
                         log!("{} is played now", o.name);
-                        break Ok(());
+                        over = Some(Instant::now()); // what has just happened still gets its clip
                     }
                 }
             }
@@ -513,7 +517,13 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
     if let Err(e) = rustysteel_media::mp4::name_sounds(&part, &names) {
         log!("the sound tracks have no names: {e}");
     }
-    rustysteel_common::patiently(|| std::fs::rename(&part, &path)).map_err(|e| e.to_string())?;
+    // Another program may still read it, as those that look for viruses do.
+    let until = Instant::now() + Duration::from_secs(10);
+    while let Err(e) = rustysteel_common::patiently(|| std::fs::rename(&part, &path)) {
+        if Instant::now() > until {
+            return Err(format!("the clip is still called {}: {e}", part.display()));
+        }
+    }
     log!("{seconds:.2} s written");
     Ok((path.display().to_string(), start, end))
 }
