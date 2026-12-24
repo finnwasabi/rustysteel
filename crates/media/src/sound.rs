@@ -222,6 +222,29 @@ pub struct Tape {
     ready: Vec<Frame>,
     from: usize,
     next: usize,
+    /// Stretches without a gap: the first packet, and how many frames later than counted it is heard
+    stretches: Vec<(usize, i64)>,
+}
+
+/// Recorders differ from the even beat of the packets by some milliseconds, which means nothing. More than this is a gap.
+const GAP: i64 = 2 * BLOCK as i64;
+
+fn stretches(track: &Track) -> Vec<(usize, i64)> {
+    let mut all = vec![(0, 0)];
+    let mut late = 0;
+    for (i, p) in track.packets.iter().enumerate() {
+        let now = p.time - (i * BLOCK) as i64;
+        if now > late + GAP {
+            late = now;
+            all.push((i, late));
+        }
+    }
+    all
+}
+
+/// Whether the packets follow each other without a gap, so that counting them tells the time
+pub fn even(track: &Track) -> bool {
+    stretches(track).len() == 1
 }
 
 // SAFETY: the decoder is free threaded, and only one thread has the tape at a time.
@@ -265,6 +288,7 @@ impl Tape {
             mft.SetOutputType(0, &output, 0)?;
             let (out, buffer) = room(&mft, 16384)?;
             Ok(Self {
+                stretches: stretches(track),
                 track: track.clone(),
                 mft,
                 out,
@@ -278,12 +302,29 @@ impl Tape {
 
     /// Frames in the track
     pub fn length(&self) -> i64 {
-        self.track.packets.len() as i64 * BLOCK as i64 - self.track.start
+        let late = self.stretches.last().map_or(0, |s| s.1);
+        self.track.packets.len() as i64 * BLOCK as i64 + late - self.track.start
     }
 
-    /// Adds the sound from frame `at` on to `mix`. What lies outside of the track is silent.
+    /// Adds the sound from frame `at` on to `mix`. What lies outside of the track, or in a gap, is silent.
     pub fn add(&mut self, clip: &Mp4, at: i64, mix: &mut [Frame], gain: impl Fn(usize) -> f32) -> io::Result<()> {
         let at = at + self.track.start;
+        let block = BLOCK as i64;
+        for i in 0..self.stretches.len() {
+            let (first, late) = self.stretches[i];
+            let end = self.stretches.get(i + 1).map_or(self.track.packets.len(), |s| s.0);
+            let from = (first as i64 * block + late).max(at);
+            let to = (end as i64 * block + late).min(at + mix.len() as i64);
+            if from < to {
+                let skip = (from - at) as usize;
+                self.stretch(clip, from - late, &mut mix[skip..(to - at) as usize], |i| gain(skip + i))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for packets that follow each other, `at` counted in packets.
+    fn stretch(&mut self, clip: &Mp4, at: i64, mix: &mut [Frame], gain: impl Fn(usize) -> f32) -> io::Result<()> {
         let (first, last) = (at.max(0), (at + mix.len() as i64).min(self.track.packets.len() as i64 * BLOCK as i64));
         if first >= last {
             return Ok(());
@@ -548,6 +589,58 @@ mod tests {
         tape.add(&clip, -1300, &mut mix, |_| 1.0).unwrap();
         tape.add(&clip, 60_000, &mut mix, |_| 1.0).unwrap();
         assert!(mix.iter().all(|f| *f == [0.0; 2]));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn sound_after_a_gap_comes_when_it_should() {
+        crate::start().unwrap();
+        // One loud second, a gap of two seconds, and another loud second
+        let tone = |i: usize| [(i as f32 * 0.06).sin() * 0.3; 2];
+        let mut packets = vec![];
+        let mut aac = Aac::new(192).unwrap();
+        aac.write((0..96_000).map(tone).map(|f| to_file(&f)), &mut packets).unwrap();
+        aac.finish(&mut packets).unwrap();
+        let path = std::env::temp_dir().join(format!("rustysteel-gap-{}.mp4", std::process::id()));
+        let track = mp4::NewTrack {
+            kind: mp4::Kind::Sound,
+            scale: RATE as u32,
+            entry: aac_entry(192),
+            name: "Game".into(),
+            size: (0, 0),
+            skip: 0,
+            length: None,
+        };
+        let mut w = mp4::Writer::create(&path, vec![track], 200).unwrap();
+        for (i, p) in packets.iter().enumerate() {
+            // A little uneven all the time, as some recorders write it
+            let uneven = if i % 2 == 0 { 1000 } else { 1048 };
+            w.write(0, p, if i == 46 { 1000 + 96_000 } else { uneven }, true).unwrap();
+        }
+        w.finish().unwrap();
+        let clip = Mp4::open(&path).unwrap();
+        let track = &clip.tracks[0];
+        assert!(!even(track));
+        assert_eq!(stretches(track).len(), 2);
+        let mut tape = Tape::new(track).unwrap();
+        let gap = 47 * BLOCK;
+        let mut whole = vec![[0.0; 2]; tape.length() as usize];
+        tape.add(&clip, 0, &mut whole, |_| 1.0).unwrap();
+        let top = |part: &[Frame]| part.iter().fold(0f32, |a, f| a.max(f[0].abs()));
+        assert!(top(&whole[gap - 5000..gap - 100]) > 0.25);
+        assert_eq!(top(&whole[gap..gap + 95_900]), 0.0);
+        assert!(top(&whole[gap + 96_100..gap + 100_000]) > 0.25);
+        // Pieces, also ones that lie across both ends of the gap, are the same as the whole. The strength counts from their start.
+        let mut tape = Tape::new(track).unwrap();
+        for at in (0..whole.len() - 30_000).step_by(29_000) {
+            let mut piece = vec![[0.0; 2]; 30_000];
+            tape.add(&clip, at as i64, &mut piece, |i| if i < 15_000 { 1.0 } else { 0.5 }).unwrap();
+            for (i, p) in piece.iter().enumerate() {
+                let should = whole[at + i][0] * if i < 15_000 { 1.0 } else { 0.5 };
+                assert!((p[0] - should).abs() < 0.01, "{at} + {i}: {} and not {should}", p[0]);
+            }
+        }
+        assert_eq!(peaks(&clip, track, 480).unwrap()[gap / 480 + 100], 0);
         std::fs::remove_file(path).unwrap();
     }
 

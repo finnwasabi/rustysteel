@@ -237,7 +237,8 @@ fn make(job: &Job, out: &Path, watch: &mut Watch) -> io::Result<Done> {
     };
     let untouched = pieces.len() == 1 && first.part.stickers.is_empty() && job.music.is_none() && !job.tall;
     if untouched && job.height == 0 && job.fps == 0 {
-        if let Some(done) = copy(job, first, out, watch)? {
+        // Pictures in front of the first key frame can take more room than they did, so the size is looked at again.
+        if let Some(done) = copy(job, first, out, watch)?.filter(|d| job.max_bytes == 0 || d.bytes <= job.max_bytes) {
             return Ok(done);
         }
     }
@@ -567,7 +568,7 @@ fn voices(job: &Job, pieces: &[Piece], kbps: u32) -> io::Result<Vec<(Voice, NewT
             .collect();
         if job.separate || heard.len() <= 1 {
             let voice = |(n, t): (usize, &Track)| {
-                if p.gain(n) == 1.0 && kbps == MIX_KBPS && t.scale as i64 == RATE {
+                if p.gain(n) == 1.0 && kbps == MIX_KBPS && t.scale as i64 == RATE && sound::even(t) {
                     Ok(Voice::copy(&p.clip, t, p.from, p.length))
                 } else {
                     Voice::mix(Mixer::new(pieces, job.join, None, Some(n))?, kbps, &t.name)

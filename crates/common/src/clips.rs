@@ -8,12 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows::{
-    core::PCWSTR,
+    core::{implement, Ref, HRESULT, PCWSTR},
     Win32::{
+        Foundation::E_ABORT,
         System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
         UI::Shell::{
-            FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-            FOF_NOERRORUI, FOF_SILENT,
+            FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
+            FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, TSF_DELETE_RECYCLE_IF_POSSIBLE,
         },
     },
 };
@@ -38,6 +39,9 @@ pub struct Note {
     /// Where it was given to, newest last
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<Share>,
+    /// Files that were made of it to give away
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prepared: Vec<Prepared>,
     /// What the editor changed: trim, sound, pictures. Only the page knows what is in it.
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub edit: serde_json::Value,
@@ -49,6 +53,23 @@ pub struct Share {
     pub site: String,
     /// Milliseconds since 1970
     pub time: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prepared {
+    /// Stands for everything that decides what is in the file: the edits and the size
+    pub job: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub seconds: f64,
+}
+
+impl Prepared {
+    /// Whether the file is still there as it was made
+    pub fn exists(&self) -> bool {
+        fs::metadata(&self.path).is_ok_and(|m| m.is_file() && m.len() == self.bytes)
+    }
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -105,6 +126,33 @@ pub fn too_many(dir: &Path, keep: usize) -> Vec<PathBuf> {
     all.into_iter().map(|(_, p)| p).collect()
 }
 
+/// Stops a deletion that would be for good. The flags alone do not: Windows deletes for good what the bin cannot take.
+#[implement(IFileOperationProgressSink)]
+struct OnlyToTheBin;
+
+#[rustfmt::skip]
+#[allow(non_snake_case)]
+impl IFileOperationProgressSink_Impl for OnlyToTheBin_Impl {
+    fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> windows::core::Result<()> {
+        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0 { Ok(()) } else { Err(E_ABORT.into()) }
+    }
+    fn StartOperations(&self) -> windows::core::Result<()> { Ok(()) }
+    fn FinishOperations(&self, _: HRESULT) -> windows::core::Result<()> { Ok(()) }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> { Ok(()) }
+    fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> { Ok(()) }
+    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> { Ok(()) }
+    fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> { Ok(()) }
+    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> { Ok(()) }
+    fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> { Ok(()) }
+    fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> { Ok(()) }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> { Ok(()) }
+    fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> { Ok(()) }
+    fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> { Ok(()) }
+    fn ResetTimer(&self) -> windows::core::Result<()> { Ok(()) }
+    fn PauseTimer(&self) -> windows::core::Result<()> { Ok(()) }
+    fn ResumeTimer(&self) -> windows::core::Result<()> { Ok(()) }
+}
+
 /// Moves a file to the recycle bin. Fails, instead of deleting for good, where there is no bin.
 pub fn recycle(path: &Path) -> io::Result<()> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -115,7 +163,7 @@ pub fn recycle(path: &Path) -> io::Result<()> {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE)?;
             let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)?;
-            op.DeleteItem(&item, None)?;
+            op.DeleteItem(&item, &IFileOperationProgressSink::from(OnlyToTheBin))?;
             op.PerformOperations()?;
             op.GetAnyOperationsAborted()
         })();
@@ -166,6 +214,16 @@ mod tests {
         edit(&d, &d.join("5.mp4"), |n| *n = Note::default()).unwrap();
         assert_eq!(notes(&d).len(), 5);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_deleted_for_good() {
+        let sink = IFileOperationProgressSink::from(OnlyToTheBin);
+        // SAFETY: plain calls on our own object, which does not look at the item.
+        unsafe {
+            assert!(sink.PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, None).is_ok());
+            assert_eq!(sink.PreDeleteItem(0, None).unwrap_err().code(), E_ABORT);
+        }
     }
 
     #[test]

@@ -148,6 +148,17 @@ fn same(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The file that this job made before, to share it again.
+#[tauri::command(async)]
+fn prepared(library: State<Library>, mut job: rustysteel_media::export::Job) -> Result<Option<Made>, String> {
+    text(editor::resolve(&library, &mut job))?;
+    let done = text(editor::prepared(&data_dir(), &job))?;
+    Ok(done.map(|d| {
+        library.add(&d.path);
+        editor::made(d)
+    }))
+}
+
 /// Makes a new file out of clips. `progress` hears how far it is, from 0 to 1.
 #[tauri::command(async)]
 fn export_clip(
@@ -199,8 +210,11 @@ fn export_clip(
     library.add(&done.path);
     // There may be notes about a deleted clip that had this name.
     text(library::forget(&done.path))?;
-    if purpose == Purpose::Trim {
-        text(library::annotate(&done.path, Patch::trimmed()))?;
+    match purpose {
+        Purpose::Trim => text(library::annotate(&done.path, Patch::trimmed()))?,
+        // The file is good, even when it has to be made anew the next time.
+        Purpose::Share => editor::remember(&data_dir(), &job, &done).unwrap_or_else(|e| log!("prepared file not noted: {e}")),
+        _ => {}
     }
     Ok(Some(editor::made(done)))
 }
@@ -350,6 +364,7 @@ fn main() {
             clip_tracks,
             add_sticker,
             snapshot,
+            prepared,
             export_clip,
             pick_music,
             stop_export,

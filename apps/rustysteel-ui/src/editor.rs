@@ -1,6 +1,9 @@
 //! What the editor of clips needs besides the library: sound for the preview, stickers, and the process that exports.
 use crate::library::{id, Library};
-use rustysteel_common::{clips, data_dir};
+use rustysteel_common::{
+    clips::{self, Prepared},
+    data_dir,
+};
 use rustysteel_media::{
     export::{self, Done, Job, Said},
     mp4::Mp4,
@@ -206,6 +209,46 @@ impl Exports {
     }
 }
 
+/// Stands for a job, whatever its file is called
+fn mark(job: &Job) -> io::Result<String> {
+    let mut h = std::hash::DefaultHasher::new();
+    let job = Job {
+        out: PathBuf::new(),
+        ..job.clone()
+    };
+    serde_json::to_string(&job)?.hash(&mut h);
+    Ok(format!("{:016x}", h.finish()))
+}
+
+/// A file to give away that the same job made before, when it is still there
+pub fn prepared(dir: &Path, job: &Job) -> io::Result<Option<Done>> {
+    let [part] = job.parts.as_slice() else { return Ok(None) };
+    let mark = mark(job)?;
+    let note = clips::notes(dir).remove(&part.path.display().to_string()).unwrap_or_default();
+    let found = note.prepared.into_iter().find(|p| p.job == mark && p.exists());
+    Ok(found.map(|p| Done {
+        path: p.path,
+        bytes: p.bytes,
+        seconds: p.seconds,
+        ..Done::default()
+    }))
+}
+
+/// Remembers a file that was made to give away.
+pub fn remember(dir: &Path, job: &Job, done: &Done) -> io::Result<()> {
+    let [part] = job.parts.as_slice() else { return Ok(()) };
+    let job = mark(job)?;
+    clips::edit(dir, &part.path, |note| {
+        note.prepared.retain(|p| p.job != job && p.exists());
+        note.prepared.push(Prepared {
+            job,
+            path: done.path.clone(),
+            bytes: done.bytes,
+            seconds: done.seconds,
+        });
+    })
+}
+
 /// `name.mp4`, or `name 2.mp4` when that is there already
 pub fn free_name(folder: &Path, name: &str, ending: &str) -> PathBuf {
     let name: String = name
@@ -264,6 +307,38 @@ mod tests {
         let a = snapshot(&dir, "x", (1, 1), &[1, 2, 3, 255]).unwrap().0;
         let b = snapshot(&dir, "x", (1, 1), &[1, 2, 3, 255]).unwrap().0;
         assert_eq!((a, b), (dir.join("x.png"), dir.join("x 2.png")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_prepared_file_is_found_again_for_the_same_job_only() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-prepared-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut job = Job {
+            parts: vec![export::Part {
+                path: dir.join("a.mp4"),
+                to: 5.5,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(prepared(&dir, &job).unwrap().is_none());
+        let done = Done {
+            path: dir.join("made.mp4"),
+            bytes: 4,
+            seconds: 5.5,
+            ..Default::default()
+        };
+        fs::write(&done.path, "made").unwrap();
+        job.out = done.path.clone();
+        remember(&dir, &job, &done).unwrap();
+        job.out = PathBuf::new();
+        assert_eq!(prepared(&dir, &job).unwrap(), Some(done.clone()));
+        let smaller = Job { max_bytes: 9, ..job.clone() };
+        assert!(prepared(&dir, &smaller).unwrap().is_none());
+        // Another file has taken its place.
+        fs::write(&done.path, "other").unwrap();
+        assert!(prepared(&dir, &job).unwrap().is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 

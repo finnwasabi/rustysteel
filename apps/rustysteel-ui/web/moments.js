@@ -2,7 +2,7 @@
 import { icon } from './icons.js';
 import { rules } from './auto.js';
 import { play } from './editor.js';
-import { exportClip, grab, isEdited, montage, share, siteName } from './share.js';
+import { exportClip, grabClip, isEdited, montage, share, siteName } from './share.js';
 import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, onRefresh, popover, question, redraw, search, segments, square, state, text, toast, toggle } from './ui.js';
 
 export let library = { clips: [], folder: '', free: 0, total: 0 }, loaded = false;
@@ -209,7 +209,7 @@ export function fill() {
     img.onload = () => img.classList.remove('none');
     const more = square('more', `More for ${c.label}`, () => menu(more, [['Share to...', 'share', () => details(c.id).then(d => share(c, d.seconds)).then(fill)], ['Export', 'bring', () => details(c.id).then(d => exportClip(c, d.seconds))], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', () => retitle(c)], ['Open file location', 'folder', () => reveal(c)], null, ['Delete', 'bin', () => discard(c), { bad: true }]]));
     const box = make('article', { className: 'clip', data: { id: c.id } }, make('div', { className: 'day cut', textContent: first ? group : '' }), make('div', { className: 'shot' }, img, make('span', { className: 'badge' }), make('time')),
-      make('button', { className: 'open', ariaLabel: `Open ${c.label}`, draggable: true, onclick: () => picking || picked.size ? pick(c, box) : play(c), ondragstart: grab(c.id) }), make('button', { className: 'tick', icon: 'check', ariaLabel: `Select ${c.label}`, title: 'Select', onclick: () => pick(c, box) }),
+      make('button', { className: 'open', ariaLabel: `Open ${c.label}`, draggable: true, onclick: () => picking || picked.size ? pick(c, box) : play(c), ondragstart: grabClip(c) }), make('button', { className: 'tick', icon: 'check', ariaLabel: `Select ${c.label}`, title: 'Select', onclick: () => pick(c, box) }),
       make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date)}, ${megabytes(c.size)}${c.shared?.length ? `, shared on ${siteName(c.shared.at(-1).site)}` : ''}`)), make('div', { className: 'side' }, star(c), square('share', `Share ${c.label}`, () => details(c.id).then(d => share(c, d.seconds)).then(fill)), more)));
     box.classList.toggle('picked', picked.has(c.id));
     lengths.observe(box);

@@ -38,8 +38,8 @@ export const addSticker = async (kind, data) => invoke('add_sticker', new Uint8A
 
 // Jobs
 
-/// Turns a clip with its edits into what the export wants. `clean` leaves out all but the trim.
-export async function part(c, e = c.edit || {}, clean = false) {
+/// Turns a clip with its edits into what the export wants. `clean` leaves out all but the trim, `tall` is the shape of the video.
+export async function part(c, e = c.edit || {}, clean = false, tall = e.tall) {
   const p = { path: c.id, from: e.from || 0, to: e.to || 0 };
   if (clean) return p;
   // A track can be muted without ever having had its volume changed.
@@ -47,7 +47,7 @@ export async function part(c, e = c.edit || {}, clean = false) {
   if (e.crop !== undefined) p.crop = e.crop;
   p.stickers = [];
   const items = (e.items || []).filter(i => i.sticker || i.text?.trim());
-  const [w, h] = items.length ? canvasSize(e, await invoke('clip_tracks', { id: c.id })) : [];
+  const [w, h] = items.length ? canvasSize({ tall }, await invoke('clip_tracks', { id: c.id })) : [];
   for (const i of items) {
     let { sticker: path, width } = i;
     if (!path) {
@@ -141,10 +141,23 @@ export const grab = (id, taken) => e => {
   e.preventDefault();
   invoke('drag_clip', { id }).then(ok => ok && taken?.()).catch(fail('The clip cannot be dragged'));
 };
+/// How many sound tracks a clip has. Other programs and sites play only the first one. 0 for a file that cannot be exported.
+const soundsOf = c => invoke('clip_tracks', { id: c.id }).then(t => t.sounds.length, () => 0);
+const shareJob = async (c, size) => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB });
+/// The same for a clip of the library. One with several sound tracks is given as the file that was prepared of it, if there is one.
+export const grabClip = c => async e => {
+  e.preventDefault();
+  try {
+    const apart = await soundsOf(c) > 1, made = apart && await invoke('prepared', { job: await shareJob(c, 0) });
+    if (await invoke('drag_clip', { id: made ? made.id : c.id }) && apart && !made) toast('The clip has its sounds apart', 'Most programs play only the first one, the game. Share the clip to get a file with all of them.');
+  } catch (err) { fail('The clip cannot be dragged')(err); }
+};
 
-export function share(c, seconds) {
+export async function share(c, seconds) {
+  const whole = await soundsOf(c) < 2;
   let site = localStorage.site in SITES ? localStorage.site : 'discord';
-  const ready = {}, sizes = {};
+  const ready = {}, looked = {}, sizes = {};
+  let busy = false;
   return dialog('share', close => {
     const list = make('div', { className: 'sites', role: 'group', ariaLabel: 'Where to' }), body = make('div', { className: 'body' });
     const given = async () => {
@@ -152,7 +165,11 @@ export function share(c, seconds) {
       dispatchEvent(new CustomEvent('shared', { detail: c.id }));
     };
     const paint = () => {
-      const [name, how, first = '0'] = SITES[site], size = sizes[site] ?? first, file = ready[size] || (size === '0' && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
+      const [name, how, first = '0'] = SITES[site], size = sizes[site] ?? first, file = ready[size] || (size === '0' && whole && !isEdited(c.edit) ? { id: c.id, bytes: c.size } : undefined);
+      if (!file && !looked[size]) {
+        looked[size] = true;
+        shareJob(c, size).then(job => invoke('prepared', { job })).then(made => { if (made) { ready[size] ||= made; paint(); } }).catch(() => {}); // it is made anew then
+      }
       for (const b of list.children) b.ariaPressed = b.dataset.site === site;
       const tile = make('div', { className: `tile${file ? '' : ' waits'}`, draggable: !!file }, make('img', { src: address('thumb', c.id), alt: '', draggable: false }), text('', file ? `Drag me, ${megabytes(file.bytes)}` : 'Not ready yet'));
       if (file) tile.ondragstart = grab(file.id, given);
@@ -162,10 +179,12 @@ export function share(c, seconds) {
           make('button', { icon: 'copy', onclick: () => invoke('copy_clip', { id: file.id }).then(() => { toast('Clip copied', 'Paste it with Ctrl+V.'); given(); }, fail('Not copied')) }, 'Copy file'),
           make('button', { icon: 'folder', onclick: () => invoke('reveal_clip', { id: file.id }).catch(fail('Folder not opened')) }, 'Show in folder'),
           site !== 'discord' && make('button', { className: 'main', icon: 'leave', onclick: () => { invoke('reveal_clip', { id: file.id }); invoke('open_site', { site }).then(given, fail('Page not opened')); } }, `Open ${name}`),
-        ].filter(Boolean) : [make('button', { className: 'main', textContent: 'Prepare file', onclick: async e => {
-          e.target.disabled = true;
-          const made = await run('Preparing the clip', async () => ({ parts: [await part(c)], tall: !!c.edit?.tall, max_bytes: size * MB }), 'share', wantedName(c));
+        ].filter(Boolean) : [make('button', { className: 'main', textContent: 'Prepare file', disabled: busy, onclick: async e => {
+          e.target.disabled = busy = true;
+          const made = await run('Preparing the clip', () => shareJob(c, size), 'share', wantedName(c));
+          busy = false;
           if (made) ready[size] = made;
+          if (made && !body.closest('dialog')?.open) toast('Clip ready to share', `${made.name}, ${megabytes(made.bytes)}`, false, ['Show in folder', () => invoke('reveal_clip', { id: made.id }).catch(fail('Folder not opened'))]);
           paint();
         } })]));
     };
@@ -218,7 +237,7 @@ export function montage(chosen) {
     if (!yes) return;
     const d = new Date(), two = n => String(n).padStart(2, '0');
     const name = `Montage ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`;
-    const made = await run('Creating the montage', async () => ({ ...job, parts: await Promise.all(list.map(c => part(c))) }), 'montage', name);
+    const made = await run('Creating the montage', async () => ({ ...job, parts: await Promise.all(list.map(c => part(c, c.edit || {}, false, job.tall))) }), 'montage', name);
     if (!made) return;
     toast('Montage created', `${clock(made.seconds)}, ${megabytes(made.bytes)}`);
     await show();
