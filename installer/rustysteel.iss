@@ -1,5 +1,5 @@
 ; Per-user installer, no admin rights. Build: ISCC installer\rustysteel.iss (after cargo build --release --workspace)
-#define Version "0.6.0"
+#define Version "0.6.1"
 ; Where cargo builds: ISCC /DBuild=D:\somewhere, or the usual folder
 #ifndef Build
 #define Build "..\target"
@@ -30,8 +30,10 @@ CloseApplications=no
 Source: "{#Bin}\rustysteel.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\rustysteel-capture.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\rustysteel-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
-; Built on its own, see tools\speech\README.md
-Source: "{#Build}\speech\own\rustysteel-speech.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+; Only 0.6.0 had it.
+Type: files; Name: "{app}\rustysteel-speech.exe"
 
 [Icons]
 Name: "{userprograms}\RustySteel GG"; Filename: "{app}\rustysteel.exe"

@@ -139,10 +139,7 @@ dialog.welcome { width: 560px; }
 .welcome .row { padding: 12px 0; }
 dialog .row p { margin: 0; }
 dialog::backdrop { background: light-dark(#0006, #000a); }
-dialog p { margin-top: 8px; color: var(--dim); text-wrap: pretty; overflow-wrap: anywhere; }
-dialog > .stack { margin-top: 20px; }
-dialog > .stack > .segments { margin-top: 0; }
-dialog > .stack ~ p { margin-top: 20px; }
+dialog p { margin-top: 8px; color: var(--dim); text-wrap: pretty; }
 dialog input[type=text] { width: 100%; margin-top: 16px; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
 #toasts { inset: auto 24px 24px auto; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; overflow: visible; flex-direction: column; gap: 8px; }

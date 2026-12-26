@@ -6,7 +6,6 @@ mod levels;
 mod library;
 mod noises;
 mod share;
-mod speech;
 
 use editor::{Exports, Made, Purpose};
 use library::{Details, Library, Listing, Patch};
@@ -16,7 +15,6 @@ use rustysteel_common::{
     log, logging, named,
     single::Single,
 };
-use speech::Speech;
 use std::{
     path::Path,
     sync::{
@@ -290,48 +288,6 @@ fn from_soundpad() -> Result<noises::Brought, String> {
     text(noises::from_soundpad())
 }
 
-/// Where the user keeps clips
-fn clip_folder(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let videos = app.path().video_dir().map_err(|e| e.to_string())?;
-    match ask(app.state(), Request::GetConfig)? {
-        Response::Config { config, .. } => Ok(library::folder(&videos, &config.capture)),
-        other => Err(format!("unexpected answer: {other:?}")),
-    }
-}
-
-/// Whether subtitles can be made, or what has to be downloaded for that first
-#[tauri::command(async)]
-fn speech_ready(app: tauri::AppHandle, language: &str) -> Result<speech::Ready, String> {
-    Ok(speech::ready(&clip_folder(&app)?, language))
-}
-
-#[tauri::command(async)]
-fn fetch_speech(app: tauri::AppHandle, speech: State<Speech>, language: &str, progress: tauri::ipc::Channel<f64>) -> Result<(), String> {
-    text(speech.fetch(&clip_folder(&app)?, language, |p| {
-        let _ = progress.send(p);
-    }))
-}
-
-/// Writes down what is said on these sound tracks of a clip.
-#[tauri::command(async)]
-fn write_down(
-    app: tauri::AppHandle,
-    id: &str,
-    tracks: Vec<usize>,
-    language: &str,
-    progress: tauri::ipc::Channel<f64>,
-) -> Result<Vec<speech::Line>, String> {
-    let clip = text(app.state::<Library>().path(id))?;
-    text(app.state::<Speech>().write_down(&clip_folder(&app)?, &clip, &tracks, language, |p| {
-        let _ = progress.send(p);
-    }))
-}
-
-#[tauri::command]
-fn stop_speech(speech: State<Speech>) {
-    speech.stop();
-}
-
 #[tauri::command]
 fn stop_export(exports: State<Exports>) {
     exports.stop();
@@ -436,7 +392,6 @@ fn save_memory(window: &WebviewWindow, on: bool) {
 
 /// Lets the page save what was changed a moment ago, and closes the window then. A page that hangs is not waited for.
 fn farewell(window: &WebviewWindow) {
-    window.state::<Speech>().stop();
     let _ = window.eval("dispatchEvent(new Event('closing'))");
     let window = window.clone();
     named("farewell", move || {
@@ -469,7 +424,6 @@ fn main() {
         .manage(Link(Mutex::new(None)))
         .manage(Library::default())
         .manage(Exports::default())
-        .manage(Speech::default())
         .manage(levels::Turn::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Resized(_) = event {
@@ -524,10 +478,6 @@ fn main() {
             has_soundpad,
             from_soundpad,
             stop_export,
-            speech_ready,
-            fetch_speech,
-            write_down,
-            stop_speech,
             copy_clip,
             drag_clip,
             open_clip,

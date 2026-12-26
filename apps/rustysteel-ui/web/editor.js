@@ -1,10 +1,9 @@
 // The player and editor of one clip. Its order is the one of SteelSeries Moments: facts on top, the video, what belongs to the
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
-import { choose, fail, invoke, make, menu, popover, redraw, segments, shutPopup, slider, square, text, toast, toggle as toggle_ } from './ui.js';
+import { choose, fail, invoke, make, menu, popover, redraw, segments, shutPopup, slider, square, text, toast } from './ui.js';
 import { address, clock, details, discard, edit, fill, found, lost, megabytes, reach, retitle, reveal, saved, star } from './moments.js';
 import { playback } from './playback.js';
-import { fresh, listen, stage, styles, whose } from './subtitles.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, lettering, saveTrim, share, siteName } from './share.js';
 
 // The channels of the mixer, in its order. A clip has a sound track for each, so that every one can be made louder, quieter or silent.
@@ -80,7 +79,7 @@ export async function play(c) {
   // The video, and what lies on it
 
   const items = make('div', { className: 'items' });
-  const subtitles = make('div', { className: 'subtitles' }), canvas = make('div', { className: 'canvas' }, subtitles, items), film = make('div', { className: 'film' }, video, canvas), screen = make('div', { className: 'screen' }, film);
+  const canvas = make('div', { className: 'canvas' }, items), film = make('div', { className: 'film' }, video, canvas), screen = make('div', { className: 'screen' }, film);
   screen.onclick = ev => { if (ev.target === video || ev.target === items) { if (chosen) select(); else toggle(); } };
   const shape = () => {
     const w = screen.clientWidth, h = screen.clientHeight, r = info.width / info.height, wide = Math.min(w, h * r);
@@ -103,7 +102,6 @@ export async function play(c) {
   const themed = new MutationObserver(() => waves.forEach(w => w.paint?.()));
   themed.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-  const speak = stage(subtitles, () => e.captions, () => canvasSize(e, info));
   const itemName = i => i.text !== undefined ? i.text.split('\n')[0] || 'Text' : i.name || 'Picture';
   /// Places one text or picture on the video.
   function place(i) {
@@ -199,64 +197,6 @@ export async function play(c) {
   }
   const balancing = make('button', { icon: 'mic', title: 'Sets the volumes of the voices to fit the game', onclick: () => { balancing.disabled = true; balance().catch(fail('Not balanced')).finally(() => { balancing.disabled = false; }); } }, 'Balance voices');
 
-  // Subtitles
-
-  const script = make('div', { className: 'script' }), spoken = () => e.captions?.lines || [];
-  const said = make('details', { open: true, hidden: true }, make('summary', {}, make('h3', { textContent: 'Subtitles' }), icon('down')), make('div', {}, script));
-  /// The voices that a clip has on tracks of their own, or else everything that is heard in it
-  const voices = () => {
-    const all = info.sounds.map((s, i) => ({ who: kind(s, i), track: i })).filter(v => !silent[v.track]), own = all.filter(v => VOICES.includes(v.who));
-    return (own.length ? own : all).map(v => ({ ...v, name: own.length ? whose(v.who) : NAMES[v.who] || `Sound ${v.track + 1}` })).sort((a, b) => ORDER.indexOf(b.who) - ORDER.indexOf(a.who));
-  };
-  async function write() {
-    const from = voices();
-    if (!from.length) return toast('Nothing to write down', 'Nobody is heard in this clip.');
-    const lines = await listen(c, from, seconds);
-    if (!lines) return;
-    if (!lines.length) return toast('No words found', 'Nobody is heard clearly enough in this clip.');
-    // The user may have gone on to another clip, and there is no reason to lose them for that.
-    if (closed) { const now = c.edit || {}; await edit(c, { edit: { ...now, captions: fresh(lines, now.captions) } }); }
-    const old = e.captions, put = captions => { e.captions = captions; retold(); changed(); };
-    if (!closed) put(fresh(lines, old));
-    toast('Subtitles written', `${lines.length} ${lines.length === 1 ? 'line' : 'lines'}. Read them over before you share the clip.`, false, !closed && old && ['Undo', () => closed || put(old)]);
-  }
-  const drop = () => {
-    const old = e.captions;
-    e.captions = undefined;
-    retold();
-    changed();
-    toast('Subtitles removed', '', false, ['Undo', () => { if (closed || e.captions) return; e.captions = old; retold(); changed(); }]);
-  };
-  const retold = () => { rows(); transcript(); speak(video.currentTime, true); };
-  const look = () => { speak(video.currentTime, true); changed(); };
-  /// Every line with its time, to be read over and corrected
-  function transcript() {
-    telling.hidden = !(said.hidden = !spoken().length);
-    if (said.hidden) return script.replaceChildren();
-    const s = e.captions, both = new Set(s.lines.map(l => l.who)).size > 1;
-    const size = slider({ least: 0.03, most: 0.12, step: 0.001, zero: 0.03, value: s.size, label: 'Size of the subtitles', oninput: v => { s.size = v; look(); } });
-    const place = slider({ least: 0.15, most: 1, step: 0.005, zero: 0.15, value: s.y, label: 'Height of the subtitles', oninput: v => { s.y = v; look(); } });
-    script.replaceChildren(...[
-      make('label', { className: 'stack' }, text('dim', 'Style'), choose('Style of the subtitles', styles(), s.style, v => { s.style = v; look(); })),
-      make('div', { className: 'two' }, make('label', { className: 'stack' }, text('dim', 'Size'), size), make('label', { className: 'stack' }, text('dim', 'Height'), place)),
-      both && make('label', { className: 'even' }, toggle_('Friends in another color', s.colors, v => { s.colors = v; look(); }), 'Friends in another color'),
-      make('div', { className: 'said' }, ...s.lines.map(l => {
-        const words = make('textarea', { value: l.text, rows: 1, ariaLabel: `${whose(l.who)} at ${clock(l.from)}`, maxLength: 200, spellcheck: false });
-        words.oninput = () => { l.text = words.value.replaceAll('\n', ' '); const b = lanes.querySelector(`[data-id="${l.id}"] span`); if (b) b.textContent = l.text; look(); };
-        // Return goes on to the next line, because a line has no lines.
-        words.onkeydown = ev => { if (ev.key !== 'Enter') return; ev.preventDefault(); (words.closest('.line').nextElementSibling || words.closest('.said').firstElementChild).querySelector('textarea').focus(); };
-        words.onfocus = () => { if (video.currentTime < l.from || video.currentTime >= l.to) { video.pause(); jump(l.from + 0.5 / fps); } };
-        return make('div', { className: 'line', data: { line: l.id, channel: l.who } }, make('button', { className: 'plain', title: `${whose(l.who)}. Play from here`, onclick: () => { jump(l.from); video.play(); } }, clock(l.from)), words,
-          square('close', `Remove the line at ${clock(l.from)}`, () => { s.lines = s.lines.filter(x => x !== l); if (!s.lines.length) return drop(); retold(); changed(); }));
-      })),
-      make('div', { className: 'buttons' }, make('button', { icon: 'reset', onclick: () => write().catch(fail('No subtitles')) }, 'Make again'), make('button', { icon: 'bin', onclick: drop }, 'Remove all'))].filter(Boolean));
-  }
-  const telling = make('button', { icon: 'subtitles', title: 'Writes down what is said', onclick: () => {
-    if (spoken().length) { said.open = true; box.classList.remove('folded'); said.scrollIntoView({ block: 'start' }); return script.querySelector('textarea')?.focus(); }
-    telling.disabled = true;
-    write().catch(fail('No subtitles')).finally(() => { telling.disabled = false; });
-  } }, 'Subtitles');
-
   // The timeline
 
   const time = make('output'), whole = text('dim'), ruler = make('div', { className: 'ruler' }), head = make('i', { className: 'head' }), left = make('div', { className: 'names' }), lanes = make('div', { className: 'lanes' });
@@ -269,8 +209,6 @@ export async function play(c) {
     whole.textContent = ` / ${clock(seconds)}`;
     head.style.left = `${share01(t) * 100}%`;
     for (const b of items.children) { const i = e.items.find(x => x.id === b.dataset.id); b.hidden = !(i && (i.from <= t && t < i.to || i === chosen && video.paused)); }
-    speak(t);
-    for (const l of script.querySelectorAll('.line')) l.classList.toggle('now', spoken().some(x => x.id === l.dataset.line && x.from <= t && t < x.to));
   }
   const range = () => {
     lanes.style.setProperty('--a', `${share01(e.from) * 100}%`);
@@ -313,38 +251,27 @@ export async function play(c) {
         show();
         return box;
       }),
-      ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), spoken().length && make('div', { className: 'name', data: { id: 'subtitles' } }, make('button', { className: 'plain cut', onclick: () => telling.click() }, icon('subtitles'), text('cut', 'Subtitles'))), make('div', { className: 'adds' }, adding, telling, names.some(n => n.channel === 'game') && names.some(n => VOICES.includes(n.channel)) && balancing), file].filter(Boolean));
+      ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), make('div', { className: 'adds' }, adding, names.some(n => n.channel === 'game') && names.some(n => VOICES.includes(n.channel)) && balancing), file].filter(Boolean));
     lanes.replaceChildren(ruler, ...marked ? [marks] : [], make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
       ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i])),
-      ...e.items.map(i => make('div', { className: 'lane thin' }, bar(i, itemName(i), () => select(i), () => remove(i), () => [0, seconds]))),
-      ...spoken().length ? [make('div', { className: `lane thin lines${new Set(spoken().map(l => l.who)).size > 1 ? ' both' : ''}` }, ...spoken().map(l => bar(l, l.text, () => point(l), () => script.querySelector(`[data-line="${l.id}"] .square`)?.click(), () => room(l))))] : [], head);
+      ...e.items.map(i => {
+        const bar = make('div', { className: 'bar', data: { id: i.id }, tabIndex: 0, ariaLabel: `${itemName(i)}, when it is shown. Arrow keys move it.` }, make('b'), text('cut', itemName(i)), make('b'));
+        const put = () => { bar.style.left = `${share01(i.from) * 100}%`; bar.style.width = `${share01(i.to - i.from) * 100}%`; paint(); };
+        bar.onpointerdown = ev => {
+          select(i);
+          const { from, to } = i, one = lanes.clientWidth / seconds, edge = [...bar.children].indexOf(ev.target);
+          drag(ev, dx => {
+            const by = dx / one;
+            if (edge === 0) i.from = limit(from + by, 0, to - 0.2); else if (edge === 2) i.to = limit(to + by, from + 0.2, seconds); else { i.from = limit(from + by, 0, seconds - (to - from)); i.to = i.from + to - from; }
+            put();
+          }, changed);
+        };
+        bar.onkeydown = ev => { const n = { ArrowLeft: -0.1, ArrowRight: 0.1 }[ev.key]; if (ev.key === 'Delete') { ev.stopPropagation(); return remove(i); } if (!n) return; ev.preventDefault(); ev.stopPropagation(); const long = i.to - i.from; i.from = limit(i.from + n, 0, seconds - long); i.to = i.from + long; put(); changed(); };
+        put();
+        return make('div', { className: 'lane thin' }, bar);
+      }), head);
     range();
     silent.forEach((_, i) => nothing(i));
-  }
-  /// From where to where a line can be moved: not over the ones beside it of the same voice
-  const room = l => { const same = spoken().filter(x => x !== l && x.who === l.who); return [Math.max(0, ...same.filter(x => x.from < l.from).map(x => x.to)), Math.min(seconds, ...same.filter(x => x.from > l.from).map(x => x.from))]; };
-  /// Shows a line in the list. The mouse must not lose its bar for that.
-  function point(l) {
-    video.pause();
-    jump(l.from + 0.5 / fps);
-    script.querySelector(`[data-line="${l.id}"]`)?.scrollIntoView({ block: 'nearest' });
-  }
-  /// When something is shown, as a bar that can be moved and pulled at its ends, as far as `reaches` says
-  function bar(i, name, press, away, reaches) {
-    const bar = make('div', { className: 'bar', data: { id: i.id, channel: i.who || '' }, tabIndex: 0, title: i.who ? name : '', ariaLabel: `${name}, when it is shown. Arrow keys move it.` }, make('b'), text('cut', name), make('b'));
-    const put = () => { bar.style.left = `${share01(i.from) * 100}%`; bar.style.width = `${share01(i.to - i.from) * 100}%`; if (i.who) speak(video.currentTime, true); paint(); };
-    bar.onpointerdown = ev => {
-      press();
-      const { from, to } = i, [least, most] = reaches(), one = lanes.clientWidth / seconds, edge = [...bar.children].indexOf(ev.target);
-      drag(ev, dx => {
-        const by = dx / one;
-        if (edge === 0) i.from = limit(from + by, least, to - 0.2); else if (edge === 2) i.to = limit(to + by, from + 0.2, most); else { i.from = limit(from + by, least, most - (to - from)); i.to = i.from + to - from; }
-        put();
-      }, changed);
-    };
-    bar.onkeydown = ev => { const n = { ArrowLeft: -0.1, ArrowRight: 0.1 }[ev.key]; if (ev.key === 'Delete') { ev.stopPropagation(); return away(); } if (!n) return; ev.preventDefault(); ev.stopPropagation(); const long = i.to - i.from, [least, most] = reaches(); i.from = limit(i.from + n, least, most - long); i.to = i.from + long; put(); changed(); };
-    put();
-    return bar;
   }
   /// What happened in the game, in seconds of the whole clip, so that a trim changes nothing. What would cover each other is one sign:
   /// that of the best thing, which the list has last.
@@ -446,7 +373,7 @@ export async function play(c) {
   const onShared = ev => { if (ev.detail === c.id) drawShares(); };
   addEventListener('shared', onShared);
   const words = make('div', { className: 'words', hidden: true }, make('h3', { textContent: 'Selected' }), make('div', { className: 'stack' }));
-  const aside = make('aside', {}, words, said, section('Canvas size', true, segments('Canvas size', [['', 'Original'], ['1', '9:16']], e.tall ? '1' : '', v => { e.tall = !!v; shape(); e.items.forEach(place); speak(video.currentTime, true); changed(); })),
+  const aside = make('aside', {}, words, section('Canvas size', true, segments('Canvas size', [['', 'Original'], ['1', '9:16']], e.tall ? '1' : '', v => { e.tall = !!v; shape(); e.items.forEach(place); changed(); })),
     section('Clip details', true, make('label', { className: 'stack' }, text('dim', 'Title'), title), make('label', { className: 'stack' }, text('dim', 'Tags'), make('div', { className: 'keep' }, star(c), tags)), make('label', { className: 'stack' }, text('dim', 'Description'), about)),
     section('Share activity', !!c.shared?.length, shares));
   drawShares();
@@ -538,8 +465,6 @@ export async function play(c) {
   mark();
   shape();
   drawItems();
-  transcript();
-  speak(video.currentTime, true);
   if (e.from && video.currentTime < e.from) jump(e.from);
   if (info.sounds.length) {
     sound = playback(video, address('sound', c.id), info.sounds.length);

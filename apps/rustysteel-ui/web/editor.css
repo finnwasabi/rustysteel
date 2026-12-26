@@ -67,8 +67,8 @@ textarea::placeholder { color: var(--dim); }
 .timeline .name[data-id], .timeline .lane.thin { height: 32px; }
 .timeline .name[data-id] { padding: 0; }
 .timeline .name[data-id] button { width: 100%; height: 100%; padding: 0 10px; justify-content: flex-start; font-weight: 400; }
-.timeline .adds { display: flex; flex-wrap: wrap; gap: 6px; }
-.timeline .adds button { flex: 1 1 40%; padding: 0 8px; }
+.timeline .adds { display: flex; gap: 6px; }
+.timeline .adds button { flex: 1; padding: 0 8px; }
 .timeline .name.chosen { box-shadow: inset 0 0 0 1px var(--ink); }
 .timeline .lanes { position: relative; touch-action: none; }
 .ruler { position: relative; font-size: 12px; line-height: 24px; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -196,29 +196,3 @@ dialog.montage[open] { display: flex; flex-direction: column; overflow: hidden; 
 .rows .clip .tick { top: 14px; left: 156px; }
 .rows .shot .badge { display: none; }
 .toast button.act { width: auto; height: 30px; margin: 10px 0 0; padding: 0 12px; }
-
-/* Subtitles */
-.film .subtitles { position: absolute; inset: 0; pointer-events: none; }
-.subtitles canvas { position: absolute; left: 50%; translate: -50% 0; height: auto; }
-.canvas.tall .subtitles { overflow: hidden; }
-.script { display: grid; gap: 16px; }
-.script .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.said { display: grid; gap: 2px; margin: 0 -8px; }
-.said .line { display: grid; grid-template-columns: 44px minmax(0, 1fr) 28px; align-items: start; border-radius: 6px; }
-.said .line.now { background: var(--raised); }
-.said .line > button:first-child { height: 32px; padding: 0; font-size: 13px; font-weight: 400; color: var(--c, var(--dim)); font-variant-numeric: tabular-nums; }
-.said .line > .square { width: 28px; opacity: 0; color: var(--dim); }
-.said .line:hover > .square, .said .line:focus-within > .square { opacity: 1; }
-.said textarea { min-height: 32px; padding: 5px 8px; line-height: 20px; border-color: transparent; background: none; resize: none; field-sizing: content; }
-.said textarea:hover { border-color: var(--line); }
-.said textarea:focus { border-color: var(--ink); background: var(--panel); }
-.script .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.lane.lines > .bar { min-width: 6px; border-radius: 4px; background: color-mix(in oklab, var(--c, var(--ink)) 32%, var(--track)); }
-.lane.lines > .bar b { width: 4px; background: none; }
-.lane.lines > .bar:hover b, .lane.lines > .bar:focus-visible b { background: var(--c, var(--edge)); }
-/* Two voices share the lane, the others above and the user below. */
-.lane.lines.both > .bar { bottom: calc(50% + 1px); background: color-mix(in oklab, var(--c, var(--ink)) 60%, var(--track)); }
-.lane.lines.both > .bar[data-channel=mic] { top: calc(50% + 1px); bottom: 0; }
-.lane.lines.both > .bar span { visibility: hidden; }
-.whose { display: flex; gap: 20px; }
-.whose label { display: flex; align-items: center; gap: 8px; }

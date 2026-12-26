@@ -510,44 +510,6 @@ pub fn loudness(clip: &Mp4, track: &Track, from: i64, to: i64) -> io::Result<Opt
     Ok(heard.loudness())
 }
 
-/// Samples a second that speech recognition wants
-pub const SPEECH: u32 = 16_000;
-
-/// A whole sound track as one channel with `SPEECH` samples a second, every third frame of a low pass
-pub fn speech(clip: &Mp4, track: &Track) -> io::Result<Vec<f32>> {
-    const HALF: usize = 48;
-    let low: Vec<f32> = (0..=2 * HALF)
-        .map(|i| {
-            let x = i as f64 - HALF as f64;
-            let turn = std::f64::consts::PI * x;
-            // 7.2 kHz, so that nothing over 8 kHz comes back as a tone
-            let wave = if x == 0.0 { 0.3 } else { (turn * 0.3).sin() / turn };
-            (wave * (0.54 + 0.46 * (turn / HALF as f64).cos())) as f32
-        })
-        .collect();
-    let mut tape = Tape::new(track)?;
-    let length = tape.length().max(0);
-    let mut out = Vec::with_capacity(length as usize / 3 + 1);
-    let mut mix = vec![[0.0; 2]; BLOCK * 48];
-    // The filter needs what lies around each frame. Before the start is silence.
-    let mut heard = vec![0f32; HALF];
-    let mut at = 0;
-    while at < length + HALF as i64 {
-        mix.fill([0.0; 2]);
-        tape.add(clip, at, &mut mix, |_| 1.0)?;
-        at += mix.len() as i64;
-        heard.extend(mix.iter().map(|f| (f[0] + f[1]) * 0.5));
-        let mut from = 0;
-        while from + low.len() <= heard.len() {
-            out.push(heard[from..from + low.len()].iter().zip(&low).map(|(a, b)| a * b).sum());
-            from += 3;
-        }
-        heard.drain(..from);
-    }
-    out.truncate((length as usize).div_ceil(3));
-    Ok(out)
-}
-
 /// The data of the encoder's packets with their number of frames, for a file
 pub struct Aac {
     enc: AacEncoder,
