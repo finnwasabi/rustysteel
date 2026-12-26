@@ -186,7 +186,7 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                 let _ = job.ready.send(media::Type(enc.kind()?));
             }
             let mut ring = job.ring.lock().unwrap_or_else(|e| e.into_inner());
-            packets.drain(..).for_each(|p| ring.push(p));
+            packets.drain(..).for_each(|p| ring.push(&p));
         }
         log!("recorded {tick} frames, left out {late}, repeated {still}");
         // This process ends after each recording. Releasing these can hang in the driver when the window is gone,

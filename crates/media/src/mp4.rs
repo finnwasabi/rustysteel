@@ -404,7 +404,8 @@ pub struct NewTrack {
     pub entry: Vec<u8>,
     pub name: String,
     pub size: (u32, u32),
-    /// Ticks at the start that are decoded but not shown, such as the run-in of a sound encoder
+    /// Ticks at the start that are decoded but not shown, such as the run-in of a sound encoder. Less than none is a wait
+    /// before the first packet.
     pub skip: i64,
     /// Ticks that are shown, or everything
     pub length: Option<i64>,
@@ -562,7 +563,11 @@ impl Writing {
                 put(b, &[t.size.0 << 16, t.size.1 << 16]);
             }));
             b.extend(make(b"edts", |b| {
-                b.extend(make(b"elst", |b| put(b, &[0, 1, length, t.skip as u32, 0x10000])));
+                let wait = ((-t.skip).max(0) as u64 * MOVIE as u64 / t.scale as u64) as u32;
+                b.extend(make(b"elst", |b| match wait {
+                    0 => put(b, &[0, 1, length, t.skip.max(0) as u32, 0x10000]),
+                    _ => put(b, &[0, 2, wait, u32::MAX, 0x10000, length.saturating_sub(wait), 0, 0x10000]),
+                }));
             }));
             b.extend(make(b"mdia", |b| {
                 b.extend(make(b"mdhd", |b| {

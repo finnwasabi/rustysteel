@@ -420,7 +420,12 @@ pub fn texture(dev: &ID3D11Device, (w, h): Size, format: DXGI_FORMAT, usage: D3D
         Usage: usage,
         BindFlags: bind as u32,
         CPUAccessFlags: read as u32,
-        ..Default::default()
+        // Nobody shares it, but the driver of AMD keeps a copy of the same size in memory for every texture without this.
+        MiscFlags: if usage == D3D11_USAGE_DEFAULT {
+            D3D11_RESOURCE_MISC_SHARED.0 as u32
+        } else {
+            0
+        },
     };
     let mut t = None;
     // SAFETY: the description lives through the call.

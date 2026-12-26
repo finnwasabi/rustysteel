@@ -10,6 +10,7 @@ mod eye;
 mod game;
 mod league;
 mod media;
+mod pack;
 mod places;
 mod ring;
 mod source;
@@ -18,7 +19,7 @@ mod valorant;
 mod video;
 
 use events::{Director, Plan, Recent, Title};
-use ring::Ring;
+use ring::{Kept, Ring};
 pub use rustysteel_common::named;
 use rustysteel_common::{
     clips::Mark,
@@ -71,6 +72,11 @@ const LINGER: Duration = Duration::from_millis(500);
 const LATE: i64 = 30 * clock::SECOND;
 /// Longest wait for Windows to end what belongs to this process anyway
 const PARTING: Duration = Duration::from_millis(300);
+
+/// Seconds that are kept besides those of a clip. It starts up to one key frame interval early, and sound is copied a moment
+/// after the request.
+const PICTURE_MORE: i64 = 1;
+const SOUND_MORE: i64 = 3;
 
 /// What a clip is made of. Sound is encoded when it is saved.
 #[derive(Clone)]
@@ -142,9 +148,12 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     // Both can change while this records. The game is watched anyway, because clips saved by key say what is in them too.
     let (mut auto, mut review) = (cfg.auto.clone(), cfg.review);
     // An automatic clip is written some time after its last picture, and can be longer than those saved by key.
-    let longer = title.map_or(0, |_| events::WAIT + (events::LEAST - keep).max(0));
-    // Sound is kept longer: a clip starts up to one key frame interval early, and is copied a moment after the request.
-    let new_ring = |extra: i64| Arc::new(Mutex::new(Ring::new(keep + longer + extra * clock::SECOND)));
+    let longer = |auto: bool| match title {
+        Some(_) if auto => events::WAIT + (events::LEAST - keep).max(0),
+        _ => 0,
+    };
+    let length = |auto: bool, extra: i64| keep + longer(auto) + extra * clock::SECOND;
+    let new_ring = |extra, size| Arc::new(Mutex::new(Ring::new(length(cfg.auto.enabled, extra), size)));
 
     let mut sources = places::follow(cfg, game.as_ref().map(|g| g.pid), &stop);
     if cfg.microphone {
@@ -152,7 +161,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     }
     let mut sound = vec![];
     for (name, source) in sources {
-        let ring = new_ring(3);
+        let ring = new_ring(SOUND_MORE, ring::SOUND);
         audio::start(name, source, ring.clone(), stop.clone());
         sound.push((name, ring));
     }
@@ -171,9 +180,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         }
         None => {}
     }
-    let mut watching = title.map(|t| (Director::new(t, keep), Recent::new(t, keep + longer + LATE)));
+    let mut watching = title.map(|t| (Director::new(t, keep), Recent::new(t, keep + longer(true) + LATE)));
 
-    let picture = new_ring(1);
+    let picture = new_ring(PICTURE_MORE, ring::PICTURE);
     let beat = Arc::new(AtomicU32::new(0));
     let (ready, got_type) = mpsc::channel();
     let target = match &game {
@@ -261,6 +270,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             Ok(Response::Rules { auto: a, review: r }) => {
                 log!("auto-clipping is {}", if a.enabled { "on" } else { "off" });
                 (auto, review) = (a, r);
+                let keep = |ring: &Mutex<Ring>, extra| lock(ring).keep(length(auto.enabled, extra));
+                keep(&picture, PICTURE_MORE);
+                sound.iter().for_each(|(_, ring)| keep(ring, SOUND_MORE));
             }
             Ok(Response::Keys { free }) => {
                 release();
@@ -455,31 +467,29 @@ fn wait_for_keys(longest: u32) -> Vec<usize> {
     hit
 }
 
+fn lock(r: &Mutex<Ring>) -> std::sync::MutexGuard<'_, Ring> {
+    r.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Runs on its own thread. The rings are only locked while the packet list is copied. Without a `span` it is the last `keep`.
 fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path, game: &str) -> Result<Saved, String> {
-    let lock = |r: &Mutex<Ring>, start: i64| r.lock().unwrap_or_else(|e| e.into_inner()).since(start);
-    let last = tracks
-        .picture
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .end()
-        .ok_or("nothing recorded yet")?;
+    let last = lock(&tracks.picture).end().ok_or("nothing recorded yet")?;
     let (start, end) = span.map_or((last - keep, last), |(a, b)| (a, b.min(last)));
     // Sound arrives up to a third of a second after the picture.
     std::thread::sleep(Duration::from_millis(350));
-    let mut picture = lock(&tracks.picture, start);
-    picture.retain(|p| p.time < end);
+    let mut picture = lock(&tracks.picture).since(start);
+    picture.retain(|p| p.time() < end);
     // The picture starts on a key frame, a little before the wanted time. The sound has to start there too.
-    let start = picture.first().ok_or("nothing recorded yet")?.time;
+    let start = picture.first().ok_or("nothing recorded yet")?.time();
     let around = audio::AROUND * audio::LENGTH;
     let sound: Vec<_> = tracks
         .sound
         .iter()
         .filter_map(|(name, ring)| {
-            let mut blocks = lock(ring, start - around);
-            blocks.retain(|p| p.time < end + around);
+            let mut blocks = lock(ring).since(start - around);
+            blocks.retain(|p| p.time() < end + around);
             // Hardly anybody uses this channel, and an empty track would only be in the way. On the desktop it may have no source at all.
-            if (*name == "Aux" || *name == "Media" && tracks.desktop) && blocks.iter().all(|p| p.data.is_empty()) {
+            if (*name == "Aux" || *name == "Media" && tracks.desktop) && blocks.iter().all(|p| p.data().is_empty()) {
                 return None;
             }
             let encoder = named("sound", move || {
@@ -507,21 +517,17 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
         }
     }
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let size: u64 = copies.iter().flat_map(|c| &c.1).map(|p| p.data.len() as u64).sum();
+    let size: u64 = copies.iter().flat_map(|c| &c.1).map(|p: &Kept| p.data().len() as u64).sum();
     if disk::free(folder).is_some_and(|f| f < size + disk::RESERVE) {
         return Err("the disk is full".into());
     }
     let path = free_name(folder, game);
     // A half written clip never gets the final name.
     let part = path.with_extension("part.mp4");
-    let seconds = media::write_mp4(&part, &copies).map_err(|e| {
+    let seconds = media::write_mp4(&part, &copies, &names).map_err(|e| {
         let _ = std::fs::remove_file(&part);
         e.to_string()
     })?;
-    // The editor tells the tracks apart by these. The clip is fine without them.
-    if let Err(e) = rustysteel_media::mp4::name_sounds(&part, &names) {
-        log!("the sound tracks have no names: {e}");
-    }
     // Another program may still read it, as those that look for viruses do.
     let until = Instant::now() + Duration::from_secs(10);
     while let Err(e) = rustysteel_common::patiently(|| std::fs::rename(&part, &path)) {

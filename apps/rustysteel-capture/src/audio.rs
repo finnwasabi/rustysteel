@@ -1,12 +1,12 @@
-//! Audio tracks: one app (with its child processes), one virtual channel or the default microphone. The samples are kept as they are and only encoded
+//! Audio tracks: one app (with its child processes), one virtual channel or the default microphone. The samples are kept as they are, only packed, and encoded
 //! for a clip, because most of them never get into one, and the encoder would cost more than the rest of the recording.
 //! Every track is continuous. Time without sound, or without the app, is filled with silence.
 use crate::{
-    clock, media,
-    ring::{Packet, Ring},
+    clock, media, pack,
+    ring::{Kept, Ring},
 };
 use rustysteel_common::{log, processes};
-use rustysteel_media::sound::SteadyEncoder;
+use rustysteel_media::{mf::Packet, sound::SteadyEncoder};
 use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
@@ -30,8 +30,8 @@ use windows::{
 };
 
 const RATE: i64 = 48_000;
-const BLOCK: usize = 1024; // frames in one AAC packet
-const KBPS: u32 = 192;
+pub const BLOCK: usize = 1024; // frames in one AAC packet
+pub const KBPS: u32 = 192;
 /// Behind by more than this, the PC was asleep.
 const ASLEEP: i64 = RATE * 5;
 /// Clock steps smaller than this are jitter and are left alone.
@@ -112,35 +112,19 @@ pub fn start(name: &'static str, source: Shared, ring: Arc<Mutex<Ring>>, stop: A
     });
 }
 
-/// Frames as bytes, or nothing at all when they are silent
-fn pack(block: &[[i16; 2]]) -> Arc<[u8]> {
-    if block.iter().all(|s| *s == [0; 2]) {
-        return Arc::default();
-    }
-    // SAFETY: the view covers exactly the samples, and every byte of them can be read.
-    unsafe { std::slice::from_raw_parts(block.as_ptr().cast::<u8>(), size_of_val(block)) }.into()
-}
-
-fn unpack(data: &[u8], block: &mut [[i16; 2]; BLOCK]) {
-    block.fill([0; 2]);
-    for (to, b) in block.iter_mut().zip(data.as_chunks::<4>().0) {
-        *to = [i16::from_ne_bytes([b[0], b[1]]), i16::from_ne_bytes([b[2], b[3]])];
-    }
-}
-
 /// Encodes a stretch of a track for a clip.
-pub fn encode(blocks: &[Packet]) -> Result<(media::Type, Vec<Packet>)> {
+pub fn encode(blocks: &[Kept]) -> Result<(media::Type, Vec<Kept>)> {
     let (mut enc, ty) = SteadyEncoder::new(KBPS)?;
     let mut out = Vec::with_capacity(blocks.len());
     let mut block = [[0; 2]; BLOCK];
-    let end = blocks.last().map_or(0, |p| p.time);
+    let end = blocks.last().map_or(0, Kept::time);
     for p in blocks {
-        unpack(&p.data, &mut block);
-        enc.push(&block, p.time, |p| out.push(p))?;
+        pack::unpack(p.data(), &mut block);
+        enc.push(&block, p.time(), |p| out.push(p.into()))?;
     }
     // Pushes out what the encoder still holds.
     for i in 1..=AROUND {
-        enc.push(&[[0; 2]; BLOCK], end + i * BLOCK as i64 * clock::SECOND / RATE, |p| out.push(p))?;
+        enc.push(&[[0; 2]; BLOCK], end + i * BLOCK as i64 * clock::SECOND / RATE, |p| out.push(p.into()))?;
     }
     Ok((media::Type(ty), out))
 }
@@ -224,15 +208,15 @@ fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool
             pcm.resize(pcm.len() + behind as usize, [0; 2]);
         }
         let whole = pcm.len() / BLOCK * BLOCK;
-        for block in pcm[..whole].chunks(BLOCK) {
+        for block in pcm[..whole].as_chunks().0 {
             let time = |n: i64| origin + n * clock::SECOND / RATE;
             let p = Packet {
-                data: pack(block),
+                data: pack::pack(block).into(),
                 time: time(written),
                 duration: time(written + BLOCK as i64) - time(written),
                 key: true,
             };
-            ring.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+            ring.lock().unwrap_or_else(|e| e.into_inner()).push(&p);
             written += BLOCK as i64;
         }
         pcm.drain(..whole);
@@ -575,20 +559,6 @@ mod tests {
         assert!((l - 2f32.sqrt()).abs() < 1e-6 && r == 0.0);
     }
 
-    #[test]
-    fn a_block_comes_back_as_it_was() {
-        let mut block = [[0i16; 2]; BLOCK];
-        assert!(pack(&block).is_empty());
-        for (i, s) in block.iter_mut().enumerate() {
-            *s = [i as i16 * 31 - 16_000, -(i as i16) - 1];
-        }
-        let mut back = [[7; 2]; BLOCK];
-        unpack(&pack(&block), &mut back);
-        assert!(back == block);
-        unpack(&[], &mut back);
-        assert!(back == [[0; 2]; BLOCK]);
-    }
-
     /// The packets have to cover what went in without a hole, at the times of the blocks.
     #[test]
     fn an_encoded_stretch_has_no_holes() {
@@ -600,17 +570,18 @@ mod tests {
                 data: if (30..70).contains(&n) {
                     Arc::default()
                 } else {
-                    pack(&[[n as i16 * 50 + 9; 2]; BLOCK])
+                    pack::pack(&[[n as i16 * 50 + 9; 2]; BLOCK]).into()
                 },
                 time: time(n),
                 duration: LENGTH,
                 key: true,
             })
+            .map(Kept::from)
             .collect();
         let (_, out) = encode(&blocks).unwrap();
         assert!(out.len() >= 100);
         for (n, p) in out.iter().enumerate() {
-            assert!((p.time - time(n as i64)).abs() <= 1, "packet {n}");
+            assert!((p.time() - time(n as i64)).abs() <= 1, "packet {n}");
         }
     }
 }
