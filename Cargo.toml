@@ -4,7 +4,7 @@ members = ["crates/common", "crates/dsp", "crates/audio", "crates/media", "apps/
 exclude = ["spikes"]
 
 [workspace.package]
-version = "0.6.4"
+version = "0.6.5"
 edition = "2021"
 publish = false
 

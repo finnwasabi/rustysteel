@@ -49,10 +49,13 @@ export async function play(c) {
   const number = () => Math.floor(video.currentTime * fps + 0.01);
   // The middle of a picture, so that rounding never shows the one beside it
   const frame = n => { video.pause(); jump((number() + n + 0.5) / fps); };
+  // Refused when a pause or an error comes first, and `onerror` tells about that.
+  const start = () => { video.play().catch(() => {}); };
   const toggle = () => {
+    if (video.error) { tries = 0; ran = true; return again(); }
     if (!video.paused) return video.pause();
     if (video.currentTime >= end() - 1.5 / fps) jump(e.from);
-    video.play();
+    start();
   };
   const swap = (b, name, label) => { b.replaceChildren(icon(name)); b.ariaLabel = b.title = label; };
   const go = square('pause', 'Pause', toggle, 'play main');
@@ -67,10 +70,28 @@ export async function play(c) {
     sound?.volume(player.muted ? 0 : player.volume);
   };
   const mix = i => sound?.gain(i, e.muted[i] ? 0 : e.gains[i] ?? 1);
+  // Windows takes the decoder away when the graphics driver or a screen changes, for example as a game ends. The clip is fine then,
+  // and is opened again where it was. `ran` is whether it was playing.
+  const DECODE = 3, PAUSES = [0, 500, 2000];
+  let tries = 0, failed = 0, ran = true;
+  const again = () => {
+    const at = video.currentTime;
+    video.autoplay = ran;
+    video.load();
+    video.currentTime = at;
+  };
   video.onerror = async () => {
     if (closed) return;
+    const { code, message } = video.error, now = performance.now();
+    invoke('note', { text: `clip at ${video.currentTime.toFixed(2)} s, error ${code}: ${message}` }).catch(() => {});
     const gone = await lost(c);
-    if (closed) return;
+    if (closed || !video.error) return;
+    if (!gone && code === DECODE) {
+      if (now - failed > 10000) tries = 0;
+      failed = now;
+      if (tries < PAUSES.length) return setTimeout(() => { if (!closed && video.error) again(); }, PAUSES[tries++]);
+      return toast('This clip stopped playing', 'Windows could not decode it. Press play to try again.', true);
+    }
     if (!gone) return toast('This clip cannot be played', 'The file is broken, or Windows cannot play its format.', true);
     toast('This clip is gone', 'Its file was deleted or moved.', true);
     close();
@@ -227,7 +248,7 @@ export async function play(c) {
     const was = !video.paused;
     video.pause();
     jump(timeAt(ev.clientX));
-    drag(ev, (dx, dy, m) => jump(timeAt(m.clientX)), () => { if (was) video.play(); });
+    drag(ev, (dx, dy, m) => jump(timeAt(m.clientX)), () => { if (was) start(); });
   };
   const handle = (side, label) => {
     const h = make('div', { className: 'handle', data: { side }, role: 'slider', tabIndex: 0, ariaLabel: label, ariaValueMin: 0, title: `${label} (${side === 'from' ? 'I' : 'O'})` });
@@ -430,6 +451,7 @@ export async function play(c) {
   let last = -1;
   const smooth = () => {
     if (closed) return;
+    if (!video.error) ran = !video.paused;
     // The end of the trim stops the player, unless the user went past it.
     if (!video.paused && e.to && last < e.to && video.currentTime >= e.to - 0.5 / fps && last >= 0) { video.pause(); jump(e.to - 0.5 / fps); }
     if (video.currentTime !== last) { last = video.currentTime; paint(); }

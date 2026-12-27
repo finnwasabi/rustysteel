@@ -82,7 +82,7 @@ export function playback(video, address, count) {
     if (off > 8) { off = 0; start(base); } else pump(run);
   };
   video.requestVideoFrameCallback(seen);
-  const events = { play: () => ctx.resume(), pause: stop, seeking: stop, waiting: stop, ended: stop };
+  const events = { play: () => ctx.resume(), pause: stop, seeking: stop, waiting: stop, ended: stop, emptied: stop };
   for (const e in events) video.addEventListener(e, events[e]);
   if (!video.paused) ctx.resume();
 

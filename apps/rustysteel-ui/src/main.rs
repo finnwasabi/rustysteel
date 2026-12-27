@@ -334,6 +334,12 @@ fn open_site(site: &str) -> Result<(), String> {
     text(share::open_site(site))
 }
 
+/// Something that only the page knows, for the log
+#[tauri::command]
+fn note(text: &str) {
+    log!("{}", text.replace(['\r', '\n'], " "));
+}
+
 /// The buttons of our own title bar
 #[tauri::command]
 fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Result<(), String> {
@@ -482,6 +488,7 @@ fn main() {
             drag_clip,
             open_clip,
             open_site,
+            note,
             window
         ])
         .run(tauri::generate_context!());
