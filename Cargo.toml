@@ -18,7 +18,7 @@ rustysteel-media = { path = "crates/media" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
-windows = "0.62.2"
+windows = "0.101.0"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
