@@ -1555,7 +1555,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## foldhash 0.1.5 (Zlib), foldhash 0.2.0 (Zlib)
+## foldhash 0.2.0 (Zlib)
 
 ```text
 Copyright (c) 2024 Orson Peters
@@ -1671,7 +1671,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## hashbrown 0.15.5 (MIT OR Apache-2.0), hashbrown 0.17.2 (MIT OR Apache-2.0)
+## hashbrown 0.17.2 (MIT OR Apache-2.0)
 
 ```text
 Copyright (c) 2016 Amanieu d'Antras
@@ -1701,7 +1701,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## hashlink 0.10.0 (MIT OR Apache-2.0)
+## hashlink 0.12.3 (MIT OR Apache-2.0)
 
 ```text
 This work is derived in part from the `linked-hash-map` crate, Copyright (c)
@@ -2175,7 +2175,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## libsqlite3-sys 0.35.0 (MIT), rusqlite 0.37.0 (MIT)
+## libsqlite3-sys 0.41.0 (MIT), rusqlite 0.44.0 (MIT)
 
 ```text
 Copyright (c) 2014 The rusqlite developers
