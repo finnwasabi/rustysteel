@@ -35,7 +35,11 @@ impl Run {
         let mut c = Command::new(env!("CARGO_BIN_EXE_rustysteel"));
         c.env("RUSTYSTEEL_INSTANCE", name)
             .env("RUSTYSTEEL_DATA", dir)
-            .env("RUSTYSTEEL_UNSEEN", "1");
+            .env("RUSTYSTEEL_UNSEEN", "1")
+            // Killed while it starts the capture process, it leaves that one suspended for good.
+            // Holding the output of the tests, it would keep a pipe behind them open.
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         c
     }
 

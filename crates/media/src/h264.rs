@@ -154,7 +154,22 @@ fn header(sps: &[u8]) -> Option<Vec<u32>> {
     Some(all)
 }
 
-/// Bits of a unit, without the 03 that is put after two zeros
+/// A unit without the 03 that is put after two zeros
+pub(crate) fn plain(unit: &[u8]) -> Vec<u8> {
+    let mut data: Vec<u8> = Vec::with_capacity(unit.len());
+    let mut zeros = 0;
+    for b in unit {
+        if zeros >= 2 && *b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if *b == 0 { zeros + 1 } else { 0 };
+        data.push(*b);
+    }
+    data
+}
+
+/// Bits of such a unit
 struct Bits {
     data: Vec<u8>,
     at: usize,
@@ -162,17 +177,7 @@ struct Bits {
 
 impl Bits {
     fn new(unit: &[u8]) -> Self {
-        let mut data: Vec<u8> = Vec::with_capacity(unit.len());
-        let mut zeros = 0;
-        for b in unit {
-            if zeros >= 2 && *b == 3 {
-                zeros = 0;
-                continue;
-            }
-            zeros = if *b == 0 { zeros + 1 } else { 0 };
-            data.push(*b);
-        }
-        Self { data, at: 0 }
+        Self { data: plain(unit), at: 0 }
     }
 
     fn bits(&mut self, n: u32) -> Option<u32> {
@@ -197,12 +202,15 @@ impl Bits {
 
 /// From the form an encoder puts out to the one in MP4 files, where the parameters are in the header of the file
 pub fn to_mp4(data: &[u8]) -> io::Result<Vec<u8>> {
+    lengths(data, |u| ![SPS, PPS, FILLER].contains(&(u[0] & 31)))
+}
+
+/// The units that are wanted, each behind its length
+pub(crate) fn lengths(data: &[u8], wanted: impl Fn(&[u8]) -> bool) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len() + 16);
-    for u in units(data) {
-        if ![SPS, PPS, FILLER].contains(&(u[0] & 31)) {
-            out.extend((u.len() as u32).to_be_bytes());
-            out.extend(u);
-        }
+    for u in units(data).into_iter().filter(|u| wanted(u)) {
+        out.extend((u.len() as u32).to_be_bytes());
+        out.extend(u);
     }
     if out.is_empty() {
         return Err(io::Error::other("the encoder gave an empty picture"));

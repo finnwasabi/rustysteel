@@ -173,7 +173,7 @@ fn amd_give(enc: &mut amf::Encoder, picture: &ID3D11Texture2D, time: i64, most: 
 fn amd(dev: &ID3D11Device, e: &Encoding) -> Result<(amf::Encoder, IMFMediaType)> {
     // SAFETY: plain calls.
     let card = unsafe { dev.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?.VendorId };
-    if card != AMD || e.codec != gpu::Codec::H264 {
+    if card != AMD || e.codec == gpu::Codec::Av1 {
         return Err(E_NOTIMPL.into());
     }
     let (mut trial, _) = amf::Encoder::new(dev, e)?;
@@ -210,7 +210,8 @@ mod tests {
             rate: Rate::Live,
             high: true,
         };
-        for plain in [true, false] {
+        for (plain, codec) in [(true, Codec::H264), (false, Codec::H264), (false, Codec::Hevc)] {
+            let e = Encoding { codec, ..e };
             let Ok(mut enc) = Encoder::new(&dev, &e, plain, |_| {}) else { return };
             let surface = gpu::surface(&dev, e.size).unwrap();
             let mut out = vec![];
@@ -226,7 +227,10 @@ mod tests {
             for (i, p) in out.iter().enumerate() {
                 assert_eq!((p.time, p.key), (5_000 + i as i64 * 166_667, i % 30 == 0), "{name}, packet {i}");
             }
-            assert_eq!(crate::h264::Sets::of_stream(&out[0].data).unwrap().sps[1], 100);
+            match codec {
+                Codec::H264 => assert_eq!(crate::h264::Sets::of_stream(&out[0].data).unwrap().sps[1], 100),
+                _ => assert!(crate::hevc::Sets::of_stream(&out[0].data).is_some() || enc.name() != "AMD"),
+            }
             // SAFETY: plain call.
             let head = unsafe { enc.kind().unwrap().GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) };
             assert!(head.is_ok_and(|n| n > 8), "{name}");

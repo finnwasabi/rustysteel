@@ -492,20 +492,21 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
             if (*name == "Aux" || *name == "Media" && tracks.desktop) && blocks.iter().all(|p| p.data().is_empty()) {
                 return None;
             }
-            let encoder = named("sound", move || {
-                // SAFETY: COM and the priority of this thread. The game goes first.
-                unsafe {
-                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                }
-                audio::encode(&blocks)
-            });
-            Some((*name, encoder))
+            Some((*name, blocks))
         })
         .collect();
     let mut copies = vec![(tracks.kind.clone(), picture)];
     let mut names = vec![];
-    for (name, t) in sound {
+    for (name, blocks) in sound {
+        // One after the other, because each encoder takes a lot of memory, and a clip can wait a moment.
+        let t = named("sound", move || {
+            // SAFETY: COM and the priority of this thread. The game goes first.
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            audio::encode(&blocks)
+        });
         // A clip without one of its sound tracks is better than no clip.
         match t.join() {
             Ok(Ok((ty, packets))) => {

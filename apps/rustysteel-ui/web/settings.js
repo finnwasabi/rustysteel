@@ -1,5 +1,5 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, redraw, refresh, segments, slider, square, state, text, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
@@ -143,7 +143,7 @@ function draw() {
       row('Record the desktop', 'While no game runs. Everything on the screen ends up in the clip.', toggle('Record the desktop', capture.desktop, set('capture', 'desktop'))),
       row('Screen for the desktop', '', choose('Screen for the desktop', displays, capture.screen, set('capture', 'screen'))),
       row('Show the mouse pointer', '', toggle('Show the mouse pointer', capture.cursor, set('capture', 'cursor'))),
-      row('Video format', 'H.264 plays everywhere. The newer ones look better at the same size, but not every program can open them.', choose('Video format', [['h264', 'H.264'], ['hevc', 'HEVC'], ['av1', 'AV1']], capture.codec, set('capture', 'codec'))),
+      row('Video format', 'H.264 plays everywhere. HEVC looks the same with a quarter less memory and disk, but not every phone, browser or chat can play it. A change starts the recording anew.', choose('Video format', [['h264', 'H.264'], ['hevc', 'HEVC'], ['av1', 'AV1']], capture.codec, v => change(c => { c.capture.bitrate_kbps = Math.round(c.capture.bitrate_kbps * thrift(v) / thrift(c.capture.codec)); c.capture.codec = v; }))),
       row('Record the microphone', 'On its own sound track. A change starts the recording anew, so do it before the match.', toggle('Record the microphone', capture.microphone, set('capture', 'microphone'))),
       row('Record the Media and Aux channels', 'Music, videos and whatever else you put there, each on its own sound track. A change starts the recording anew.', toggle('Record the Media and Aux channels', capture.media, set('capture', 'media'))),
       row('Chat programs', 'File names with commas between them. The first one that runs gets a sound track of its own. A change starts the recording anew.', chat),

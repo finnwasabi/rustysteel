@@ -4,6 +4,7 @@ pub mod av1;
 pub mod export;
 pub mod gpu;
 pub mod h264;
+pub mod hevc;
 pub mod live;
 pub mod mf;
 pub mod mp4;

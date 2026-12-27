@@ -1,5 +1,5 @@
-//! H.264 on AMD cards without Media Foundation in between. Media Foundation's encoder keeps a thread of its own that costs as
-//! much as the encoding, and this has none. The interfaces are those of AMD's Advanced Media Framework, which comes with
+//! H.264 and HEVC on AMD cards without Media Foundation in between. Media Foundation's encoder keeps a thread of its own that
+//! costs as much as the encoding, and this has none. The interfaces are those of AMD's Advanced Media Framework, which comes with
 //! the driver: every object starts with a table of functions, and the numbers below are places in that table.
 use crate::{
     gpu::{self, Codec, Encoding, Size},
@@ -66,6 +66,8 @@ struct Object(NonNull<c_void>);
 
 // SAFETY: the objects are free threaded, as the documentation of AMF says.
 unsafe impl Send for Object {}
+// SAFETY: the name in it is a constant of the program.
+unsafe impl Send for Encoder {}
 
 impl Drop for Object {
     fn drop(&mut self) {
@@ -143,6 +145,8 @@ pub struct Encoder {
     // Released in this order
     encoder: Object,
     context: Object,
+    /// The property that tells key frames from others
+    kind: PCWSTR,
     /// Every picture is shown this long.
     duration: i64,
     /// Pictures that have gone in, and packets that have come out
@@ -151,11 +155,13 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Also returns what a file has to know. Fails when the card is not from AMD, or for another codec than H.264.
+    /// Also returns what a file has to know. Fails when the card is not from AMD, or for another codec than H.264 and HEVC.
     pub fn new(dev: &ID3D11Device, e: &Encoding) -> Result<(Self, IMFMediaType)> {
-        if e.codec != Codec::H264 {
-            return Err(Error::new(MF_E_UNSUPPORTED_FORMAT, "only for H.264"));
-        }
+        let id = match e.codec {
+            Codec::H264 => w!("AMFVideoEncoderVCE_AVC"),
+            Codec::Hevc => w!("AMFVideoEncoderHW_HEVC"),
+            Codec::Av1 => return Err(Error::new(MF_E_UNSUPPORTED_FORMAT, "only for H.264 and HEVC")),
+        };
         type Init = extern "C" fn(u64, *mut Raw) -> i32;
         // SAFETY: the library is only taken from the folder of Windows, and is never let go. Every function has the type that
         // the headers of AMF give it, and every pointer lives through its call.
@@ -173,43 +179,70 @@ impl Encoder {
             let start: extern "system" fn(Raw, Raw, i32) -> i32 = context.function(CONTEXT_INIT_DX11);
             check("the graphics card", start(context.raw(), dev.as_raw(), DX11))?;
             let make: extern "system" fn(Raw, Raw, PCWSTR, *mut Raw) -> i32 = function(factory, 1);
-            let encoder = Object::made("an encoder", |p| make(factory, context.raw(), w!("AMFVideoEncoderVCE_AVC"), p))?;
+            let encoder = Object::made("an encoder", |p| make(factory, context.raw(), id, p))?;
 
-            let profile = if e.high { 100 } else { 77 };
+            let hevc = e.codec == Codec::Hevc;
+            let profile = if hevc {
+                1
+            } else if e.high {
+                100
+            } else {
+                77
+            };
             let pair = |(a, b): Size| a as u64 | (b as u64) << 32;
             let bitrate = e.kbps as u64 * 1000;
-            encoder.set(w!("Usage"), INT, 0)?; // transcoding, which means nothing is given up for speed
-            for (name, kind, value) in [
-                (w!("Profile"), INT, profile),
-                (w!("FrameSize"), SIZE, pair(e.size)),
-                (w!("FrameRate"), RATE, pair(e.fps)),
-                (w!("RateControlMethod"), INT, 2), // peak constrained, as with Media Foundation
-                (w!("TargetBitrate"), INT, bitrate),
-                (w!("PeakBitrate"), INT, bitrate / 2 * 3),
-                (w!("VBVBufferSize"), INT, bitrate / 2 * 3),
-                (w!("IDRPeriod"), INT, e.key_every as u64),
-                (w!("HeaderInsertionSpacing"), INT, e.key_every as u64),
-                (w!("BPicturesPattern"), INT, 0),
+            let quality = match (hevc, e.easy()) {
+                (true, true) => 0,
+                (true, false) => 5,
+                (false, true) => QUALITY,
+                (false, false) => BALANCED,
+            };
+            // Transcoding, which means nothing is given up for speed
+            encoder.set(if hevc { w!("HevcUsage") } else { w!("Usage") }, INT, 0)?;
+            // HEVC has names of its own for the same things.
+            for (name, name_hevc, kind, value) in [
+                (w!("Profile"), w!("HevcProfile"), INT, profile),
+                (w!("FrameSize"), w!("HevcFrameSize"), SIZE, pair(e.size)),
+                (w!("FrameRate"), w!("HevcFrameRate"), RATE, pair(e.fps)),
+                // Peak constrained, as with Media Foundation
+                (w!("RateControlMethod"), w!("HevcRateControlMethod"), INT, 2),
+                (w!("TargetBitrate"), w!("HevcTargetBitrate"), INT, bitrate),
+                (w!("PeakBitrate"), w!("HevcPeakBitrate"), INT, bitrate / 2 * 3),
+                (w!("VBVBufferSize"), w!("HevcVBVBufferSize"), INT, bitrate / 2 * 3),
+                (w!("IDRPeriod"), w!("HevcGOPSize"), INT, e.key_every as u64),
+                // Parameters in front of every key frame
+                (
+                    w!("HeaderInsertionSpacing"),
+                    w!("HevcHeaderInsertionMode"),
+                    INT,
+                    if hevc { 2 } else { e.key_every as u64 },
+                ),
             ] {
-                encoder.set(name, kind, value)?;
+                encoder.set(if hevc { name_hevc } else { name }, kind, value)?;
             }
-            for (name, kind, value) in [
-                (w!("MaxConsecutiveBPictures"), INT, 0),
-                (w!("ProfileLevel"), INT, level(e)),
-                (w!("LowLatencyInternal"), BOOL, 1),
-                (w!("QualityPreset"), INT, if e.easy() { QUALITY } else { BALANCED }),
+            if hevc {
+                let _ = encoder.set(w!("HevcProfileLevel"), INT, level_hevc(e));
+            } else {
+                encoder.set(w!("BPicturesPattern"), INT, 0)?;
+                let _ = encoder.set(w!("MaxConsecutiveBPictures"), INT, 0);
+                let _ = encoder.set(w!("ProfileLevel"), INT, level(e));
+            }
+            for (name, name_hevc, kind, value) in [
+                (w!("LowLatencyInternal"), w!("LowLatencyInternal"), BOOL, 1),
+                (w!("QualityPreset"), w!("HevcQualityPreset"), INT, quality),
                 // BT.709 in the range of video, as the scaler makes it
-                (w!("FullRangeColor"), BOOL, 0),
-                (w!("OutColorProfile"), INT, 1),
-                (w!("OutColorTransferChar"), INT, 1),
-                (w!("OutColorPrimaries"), INT, 1),
+                (w!("FullRangeColor"), w!("HevcNominalRange"), if hevc { INT } else { BOOL }, 0),
+                (w!("OutColorProfile"), w!("HevcOutColorProfile"), INT, 1),
+                (w!("OutColorTransferChar"), w!("HevcOutColorTransferChar"), INT, 1),
+                (w!("OutColorPrimaries"), w!("HevcOutColorPrimaries"), INT, 1),
             ] {
-                let _ = encoder.set(name, kind, value); // the picture is fine without them
+                let _ = encoder.set(if hevc { name_hevc } else { name }, kind, value);
+                // the picture is fine without them
             }
             let start: extern "system" fn(Raw, i32, i32, i32) -> i32 = encoder.function(ENCODER_INIT);
             check("the size", start(encoder.raw(), NV12, e.size.0 as i32, e.size.1 as i32))?;
 
-            let extra = encoder.get(w!("ExtraData"))?;
+            let extra = encoder.get(if hevc { w!("HevcExtraData") } else { w!("ExtraData") })?;
             let head = NonNull::new(extra.value[0] as Raw).filter(|_| extra.kind == INTERFACE).ok_or(E_FAIL)?;
             let head = Object(head).bytes().to_vec();
             let ty = gpu::kind(&e.codec.id(), e)?;
@@ -219,6 +252,7 @@ impl Encoder {
             let new = Self {
                 encoder,
                 context,
+                kind: if hevc { w!("HevcOutputDataType") } else { w!("OutputDataType") },
                 duration: 10_000_000 * e.fps.1 as i64 / e.fps.0 as i64,
                 given: 0,
                 taken: 0,
@@ -280,7 +314,7 @@ impl Encoder {
                 data: b.bytes().into(),
                 time: time(b.raw()),
                 duration: self.duration,
-                key: b.get(w!("OutputDataType"))?.value[0] == 0,
+                key: b.get(self.kind)?.value[0] == 0,
             }))
         }
     }
@@ -302,4 +336,21 @@ fn level(e: &Encoding) -> u64 {
     .iter()
     .find(|l| blocks <= l.1 && speed <= l.2)
     .map_or(62, |l| l.0)
+}
+
+/// The same for HEVC, where 30 stands for level 1. The bitrate counts too, because many phones only play the lower levels.
+fn level_hevc(e: &Encoding) -> u64 {
+    let dots = e.size.0 as u64 * e.size.1 as u64;
+    let speed = dots * e.fps.0 as u64 / e.fps.1 as u64;
+    [
+        (120, 2_228_224, 66_846_720, 12_000),
+        (123, 2_228_224, 133_693_440, 20_000),
+        (150, 8_912_896, 267_386_880, 25_000),
+        (153, 8_912_896, 534_773_760, 40_000),
+        (156, 8_912_896, 1_069_547_520, 60_000),
+        (183, 35_651_584, 2_139_095_040, 120_000),
+    ]
+    .iter()
+    .find(|l| dots <= l.1 && speed <= l.2 && e.kbps / 2 * 3 <= l.3)
+    .map_or(186, |l| l.0)
 }

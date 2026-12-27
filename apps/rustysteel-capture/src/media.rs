@@ -5,6 +5,7 @@ use rustysteel_media::{
     av1::{self, Sequence},
     gpu::Codec,
     h264::{self, Sets},
+    hevc,
     mf::{address, sample},
     mp4::{self, Kind, NewTrack, Writer},
     sound::aac_entry,
@@ -72,6 +73,9 @@ impl Head {
         let size = ((size >> 32) as u32, size as u32);
         let (codec, entry) = if kind == MFVideoFormat_H264 {
             (Codec::H264, Sets::of_stream(first).or_else(|| Sets::of_stream(&header))?.entry(size))
+        } else if kind == MFVideoFormat_HEVC {
+            let sets = hevc::Sets::of_stream(first).or_else(|| hevc::Sets::of_stream(&header))?;
+            (Codec::Hevc, sets.entry(size))
         } else if kind == MFVideoFormat_AV1 {
             (Codec::Av1, Sequence::of_stream(first)?.entry())
         } else {
@@ -139,7 +143,8 @@ fn write(path: &Path, tracks: &[(Arc<Type>, Vec<Kept>)], names: &[&str], head: H
         let long = (ticks(until, scale) - ticks(p.time(), scale)).max(1) as u32;
         match (track, head.codec) {
             (0, Codec::Av1) => w.write(0, &av1::to_mp4(p.data())?, long, p.key()),
-            (0, _) => w.write(0, &h264::to_mp4(p.data())?, long, p.key()),
+            (0, Codec::Hevc) => w.write(0, &hevc::to_mp4(p.data())?, long, p.key()),
+            (0, Codec::H264) => w.write(0, &h264::to_mp4(p.data())?, long, p.key()),
             _ => w.write(track, p.data(), long, true),
         }
     };

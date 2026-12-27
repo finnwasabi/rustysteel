@@ -76,6 +76,8 @@ export async function refresh() {
 
 // One change after the other, or two quick ones would overwrite each other. Answers false when it was not saved.
 let queue = Promise.resolve();
+/// The part of the bitrate of H.264 that a format needs to look the same
+export const thrift = codec => codec === 'hevc' ? 0.75 : 1;
 export const change = edit => queue = queue.then(async () => {
   let saved = true;
   try {
