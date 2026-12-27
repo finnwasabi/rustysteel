@@ -15,8 +15,13 @@ Set-Content "$env:RUSTYSTEEL_DATA\config.toml" "[general]`nstart_with_windows = 
 Start-Process "$dir\rustysteel.exe"; Start-Sleep 2
 Check 'runs with its capture process' (@(Get-Process rustysteel, rustysteel-capture -ErrorAction SilentlyContinue).Count -eq 2)
 Check 'starts with Windows' ((Get-ItemProperty $run).RustySteelGG -eq "`"$dir\rustysteel.exe`"")
-Check 'upgrades while running' ((Setup) -eq 0 -and -not (Get-Process rustysteel -ErrorAction SilentlyContinue))
-Start-Process "$dir\rustysteel.exe"; Start-Sleep 2
+$before = (Get-Process rustysteel).Id
+Check 'upgrades while running' ((Setup) -eq 0)
+# The installer starts it again when it was running.
+for ($i = 0; $i -lt 20 -and -not (Get-Process rustysteel -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+$after = (Get-Process rustysteel -ErrorAction SilentlyContinue).Id
+Check 'comes back after the upgrade' ($after -and -not ($after | Where-Object { $_ -in $before }))
+Start-Sleep 2
 Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait; Start-Sleep 3
 Check 'uninstall stops it' (-not (Get-Process rustysteel, rustysteel-capture -ErrorAction SilentlyContinue))
 Check 'uninstall removes the files' (-not (Test-Path $dir))

@@ -637,7 +637,9 @@ mod tests {
         let d = folder("quickset");
         fs::create_dir_all(d.join("Riot Games")).unwrap();
         fs::write(d.join(r"Riot Games\My Game.exe"), "").unwrap();
-        let squeezed = plain(&d.display().to_string()).replace('\\', "/");
+        // GG writes long names, and the folder for temporary files can come with a short one.
+        let long = d.canonicalize().unwrap().display().to_string();
+        let squeezed = plain(long.trim_start_matches(r"\\?\")).replace('\\', "/");
         let db = Connection::open(d.join("gg.db")).unwrap();
         db.execute_batch(&format!(
             "create table loadouts (id text, name text);

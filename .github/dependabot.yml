@@ -5,6 +5,9 @@ updates:
     schedule: { interval: monthly }
     groups:
       rust: { patterns: ['*'] }
+    # Each of these breaks the calls to Windows. They are raised by hand, together with the crates that share them.
+    ignore:
+      - dependency-name: 'windows*'
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
