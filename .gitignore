@@ -5,6 +5,6 @@ target/
 *.npz
 __pycache__/
 *.mp4
-# local notes
+spikes/
 tmp/
 gen/
