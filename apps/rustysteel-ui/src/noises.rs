@@ -18,9 +18,9 @@ pub struct Brought {
 }
 
 impl Brought {
-    fn take(&mut self, name: &str, key: String, sound: io::Result<Noise>) {
+    fn take(&mut self, name: &str, sound: io::Result<Noise>) {
         match sound {
-            Ok(n) => self.sounds.push(Noise { name: name.into(), key, ..n }),
+            Ok(n) => self.sounds.push(Noise { name: name.into(), ..n }),
             Err(e) => self.failed.push((name.into(), e.to_string())),
         }
     }
@@ -60,7 +60,7 @@ fn stem(path: &Path) -> String {
 pub fn files(paths: &[PathBuf]) -> Brought {
     let mut all = Brought::default();
     for p in paths {
-        all.take(&stem(p), String::new(), bring(p));
+        all.take(&stem(p), bring(p));
     }
     all
 }
@@ -82,112 +82,8 @@ pub fn dropped(name: &str, data: &[u8]) -> io::Result<Brought> {
     let sound = bring(&file);
     let _ = fs::remove_file(&file);
     let mut all = Brought::default();
-    all.take(&stem(name), String::new(), sound);
+    all.take(&stem(name), sound);
     Ok(all)
-}
-
-/// The list of the program Soundpad, when it was ever used here
-fn soundpad() -> Option<PathBuf> {
-    let p = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Leppsoft\soundlist.spl");
-    p.is_file().then_some(p)
-}
-
-pub fn has_soundpad() -> bool {
-    soundpad().is_some()
-}
-
-/// Its sounds, with the keys that they have there
-pub fn from_soundpad() -> io::Result<Brought> {
-    let list = fs::read_to_string(soundpad().ok_or_else(|| io::Error::other("Soundpad has no list here"))?)?;
-    let mut all = Brought::default();
-    for s in listed(&list) {
-        all.take(&s.name, s.key, bring(&s.path));
-    }
-    Ok(all)
-}
-
-#[derive(Debug, PartialEq)]
-struct Listed {
-    path: PathBuf,
-    name: String,
-    key: String,
-}
-
-fn listed(list: &str) -> Vec<Listed> {
-    let sounds = list.split("<Sound ").skip(1).filter_map(|s| s.split_once('>').map(|s| s.0));
-    sounds
-        .filter_map(|s| {
-            let path = PathBuf::from(value(s, "url")?);
-            let name = value(s, "title").filter(|t| !t.is_empty()).unwrap_or_else(|| stem(&path));
-            let number = |name| value(s, name).and_then(|v| v.parse::<u32>().ok()).unwrap_or_default();
-            let key = key(number("keyModifiers"), number("key"));
-            Some(Listed { path, name, key })
-        })
-        .collect()
-}
-
-/// An attribute of an XML element
-fn value(element: &str, name: &str) -> Option<String> {
-    let at = element
-        .find(&format!(" {name}=\""))
-        .map(|i| i + 1)
-        .or_else(|| element.starts_with(&format!("{name}=\"")).then_some(0))?;
-    let text = element[at + name.len() + 2..].split('"').next()?;
-    let mut out = text.to_string();
-    for (from, to) in [
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&apos;", "'"),
-        ("&#39;", "'"),
-        ("&amp;", "&"),
-    ] {
-        out = out.replace(from, to);
-    }
-    Some(out)
-}
-
-/// A key as Soundpad writes it, in our words. Empty when there is none, or one that we do not have.
-fn key(mods: u32, code: u32) -> String {
-    const NAMED: [&str; 23] = [
-        "Insert",
-        "Delete",
-        "Home",
-        "End",
-        "PageUp",
-        "PageDown",
-        "Pause",
-        "PrintScreen",
-        "ArrowLeft",
-        "ArrowUp",
-        "ArrowRight",
-        "ArrowDown",
-        "Semicolon",
-        "Equal",
-        "Comma",
-        "Minus",
-        "Period",
-        "Slash",
-        "Backquote",
-        "BracketLeft",
-        "Backslash",
-        "BracketRight",
-        "Quote",
-    ];
-    let letters = ('0'..='9').chain('A'..='Z').map(String::from);
-    let all = letters.chain((1..=24).map(|n| format!("F{n}"))).chain(NAMED.map(String::from));
-    let mut names = all.filter(|n| rustysteel_common::hotkey::parse(n).is_some_and(|k| k.1 == code));
-    let Some(name) = names.next() else { return String::new() };
-    // Such a key would be lost for typing in every other program.
-    let types = name.len() == 1 || NAMED[12..].contains(&name.as_str());
-    if types && mods & (1 | 2 | 8) == 0 {
-        return String::new();
-    }
-    let mods = [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")]
-        .iter()
-        .filter(|m| mods & m.0 != 0)
-        .map(|m| m.1);
-    mods.chain([name.as_str()]).collect()
 }
 
 /// Removes the copies of sounds that are not on the board any more. Young ones may still come back.
@@ -212,40 +108,5 @@ pub fn tidy() {
         if !used && age.is_some_and(|a| a.as_secs() > 86_400) {
             let _ = fs::remove_file(path);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_list_of_soundpad() {
-        let list = r#"<?xml version="1.0"?><Soundlist>
-  <Sound hash="1" url="D:\a\ba dum tss.mp3" artist="" title="Tom &amp; &quot;J&quot;" duration="0:02" addedOn="x"/>
-  <Sound hash="2" url="D:\b\loud.mp3" title="" keyModifiers="6" key="190"/>
-  <Sound hash="3" url="D:\c.wav" title="c" keyModifiers="1" key="97"/>
-  <Categories><Category name="My Sounds"><Sound id="0"/></Category></Categories></Soundlist>"#;
-        let one = |path: &str, name: &str, key: &str| Listed {
-            path: path.into(),
-            name: name.into(),
-            key: key.into(),
-        };
-        let want = [
-            one(r"D:\a\ba dum tss.mp3", "Tom & \"J\"", ""),
-            one(r"D:\b\loud.mp3", "loud", "Ctrl+Shift+Period"),
-            // A key of the number pad, which we have no name for
-            one(r"D:\c.wav", "c", ""),
-        ];
-        assert_eq!(listed(list), want);
-    }
-
-    #[test]
-    fn a_key_for_typing_stays_one() {
-        assert_eq!((key(0, 65), key(4, 49), key(0, 190)), Default::default());
-        assert_eq!(
-            (key(2, 65), key(4, 120), key(0, 45)),
-            ("Ctrl+A".into(), "Shift+F9".into(), "Insert".into())
-        );
     }
 }

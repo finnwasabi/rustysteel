@@ -2,18 +2,18 @@
 use crate::{
     autostart::{self, Rescue},
     children::Job,
-    keys, moments,
+    gg, keys, moments,
     overlay::{self, Note},
     routes,
     sound::{Gauges, Sound},
     switcher::{self, Seen},
-    tray,
+    tray, update,
 };
-use rustysteel_audio::{device::Com, presets, takeover};
+use rustysteel_audio::{device::Com, driver, presets, takeover};
 use rustysteel_common::{
     clips,
     config::{self, Config},
-    ipc::{Conn, MicAction, Request, Response, Role, Server, Status},
+    ipc::{Conn, MicAction, Request, Response, Role, Server, Source, Status, Update},
     log, named, processes,
 };
 use std::{
@@ -35,6 +35,11 @@ fn time_to_stop(c: &config::Capture) -> Duration {
 const MAX_DELAY: Duration = Duration::from_secs(30);
 /// Before a volume that could not be saved is tried again
 const AGAIN: Duration = Duration::from_secs(60);
+/// Between two looks for a new version, and after one that failed or was put off
+const DAY: Duration = Duration::from_secs(24 * 3600);
+const LATER: Duration = Duration::from_secs(1800);
+/// Time for the installer of GG, which the user goes through
+const SETUP: Duration = Duration::from_secs(3600);
 /// Time for the window to save what was changed, when nobody can be asked. It takes at most 1.5 s.
 const FAREWELL: Duration = Duration::from_millis(2500);
 
@@ -79,6 +84,13 @@ pub struct App {
     rescue: Mutex<Rescue>,
     /// Quit was chosen, and the window is still there
     leaving: AtomicBool,
+    /// How far SteelSeries GG has come, see `get_gg`
+    source: Mutex<Source>,
+    stop_gg: AtomicBool,
+    update: Mutex<Update>,
+    ready: Mutex<Option<update::Ready>>,
+    /// The user wants to know now whether there is a new version.
+    look_now: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -133,6 +145,11 @@ impl App {
             problem,
             rescue: Mutex::default(),
             leaving: AtomicBool::new(false),
+            source: Mutex::default(),
+            stop_gg: AtomicBool::new(false),
+            update: Mutex::default(),
+            ready: Mutex::default(),
+            look_now: AtomicBool::new(false),
             dir,
             config: Mutex::new(config),
             job,
@@ -804,6 +821,8 @@ impl App {
     }
 
     fn status(&self) -> Status {
+        let sound = lock(&self.sound).status();
+        let plays = sound.as_ref().is_some_and(|s| !s.outputs.is_empty());
         Status {
             version: env!("CARGO_PKG_VERSION").into(),
             uptime_seconds: self.started.elapsed().as_secs(),
@@ -812,10 +831,173 @@ impl App {
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             review: lock(&self.review).clone(),
-            sound: lock(&self.sound).status(),
+            sound,
             sonar: switcher::sonar_runs(),
             profile: lock(&self.playing).as_ref().map(|s| s.game.clone()),
             problem: self.problem.clone(),
+            source: Source {
+                channels: plays || crate::sound::channels(),
+                gg: gg::installed(),
+                presets: presets::sonar_database().is_file(),
+                copy: driver::kept(&self.dir),
+                ..lock(&self.source).clone()
+            },
+            update: lock(&self.update).clone(),
+        }
+    }
+
+    /// Downloads SteelSeries GG and starts its installer. Then it waits for the driver of the channels, and keeps a copy.
+    fn get_gg(self: &Arc<Self>) -> std::io::Result<()> {
+        {
+            let mut s = lock(&self.source);
+            if s.fetching.is_some() || s.installing {
+                return Err(std::io::Error::other("SteelSeries GG is already on its way"));
+            }
+            *s = Source {
+                fetching: Some(0.0),
+                ..Default::default()
+            };
+        }
+        self.stop_gg.store(false, SeqCst);
+        let app = self.clone();
+        named("get GG", move || {
+            let got = gg::get(|done, all| {
+                lock(&app.source).fetching = Some(if all > 0 { done as f32 / all as f32 } else { 0.0 });
+                !app.stop_gg.load(SeqCst) && !app.stopping.load(SeqCst)
+            });
+            let stopped = got.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted);
+            if let Err(e) = &got {
+                log!("SteelSeries GG: {e}");
+            }
+            *lock(&app.source) = Source {
+                installing: got.is_ok(),
+                problem: got.as_ref().err().filter(|_| !stopped).map(|e| e.to_string()),
+                ..Default::default()
+            };
+            let since = Instant::now();
+            while got.is_ok() && since.elapsed() < SETUP && !app.stopping.load(SeqCst) && !app.stop_gg.load(SeqCst) {
+                std::thread::sleep(Duration::from_secs(3));
+                // It comes in pieces, so a copy that fails is tried again.
+                let _ = driver::keep(&app.dir);
+                if driver::kept(&app.dir) {
+                    log!("the driver of the channels is here");
+                    break;
+                }
+            }
+            lock(&app.source).installing = false;
+        });
+        Ok(())
+    }
+
+    /// Nothing is downloaded while somebody plays.
+    fn plays(&self) -> bool {
+        lock(&self.playing).is_some() || lock(&self.game).as_deref().is_some_and(|g| g != "Desktop")
+    }
+
+    /// Looks for a new version once a day, and when the user asks.
+    pub fn follow_updates(self: Arc<Self>) {
+        let test = !rustysteel_common::instance().is_empty() && std::env::var_os("RUSTYSTEEL_FEED").is_none();
+        named("updates", move || {
+            gg::tidy();
+            let mut copied = Instant::now();
+            // Signing in is busy enough.
+            let mut next = Instant::now() + Duration::from_secs(90);
+            while !self.stopping.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(500));
+                // Somebody can install GG at any time without us.
+                if !test && copied.elapsed() > Duration::from_secs(60) {
+                    copied = Instant::now();
+                    if gg::installed() && !driver::kept(&self.dir) && driver::keep(&self.dir).unwrap_or(false) {
+                        log!("kept a copy of the driver of the channels");
+                    }
+                }
+                let asked = self.look_now.swap(false, SeqCst);
+                if !asked && (test || Instant::now() < next || !lock(&self.config).general.updates) {
+                    continue;
+                }
+                next = Instant::now() + LATER;
+                if (asked || !self.plays()) && self.look_for_update(asked) {
+                    next = Instant::now() + DAY;
+                }
+            }
+        });
+    }
+
+    /// True when it is known whether there is something new, and that is here.
+    fn look_for_update(&self, asked: bool) -> bool {
+        lock(&self.update).looking = true;
+        let go_on = || !self.stopping.load(SeqCst) && (asked || !self.plays());
+        let found = update::look(&self.dir, env!("CARGO_PKG_VERSION"), go_on, |u| {
+            *lock(&self.update) = Update { looking: true, ..u };
+        });
+        let before = lock(&self.ready).clone();
+        let (now, known) = match found {
+            Ok(Some(r)) => {
+                let now = Update {
+                    version: r.version.clone(),
+                    done: 1.0,
+                    ready: true,
+                    looked: true,
+                    ..Default::default()
+                };
+                if before.as_ref() != Some(&r) {
+                    log!("version {} is ready", r.version);
+                    let (title, detail) = (format!("RustySteel {} is ready", r.version), "Open RustySteel to install it".into());
+                    overlay::show(Note::Clip { title, detail, good: true }, &self.config().general);
+                }
+                *lock(&self.ready) = Some(r);
+                (now, true)
+            }
+            Ok(None) => {
+                let looked = true;
+                (
+                    Update {
+                        looked,
+                        ..Default::default()
+                    },
+                    true,
+                )
+            }
+            Err(e) => {
+                let stopped = e.kind() == std::io::ErrorKind::Interrupted;
+                log!("looking for a new version: {e}");
+                let problem = (!stopped).then(|| e.to_string());
+                // One that is here already can still be installed.
+                let old = before.map(|r| Update {
+                    version: r.version,
+                    done: 1.0,
+                    ready: true,
+                    ..Default::default()
+                });
+                let old = old.unwrap_or_default();
+                (Update { problem, ..old }, false)
+            }
+        };
+        *lock(&self.update) = now;
+        known
+    }
+
+    pub fn install_update(&self) -> std::io::Result<()> {
+        let ready = lock(&self.ready).clone();
+        let ready = ready.ok_or_else(|| std::io::Error::other("there is no update to install"))?;
+        let window = lock(&self.ui).as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        update::install(&self.dir, &ready, window)
+    }
+
+    /// The version that can be installed now
+    pub fn new_version(&self) -> Option<String> {
+        lock(&self.ready).as_ref().map(|r| r.version.clone())
+    }
+
+    /// After an update that the user started here
+    pub fn tell_updated(&self, window: bool) {
+        let title = format!("RustySteel {}", env!("CARGO_PKG_VERSION"));
+        let detail = "The update is installed".into();
+        overlay::show(Note::Clip { title, detail, good: true }, &self.config().general);
+        if window {
+            if let Err(e) = self.open_ui() {
+                log!("window not opened: {e}");
+            }
         }
     }
 
@@ -934,6 +1116,17 @@ impl App {
                 Request::GameOver { pid } => {
                     let app = self.clone();
                     named("game over", move || app.game_over(pid));
+                    Response::Ok
+                }
+                Request::CheckUpdate => {
+                    self.look_now.store(true, SeqCst);
+                    lock(&self.update).looking = true;
+                    Response::Ok
+                }
+                Request::InstallUpdate => done(self.install_update()),
+                Request::GetGg => done(self.get_gg()),
+                Request::StopGg => {
+                    self.stop_gg.store(true, SeqCst);
                     Response::Ok
                 }
                 Request::Reviewed => {

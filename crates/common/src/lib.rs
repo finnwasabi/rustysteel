@@ -1,4 +1,4 @@
-//! Shared by the three RustySteel GG processes: settings, logging and the named pipe protocol.
+//! Shared by the three RustySteel processes: settings, logging and the named pipe protocol.
 pub mod board;
 pub mod clips;
 pub mod config;
@@ -60,9 +60,19 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
     Ok(kept)
 }
 
-/// `%APPDATA%\RustySteelGG`, or `RUSTYSTEEL_DATA` when set.
+/// Our folder inside another one. The first versions had a longer name, and what they left there stays in use.
+pub fn home(inside: &Path) -> PathBuf {
+    let old = inside.join("RustySteelGG");
+    if old.is_dir() {
+        old
+    } else {
+        inside.join("RustySteel")
+    }
+}
+
+/// `%APPDATA%\RustySteel`, or `RUSTYSTEEL_DATA` when set.
 pub fn data_dir() -> PathBuf {
     std::env::var_os("RUSTYSTEEL_DATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("RustySteelGG"))
+        .unwrap_or_else(|| home(Path::new(&std::env::var_os("APPDATA").unwrap_or_default())))
 }

@@ -4,9 +4,11 @@ members = ["crates/common", "crates/dsp", "crates/audio", "crates/media", "apps/
 exclude = ["spikes"]
 
 [workspace.package]
-version = "0.6.5"
+version = "0.7.0"
 edition = "2021"
 publish = false
+license = "GPL-3.0-or-later"
+repository = "https://github.com/finnwasabi/rustysteel"
 
 [workspace.dependencies]
 rustysteel-common = { path = "crates/common" }

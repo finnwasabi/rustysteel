@@ -54,6 +54,6 @@ mod tests {
     fn names() {
         assert_eq!(super::description(r"C:\Windows\explorer.exe").as_deref(), Some("Windows Explorer"));
         assert_eq!(super::description(r"C:\Windows\nothing.exe"), None);
-        assert!(super::name(std::process::id()).unwrap().starts_with("rustysteel"));
+        assert!(super::name(std::process::id()).unwrap().starts_with("RustySteel"));
     }
 }

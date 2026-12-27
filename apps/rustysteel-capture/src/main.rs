@@ -577,7 +577,9 @@ fn clip_folder(cfg: &Capture) -> PathBuf {
             s
         })
     };
-    PathBuf::from(videos.unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_default() + r"\Videos")).join("RustySteelGG")
+    rustysteel_common::home(Path::new(
+        &videos.unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_default() + r"\Videos"),
+    ))
 }
 
 #[cfg(test)]

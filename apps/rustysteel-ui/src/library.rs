@@ -167,17 +167,17 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Where our own clips are
 pub fn folder(videos: &Path, config: &Capture) -> PathBuf {
-    or_usual(videos, &config.clip_dir, "RustySteelGG")
+    or_usual(&config.clip_dir, || rustysteel_common::home(videos))
 }
 
 /// Where the clips of SteelSeries Moments are
 fn gg_folder(videos: &Path, config: &Capture) -> PathBuf {
-    or_usual(videos, &config.gg_clip_dir, "SteelSeries Moments")
+    or_usual(&config.gg_clip_dir, || videos.join("SteelSeries Moments"))
 }
 
-fn or_usual(videos: &Path, dir: &str, usual: &str) -> PathBuf {
+fn or_usual(dir: &str, usual: impl FnOnce() -> PathBuf) -> PathBuf {
     if dir.is_empty() {
-        videos.join(usual)
+        usual()
     } else {
         // The shell does not know paths with the other kind of slash.
         PathBuf::from(dir.replace('/', "\\"))
@@ -693,7 +693,7 @@ mod tests {
     #[test]
     fn lists_only_finished_clips_and_serves_only_listed_files() {
         let videos = std::env::temp_dir().join(format!("rustysteel-library-{}", std::process::id()));
-        let own = videos.join("RustySteelGG");
+        let own = videos.join("RustySteel");
         let gg = videos.join("SteelSeries Moments");
         for d in [&own, &gg] {
             fs::create_dir_all(d).unwrap();

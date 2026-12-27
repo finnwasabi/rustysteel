@@ -6,16 +6,14 @@ const board = () => state.config.board, sound = id => board().sounds.find(n => n
 const seconds = s => { const r = Math.round(s); return s < 9.95 ? `${s.toFixed(1)} s` : r < 60 ? `${r} s` : `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; };
 const edit = (id, what) => change(c => { const n = c.board.sounds.find(n => n.id === id); if (n) what(n); });
 
-let filled, pads = new Map(), playing = [], used, pad;
-
-invoke('has_soundpad').then(yes => { pad = yes; filled = undefined; if (state.config && !page.hidden) draw(); }).catch(() => {});
+let filled, pads = new Map(), playing = [], used;
 
 export function show() { filled = undefined; draw(); look(); }
 onRefresh(draw);
 
-async function bring(what, words = 'Sounds not added') {
+async function bring(what) {
   let r;
-  try { r = await what(); } catch (e) { return fail(words)(e); }
+  try { r = await what(); } catch (e) { return fail('Sounds not added')(e); }
   if (!r) return;
   const fresh = [];
   // A key that something else has stays there. The sound is worth more.
@@ -29,7 +27,6 @@ async function bring(what, words = 'Sounds not added') {
   if (fresh.length || twice) toast(fresh.length ? `${fresh.length} ${fresh.length === 1 ? 'sound' : 'sounds'} added` : 'Nothing new', twice ? `${twice} ${twice === 1 ? 'was' : 'were'} here already.` : 'Your files stay where they are. The soundboard has copies.');
 }
 const pick = once(() => bring(() => invoke('pick_sounds')));
-const copy = () => bring(() => invoke('from_soundpad'), 'Soundpad not copied');
 
 async function drop(files) {
   const all = { sounds: [], failed: [] };
@@ -114,18 +111,18 @@ function setup() {
 const news = text('news dim'), halt = make('button', { icon: 'stop', onclick: () => ask({ type: 'stop_sounds' }).then(look, fail('Sounds not stopped')) }, 'Stop');
 function draw() {
   if (page.hidden || !state.config) return; // comes again with the settings
-  const now = JSON.stringify([board().sounds, pad]);
+  const now = JSON.stringify(board().sounds);
   for (const [s, key] of [[mic, 'mic'], [own, 'own']]) if (s && Date.now() - (s.held || 0) > 600 && s.valueAsNumber !== board()[key]) s.set(board()[key]);
   // A sound that is being dragged, or a popup with its settings, must not lose its place.
   if (now === filled || held || page.querySelector('[aria-expanded=true]') || document.querySelector('.pop.noise')) return;
   filled = now;
   const focus = document.activeElement, was = [...pads].find(p => p[1].contains(focus)), at = was && [...was[1].children].indexOf(focus);
-  const all = board().sounds, extra = square('menu', 'Soundboard menu', () => menu(extra, [pad && ['Copy from Soundpad', 'copy', copy], ['Settings', 'settings', setup]].filter(Boolean)));
+  const all = board().sounds, extra = square('menu', 'Soundboard menu', () => menu(extra, [['Settings', 'settings', setup]]));
   const head = make('div', { className: 'head' }, make('h1', { textContent: 'Soundboard' }), news, all.length > 0 && halt, make('button', { icon: 'plus', className: 'main', onclick: pick }, 'Add sounds'), extra);
   if (!all.length) {
     pads.clear();
     return redraw(page, head, empty('board', 'Put your sounds here', 'Drop files on this page, or choose them. A click or a key then plays them into your microphone, and your friends hear them.',
-      make('button', { icon: 'folder', className: 'main', onclick: pick }, 'Choose files'), pad && make('button', { icon: 'copy', onclick: copy }, 'Copy from Soundpad')));
+      make('button', { icon: 'folder', className: 'main', onclick: pick }, 'Choose files')));
   }
   let a, b;
   [mic, a] = level('For others', 'through your microphone', 'mic', 'mic');

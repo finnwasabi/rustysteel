@@ -43,6 +43,6 @@ const nm=v=>v=='baseline'?'Sonar':'Của mình, đầu '+v;let tr=$('t').insertR
 for(const[v,d]of Object.entries(r.direction)){tr=$('t').insertRow();cell(tr,nm(v));cell(tr,`${d.right}/${d.trials}`);cell(tr,`${d.front_back_wrong}/${d.front_back_trials}`);cell(tr,d.mean_error==null?'':d.mean_error.toFixed(1)+'°')}
 for(const[s,d]of Object.entries(r.liked))if(d.best){const p=document.createElement('p');p.textContent=`${text[s][0]}: hay nhất ${nm(d.best)}, dở nhất ${nm(d.worst)}`;$('likes').append(p)}}
 $('vol').oninput=e=>post('/volume',{value:e.target.value});$('dev').onchange=e=>post('/device',{id:e.target.value});$('go').onclick=trial;
-(async()=>{st=await(await fetch('/state')).json();for(const[i,n]of Object.entries(st.devices)){const o=new Option(n,i);$('dev').add(o);if(st.device==null?n.includes('Headphones'):i==st.device)o.selected=true}
+(async()=>{st=await(await fetch('/state')).json();for(const[i,n]of Object.entries(st.devices)){const o=new Option(n,i);$('dev').add(o);if(st.device==null?false:i==st.device)o.selected=true}
 $('vol').value=st.volume;if(st.device==null)await post('/device',{id:$('dev').value});st.done&&st.done<st.total?trial():st.done?startScenes():show(0)})().catch(e=>$('err').textContent='Lỗi: '+e.message);
 </script></html>

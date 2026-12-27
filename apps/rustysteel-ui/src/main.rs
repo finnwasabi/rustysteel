@@ -41,7 +41,7 @@ fn ask(link: tauri::State<Link>, request: Request) -> Result<Response, String> {
     let run = |slot: &mut Option<Conn>| -> std::io::Result<Response> {
         if slot.is_none() {
             let mut c = connect(&pipe_name(), Duration::from_millis(500))
-                .map_err(|_| std::io::Error::other("RustySteel GG does not answer. Start it again."))?;
+                .map_err(|_| std::io::Error::other("RustySteel does not answer. Start it again."))?;
             c.ask(&Request::Hello {
                 role: Role::Ui,
                 pid: std::process::id(),
@@ -279,16 +279,6 @@ fn plain(text: &str) -> String {
 }
 
 #[tauri::command]
-fn has_soundpad() -> bool {
-    noises::has_soundpad()
-}
-
-#[tauri::command(async)]
-fn from_soundpad() -> Result<noises::Brought, String> {
-    text(noises::from_soundpad())
-}
-
-#[tauri::command]
 fn stop_export(exports: State<Exports>) {
     exports.stop();
 }
@@ -415,7 +405,7 @@ fn main() {
     if let Ok(None) = guard {
         // SAFETY: plain window calls, a stale handle only makes them fail.
         unsafe {
-            if let Ok(h) = FindWindowW(w!("Tauri Window"), w!("RustySteel GG")) {
+            if let Ok(h) = FindWindowW(w!("Tauri Window"), w!("RustySteel")) {
                 let _ = ShowWindow(h, SW_RESTORE);
                 let _ = SetForegroundWindow(h);
             }
@@ -481,8 +471,6 @@ fn main() {
             pick_music,
             pick_sounds,
             drop_sound,
-            has_soundpad,
-            from_soundpad,
             stop_export,
             copy_clip,
             drag_clip,

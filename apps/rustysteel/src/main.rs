@@ -5,6 +5,7 @@ mod autostart;
 mod channels;
 mod children;
 mod chime;
+mod gg;
 mod keys;
 mod moments;
 mod overlay;
@@ -13,6 +14,8 @@ mod routes;
 mod sound;
 mod switcher;
 mod tray;
+mod update;
+mod web;
 
 use autostart::Duty;
 use rustysteel_audio::{device::Com, takeover};
@@ -89,8 +92,8 @@ fn repair_channels(dir: &Path, name: &str, mut turn: Option<Single>, times: u32,
 fn tell_of_the_other() {
     // SAFETY: the strings are static.
     unsafe {
-        let text = w!("RustySteel GG is already running as administrator. Quit it from its icon next to the clock, then start it again.");
-        MessageBoxW(None, text, w!("RustySteel GG"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        let text = w!("RustySteel is already running as administrator. Quit it from its icon next to the clock, then start it again.");
+        MessageBoxW(None, text, w!("RustySteel"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 
@@ -178,6 +181,10 @@ fn main() {
         Ok(false) => {}
         Err(e) => log!("no copy of the driver: {e}"),
     });
+    if let Err(e) = rustysteel_audio::presets::start(&dir.join("presets")) {
+        log!("no presets to start with: {e}");
+    }
+    let updated = update::done(&dir, env!("CARGO_PKG_VERSION"));
     // Windows makes a new headset the default by itself. Only who has put the notice about it away wants it to stay that way.
     if known && !config.general.own_default {
         takeover::forget_own(&dir);
@@ -188,6 +195,10 @@ fn main() {
     app.apply_sound();
     app.clone().follow_games();
     app.clone().bring_moments();
+    app.clone().follow_updates();
+    if let Some(window) = updated {
+        app.tell_updated(window);
+    }
     let watcher = app.clone().supervise_capture();
     if let Err(e) = tray::run(&app) {
         log!("tray: {e}");

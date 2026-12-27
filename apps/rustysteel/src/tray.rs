@@ -17,7 +17,7 @@ use std::{
     },
 };
 use windows::{
-    core::{w, Result, PCWSTR},
+    core::{w, Result, HSTRING, PCWSTR},
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{
@@ -40,6 +40,7 @@ const OPEN: usize = 1;
 const RESTART: usize = 2;
 const AUTOSTART: usize = 3;
 const QUIT: usize = 4;
+const UPDATE: usize = 5;
 
 /// Hotkey numbers are the channel times 3, plus one of these.
 const UP: usize = 0;
@@ -116,7 +117,7 @@ pub fn close_window(process: u32) -> Option<isize> {
     loop {
         // SAFETY: plain window calls, a stale handle only makes them fail.
         unsafe {
-            let next = FindWindowExW(None, window, w!("Tauri Window"), w!("RustySteel GG")).ok()?;
+            let next = FindWindowExW(None, window, w!("Tauri Window"), w!("RustySteel")).ok()?;
             let mut owner = 0;
             GetWindowThreadProcessId(next, Some(&mut owner));
             if owner == process {
@@ -192,7 +193,7 @@ pub fn run(app: &Arc<App>) -> Result<()> {
             },
             ..Default::default()
         };
-        for (d, s) in icon.szTip.iter_mut().zip("RustySteel GG".encode_utf16()) {
+        for (d, s) in icon.szTip.iter_mut().zip("RustySteel".encode_utf16()) {
             *d = s;
         }
         let shown = add(&icon);
@@ -478,8 +479,11 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
     // SAFETY: the menu is created, shown and destroyed here, on the window's own thread.
     let picked = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(m, MF_STRING, OPEN, w!("Open RustySteel GG"));
+        let _ = AppendMenuW(m, MF_STRING, OPEN, w!("Open RustySteel"));
         let _ = SetMenuDefaultItem(m, OPEN as u32, 0);
+        if let Some(v) = app.new_version() {
+            let _ = AppendMenuW(m, MF_STRING, UPDATE, &HSTRING::from(format!("Install RustySteel {v}")));
+        }
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, if auto { MF_CHECKED } else { MF_UNCHECKED }, AUTOSTART, w!("Start with Windows"));
         let _ = AppendMenuW(m, MF_STRING, RESTART, w!("Restart capture"));
@@ -496,6 +500,15 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
     match picked {
         OPEN => open(app),
         RESTART => app.restart_capture(),
+        UPDATE => {
+            // Away from the message loop: the whole file is read once more.
+            let app = app.clone();
+            named("install", move || {
+                if let Err(e) = app.install_update() {
+                    log!("update: {e}");
+                }
+            });
+        }
         AUTOSTART => {
             if let Err(e) = app.update(|c| {
                 c.general.start_with_windows = !auto;

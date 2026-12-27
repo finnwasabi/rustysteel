@@ -1,0 +1,50 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+      placeholder: You can write in English or Vietnamese.
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+      placeholder: |
+        1. Start a game in full screen
+        2. Press Alt+S
+        3. ...
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: RustySteel version
+      description: Settings, at the very end
+      placeholder: 0.7.0
+    validations: { required: true }
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options: [Sound channels and mixer, Microphone, Recording and clips, Clip editor, Soundboard, Updates or installer, Something else]
+    validations: { required: true }
+  - type: input
+    id: pc
+    attributes:
+      label: Windows version, graphics card and sound device
+      placeholder: Windows 11 25H2, RTX 4070, USB headset
+    validations: { required: true }
+  - type: dropdown
+    id: gg
+    attributes:
+      label: Is SteelSeries GG installed?
+      options: ['Yes', 'No, it was uninstalled', 'No, it was never installed']
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: From `%APPDATA%\RustySteel\logs`. It holds names of games, devices and folders, so read it before you paste it.
+      render: text

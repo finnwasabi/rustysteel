@@ -81,7 +81,7 @@ fn main() -> windows::core::Result<()> {
             None => None,
         };
         let mut tracks = vec![];
-        let real = std::env::args().nth(2).unwrap_or_else(|| "Microphone".into());
+        let real = std::env::args().nth(2).expect("part of the name of a microphone");
         for name in [real.as_str(), "SteelSeries Sonar - Microphone"] {
             let list = all.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
             for i in 0..list.GetCount()? {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="color-scheme" content="dark light">
-<title>RustySteel GG</title>
+<title>RustySteel</title>
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="editor.css">
@@ -14,6 +14,7 @@
   <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.3 6.2A8.6 8.6 0 1 0 20.6 12H12"/><rect x="9.7" y="9.7" width="4.6" height="4.6" rx=".9"/><rect x="9.7" y="11.65" width="4.6" height=".7"/></svg>
   <strong>RustySteel</strong>
   <span id="live"></span>
+  <button id="update" class="main" hidden></button>
   <button class="plain" data-window="minimize" data-icon="minimize" aria-label="Minimise"></button>
   <button class="plain" data-window="maximize" data-icon="maximize" aria-label="Maximise"></button>
   <button class="plain" data-window="close" data-icon="close" aria-label="Close"></button>
@@ -31,7 +32,7 @@
   <section id="sonar">
     <div class="head"><h1>Sonar</h1></div>
     <div class="tabrow"><div id="tabs" role="tablist" aria-label="Channels"></div><button class="square" id="sonarmenu" data-icon="menu" aria-label="Sonar menu"></button></div>
-    <div id="offer" class="notice" hidden><p><strong>SteelSeries Sonar handles your sound.</strong> You can look around and prepare presets here. Nothing changes until you switch.</p><button class="main" id="switch">Switch to RustySteel</button><button class="main" id="restore" hidden>Set up channels</button></div>
+    <div id="offer" class="notice" hidden><p><strong>SteelSeries Sonar handles your sound.</strong> You can look around and prepare presets here. Nothing changes until you switch.</p><button class="main" id="switch">Switch to RustySteel</button><button id="restore" hidden></button></div>
     <div id="elsewhere" class="notice" hidden><p><strong>Windows plays on another device.</strong> Programs without a channel of their own go past RustySteel. The button makes Game the default device of Windows, Chat the one for calls, and the microphone the one for recording.</p><button id="defaults">Set as default</button></div>
     <div id="mixer" role="tabpanel" aria-label="Mixer"></div>
     <div id="channel" role="tabpanel" hidden></div>

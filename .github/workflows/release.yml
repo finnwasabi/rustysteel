@@ -1,0 +1,64 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 40
+    # Only this environment has the key that signs updates.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:TAG -ne "v$v") { throw "The tag is $env:TAG and the version is $v" }
+          "VERSION=$v" >> $env:GITHUB_ENV
+          "SETUP=RustySteel-$v-setup.exe" >> $env:GITHUB_ENV
+      # Without a cache, so that nothing from another run gets into what people install.
+      - run: cargo build --release --workspace --locked
+      - name: Build the installer
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\rustysteel.iss'
+      - run: cargo install rsign2 --version 0.7.0 --locked
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          Set-Location target\installer
+          $key = Join-Path $env:RUNNER_TEMP 'release.key'
+          try {
+            [IO.File]::WriteAllText($key, $env:SIGNING_KEY)
+            rsign sign -W -s $key -x "$env:SETUP.minisig" -t $env:SETUP $env:SETUP
+            if ($LASTEXITCODE) { throw 'not signed' }
+          } finally { Remove-Item $key -ErrorAction SilentlyContinue }
+          rsign verify -p "$env:GITHUB_WORKSPACE\assets\update.pub" -x "$env:SETUP.minisig" $env:SETUP
+          if ($LASTEXITCODE) { throw 'the signature does not fit the key in the program' }
+          "$((Get-FileHash $env:SETUP).Hash.ToLower())  $env:SETUP" | Set-Content SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: target/installer/*-setup.exe
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $log = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($log, "(?ms)^## \[$([regex]::Escape($env:VERSION))\][^\n]*\n(.*?)(?=^## \[|\z)")
+          if (-not $m.Success) { throw "CHANGELOG.md says nothing about $env:VERSION" }
+          Set-Content notes.md $m.Groups[1].Value.Trim()
+          Set-Location target\installer
+          gh release create $env:TAG $env:SETUP "$env:SETUP.minisig" SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --title "RustySteel $env:VERSION" --notes-file "$env:GITHUB_WORKSPACE\notes.md" --verify-tag
+          if ($LASTEXITCODE) { throw 'not published' }

@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "RustySteel GG",
+  "productName": "RustySteel",
   "identifier": "io.github.finnwasabi.rustysteel-gg",
   "build": { "frontendDist": "./web" },
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "RustySteel GG", "width": 1360, "height": 860, "minWidth": 1000, "minHeight": 640, "decorations": false, "visible": false, "dragDropEnabled": false }
+      { "title": "RustySteel", "width": 1360, "height": 860, "minWidth": 1000, "minHeight": 640, "decorations": false, "visible": false, "dragDropEnabled": false }
     ],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://clip.localhost; img-src 'self' blob: http://clip.localhost; media-src http://clip.localhost; style-src 'self' 'unsafe-inline'" }
   },

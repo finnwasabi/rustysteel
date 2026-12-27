@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea to talk about
+    url: https://github.com/finnwasabi/rustysteel/discussions
+    about: For help, ideas that are not clear yet, and showing your setup.
+  - name: Security problem
+    url: https://github.com/finnwasabi/rustysteel/security/advisories/new
+    about: Please report it in private.

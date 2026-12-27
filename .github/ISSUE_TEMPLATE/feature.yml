@@ -1,0 +1,20 @@
+name: Feature request
+description: Something RustySteel should be able to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do, and what is in the way now?
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+  - type: checkboxes
+    id: light
+    attributes:
+      label: Weight
+      options:
+        - label: I know that RustySteel has to stay light, so a feature that costs memory or CPU while nobody uses it has a hard time here.
+          required: true

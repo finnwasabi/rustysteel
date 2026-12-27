@@ -1,6 +1,7 @@
 // Settings that have no better place.
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
+import { missing, updates } from './setup.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
 export async function show() {
@@ -30,13 +31,15 @@ export const importSonar = once(async () => {
 });
 /// Shown once, on the first start.
 export const welcome = () => dialog('welcome', close => {
+  const s = state.status.source, lack = !s.channels && !state.status.sonar && missing();
   const bring = make('button', { textContent: 'Import', onclick: async () => { bring.disabled = true; await importSonar(); bring.textContent = 'Done'; } });
-  return [make('h2', { textContent: 'Welcome to RustySteel' }), make('p', { textContent: 'Your channels work as in Sonar. Three things to set up, and all of them are in Settings later.' }),
+  return [make('h2', { textContent: 'Welcome to RustySteel' }), make('p', { textContent: 'A few things to set up. You find all of them in Settings later.' }),
     make('div', { className: 'rows' },
-      row('Presets and game profiles', 'Copies yours from SteelSeries GG. Its own stay as they are.', bring),
+      ...s.presets ? [row('Presets and game profiles', 'Copies yours from SteelSeries GG. Its own stay as they are.', bring)] : [],
+      ...lack?.label ? [row('Sound channels', lack.detail, make('button', { textContent: lack.label, onclick: () => { close(); lack.action(); } }))] : [],
       row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], state.config.general.theme, v => change(c => { c.general.theme = v; }))),
-      row('Start with Windows', 'So the volume knob and clips always work.', toggle('Start with Windows', state.config.general.start_with_windows, v => change(c => { c.general.start_with_windows = v; })))),
-    make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. Your sound stays with Sonar until you switch it over on the Sonar page.` }),
+      row('Start with Windows', 'So the volume keys and clips always work.', toggle('Start with Windows', state.config.general.start_with_windows, v => change(c => { c.general.start_with_windows = v; })))),
+    make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. ${state.status.sonar ? 'Your sound stays with SteelSeries Sonar until you switch it over on the Sonar page.' : lack ? '' : 'Switch the sound channels on when you like, on the Sonar page.'}` }),
     make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Get started', onclick: () => close() }))];
 }).then(() => change(c => { c.general.welcomed = true; }));
 export const sound = once(async on => {
@@ -85,8 +88,8 @@ const recorded = () => dialog('picker', close => {
 
 function draw() {
   if ($('settings').hidden || !state.config || !outputs) return;
-  const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts } = state.status;
-  const now = JSON.stringify([general, { ...s, master: 0, profiles: 0 }, capture, capture_pid]);
+  const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts, source } = state.status, [news, label, act] = updates();
+  const now = JSON.stringify([general, { ...s, master: 0, profiles: 0 }, capture, capture_pid, source.gg, source.presets, news]);
   if (now === filled || inUse($('settings'))) return;
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
@@ -110,7 +113,7 @@ function draw() {
     };
     return i;
   };
-  const folder = place('Clip folder', 'clip_dir', 'Videos\\RustySteelGG', true), ggFolder = place('Folder of SteelSeries Moments', 'gg_clip_dir', 'Videos\\SteelSeries Moments', false);
+  const folder = place('Clip folder', 'clip_dir', 'Videos\\RustySteel', true), ggFolder = place('Folder of SteelSeries Moments', 'gg_clip_dir', 'Videos\\SteelSeries Moments', false);
 
   const chat = make('input', { type: 'text', value: capture.chat_apps.join(', '), placeholder: 'Discord.exe', ariaLabel: 'Chat programs', maxLength: 200, spellcheck: false });
   chat.onchange = () => set('capture', 'chat_apps')([...new Set(chat.value.split(',').map(n => n.trim()).filter(Boolean).map(n => /\.exe$/i.test(n) ? n : `${n}.exe`))]);
@@ -123,17 +126,17 @@ function draw() {
   redraw($('settings'), make('div', {}, make('h1', { textContent: 'Settings' }),
     group('General',
       row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], ['light', 'dark'].includes(general.theme) ? general.theme : '', set('general', 'theme'))),
-      row('Start with Windows', 'Runs quietly in the tray, so the volume knob and clips always work.', toggle('Start with Windows', general.start_with_windows, set('general', 'start_with_windows')))),
+      row('Start with Windows', 'Runs quietly in the tray, so the volume keys and clips always work.', toggle('Start with Windows', general.start_with_windows, set('general', 'start_with_windows')))),
     group('Sound',
-      row('Sound through RustySteel', s.enabled ? 'On. SteelSeries Sonar\'s own effect is off while this runs.' : 'Off. SteelSeries Sonar handles your sound.', toggle('Sound through RustySteel', s.enabled, v => { sound(v).then(show); })),
+      row('Sound through RustySteel', s.enabled ? 'On. RustySteel plays the channels.' : state.status.sonar ? 'Off. SteelSeries Sonar handles your sound.' : 'Off. Nobody plays the channels.', toggle('Sound through RustySteel', s.enabled, v => { sound(v).then(show); })),
       make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Output devices' }), make('p', { textContent: 'The first one that is connected plays. Switch off devices that you never want to use.' }), order(outputs, 'outputs', 'excluded'))),
       make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Microphones' }), make('p', { textContent: 'The first one that is connected is used. Apps hear it as SteelSeries Sonar - Microphone, with the effects of the Mic channel.' }), order(inputs, 'inputs', 'excluded_inputs'))),
       row('Use the next device when one is unplugged', s.fallback ? 'For the sound and the microphone.' : 'The sound and the microphone wait until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
       key('Next output device', 'next_output'), key('Previous output device', 'previous_output'),
       row('Loudness', '0 dB is as loud as Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),
       row('Head for spatial audio', 'Ears differ. Pick the one where sounds seem to come from outside your head.', choose('Head for spatial audio', heads.map(h => [h, h]), s.head, set('sound', 'head'))),
-      row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from Sonar', icon: 'bring', onclick: importSonar }))),
-    group('Volume knob',
+      ...source.presets ? [row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from Sonar', icon: 'bring', onclick: importSonar }))] : []),
+    group('Volume keys',
       key('Master up', 'master_up'), key('Master down', 'master_down'), key('Mute master', 'master_mute'),
       row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay'))),
       row('Place on screen', 'For the volume and for saved clips.', choose('Place on screen', [['top-left', 'Top left'], ['top', 'Top'], ['top-right', 'Top right'], ['bottom-left', 'Bottom left'], ['bottom', 'Bottom'], ['bottom-right', 'Bottom right']], general.panel || 'bottom', set('general', 'panel')))),
@@ -151,10 +154,14 @@ function draw() {
       row('Loudness of that sound', '', make('div', { className: 'slide' }, chime, chime.out)),
       record('Key that saves a clip', 'save_hotkey'), record('Key for recording on or off', 'hotkey'), record('Key for the desktop on or off', 'desktop_hotkey'), record('Key for the microphone in clips', 'mic_hotkey'),
       row('Show new clips after a game', 'Opens this window with the clips of the match, to keep, share or delete.', toggle('Show new clips after a game', capture.review, set('capture', 'review'))),
-      row('Show clips from SteelSeries Moments', 'They stay where they are.', toggle('Show clips from SteelSeries Moments', capture.show_gg_clips, set('capture', 'show_gg_clips'))),
-      ...capture.show_gg_clips ? [row('Folder of SteelSeries Moments', '', ggFolder)] : [],
+      ...source.gg || source.presets ? [row('Show clips from SteelSeries Moments', 'They stay where they are.', toggle('Show clips from SteelSeries Moments', capture.show_gg_clips, set('capture', 'show_gg_clips')))] : [],
+      ...(source.gg || source.presets) && capture.show_gg_clips ? [row('Folder of SteelSeries Moments', '', ggFolder)] : [],
       row('Clip folder', '', folder)),
-    group('About', row(`RustySteel GG ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : 'The recording process is not running', make('button', { textContent: 'Restart recording', icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording starts again'), fail('Not restarted')) })))));
+    group('Updates',
+      row('New versions', news, label ? make('button', { className: state.status.update.ready ? 'main' : '', textContent: label, onclick: act }) : ''),
+      row('Look for new versions by itself', 'Asks github.com once a day. Nothing about you is sent.', toggle('Look for new versions by itself', general.updates, set('general', 'updates')))),
+    group('About', row(`RustySteel ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : 'The recording process is not running', make('button', { textContent: 'Restart recording', icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording starts again'), fail('Not restarted')) })),
+      row('Help and source code', 'RustySteel is free software under the GPL. It has nothing to do with SteelSeries.', make('div', { className: 'side' }, make('button', { textContent: 'Report a problem', onclick: () => invoke('open_site', { site: 'issue' }).catch(fail('Page not opened')) }), make('button', { textContent: 'GitHub', onclick: () => invoke('open_site', { site: 'rustysteel' }).catch(fail('Page not opened')) }))))));
   $('settings').scrollTop = at;
 }
 addEventListener('unsaved', () => { filled = undefined; });

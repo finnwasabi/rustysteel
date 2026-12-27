@@ -142,6 +142,7 @@ dialog::backdrop { background: light-dark(#0006, #000a); }
 dialog p { margin-top: 8px; color: var(--dim); text-wrap: pretty; }
 dialog input[type=text] { width: 100%; margin-top: 16px; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+dialog .buttons .first { margin-right: auto; margin-left: -14px; }
 #toasts { inset: auto 24px 24px auto; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; overflow: visible; flex-direction: column; gap: 8px; }
 #toasts:popover-open { display: flex; }
 .toast { display: flex; align-items: flex-start; gap: 12px; width: 368px; padding: 14px 8px 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--pop); box-shadow: var(--shadow); transition: opacity 160ms, translate 160ms; @starting-style { opacity: 0; translate: 0 8px; } }
@@ -162,6 +163,8 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top
 #bar button .icon { width: 18px; height: 18px; stroke-width: 1.4; }
 #bar button[data-window=close]:hover { background: #c42b1c; color: #fff; }
 #bar button:focus-visible { outline-offset: -3px; }
+#bar #update { width: auto; height: 26px; padding: 0 12px; margin-right: 8px; border-radius: 6px; font-size: 13px; }
+#bar #update:focus-visible { outline-offset: 2px; }
 #rail { display: flex; flex-direction: column; gap: 8px; padding: 16px 8px; border-right: 1px solid var(--line); }
 #rail button { flex-direction: column; gap: 6px; height: 64px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 12px; line-height: 16px; }
 #rail button .icon { width: 24px; height: 24px; stroke-width: 1.6; }
@@ -508,6 +511,7 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .row > input[type=checkbox] { width: 40px; }
 .row > input.keys { width: 180px; }
 .row > .slide { width: 300px; }
+.row > .side { display: flex; gap: 8px; }
 .row.tall { display: block; }
 .order { margin: 12px 0 0; padding: 0; list-style: none; }
 .order li { display: flex; align-items: center; gap: 4px; height: 44px; border-top: 1px solid var(--line); }

@@ -50,7 +50,7 @@ pub fn install(dir: &Path) -> io::Result<()> {
     if !driver::kept(dir) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "There is no copy of the channels on this computer. Install SteelSeries GG once, open RustySteel, and it keeps one.",
+            "There is no copy of the channels on this computer. Get SteelSeries GG once, and RustySteel keeps one.",
         ));
     }
     let exe = HSTRING::from(std::env::current_exe()?.as_os_str());

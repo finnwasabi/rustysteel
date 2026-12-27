@@ -3,6 +3,7 @@ import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, 
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
+import { missing } from './setup.js';
 import { check, voice } from './voice.js';
 import { changer, studio } from './changer.js';
 import { meter } from './meter.js';
@@ -41,21 +42,20 @@ export function show() { forget(); page ? load().catch(fail('Preset not loaded')
 
 const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
-  ['Import from Sonar', 'bring', importSonar],
+  ...state.status.source.presets ? [['Import from Sonar', 'bring', importSonar]] : [],
   ['Move all channels together', 'link', () => change(c => { c.sound.linked = !c.sound.linked; }), { checked: state.config.sound.linked }],
   ['Sound settings', 'settings', settings],
   null,
-  state.config.sound.enabled ? ['Give the sound back to Sonar', 'power', () => sound(false)] : ['Switch to RustySteel', 'power', () => sound(true)],
+  state.config.sound.enabled ? [state.status.source.gg ? 'Give the sound back to Sonar' : 'Switch the channels off', 'power', () => sound(false)] : ['Switch to RustySteel', 'power', () => sound(true)],
 ]);
 $('switch').onclick = () => sound(true);
 $('restore').onclick = async e => {
   const b = e.currentTarget;
   b.disabled = true;
-  b.textContent = 'Setting up';
-  try { await ask({ type: 'install_channels' }); looked = lookup(); await looked; } catch (e) { fail('Channels not set up')(e); }
+  await missing().action();
   b.disabled = false;
-  b.textContent = 'Set up channels';
 };
+addEventListener('channels', () => { looked = lookup(); });
 
 $('defaults').onclick = async e => {
   const b = e.currentTarget;
@@ -67,12 +67,14 @@ $('elsewhere').append(square('close', 'Do not show this again', () => change(c =
 
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
-  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output && strips.size === 1 ? ['The sound channels are missing.', 'RustySteel keeps a copy of their driver and can put them back. Windows may ask for permission.'] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? ['SteelSeries GG is running too, so you may hear an echo.', 'Right click its icon in the tray and choose Exit. Turn off its start with Windows as well.'] : undefined;
-  $('offer').hidden = s.enabled && !trouble;
+  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? ['SteelSeries GG is running too, so you may hear an echo.', 'Right click its icon in the tray and choose Exit. Turn off its start with Windows as well.'] : undefined;
+  const none = !state.status.source.channels && !now?.output && missing();
+  $('offer').hidden = s.enabled && !trouble && !none;
   $('elsewhere').hidden = !s.enabled || !!trouble || !now?.elsewhere || state.config.general.own_default;
-  $('switch').hidden = s.enabled;
-  $('restore').hidden = !s.enabled || !!now?.output || strips.size !== 1;
-  const [title, detail] = trouble || !state.status.sonar && ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
+  $('switch').hidden = s.enabled || none;
+  $('restore').hidden = !none?.label;
+  if (none?.label) { $('restore').textContent = none.label; $('restore').className = none.main ? 'main' : ''; }
+  const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels();
   // A game has brought another preset along, and changes must not go to the old one.
@@ -171,7 +173,7 @@ function chips(apps) {
   const s = state.config.sound, held = document.activeElement?.dataset.exe;
   for (const [n, x] of strips) {
     const mine = apps.filter(a => a.channel === n);
-    x.apps.replaceChildren(...!n ? [make('h3', { textContent: 'Volume knob' }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
+    x.apps.replaceChildren(...!n && (s.master_up || s.master_down) ? [make('h3', { textContent: 'Volume keys' }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
       ...n || mine.length ? [make('h3', { textContent: n ? 'Apps' : 'Not on a channel' })] : [],
       mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? 'Nothing records' : 'Nothing plays here' }) : '');
   }
@@ -350,7 +352,7 @@ function draw() {
   const slots = Array.from({ length: 9 }, (_, i) => favourites[i]);
   const top = make('div', { className: 'presetbar' }, card, browse, make('div', { className: 'box favourites', role: 'group', ariaLabel: 'Favourites' },
     ...slots.map(p => p ? make('button', { ariaPressed: p.id === id, title: p.name, onclick: () => choose(p) }, tile(p, 100, 50), make('span', { textContent: p.name })) : make('div', { title: 'Star a preset to put it here' }))));
-  const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })))]
+  const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, state.status.source.presets ? empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })) : empty(symbol(page), 'No presets yet', 'Import one from a file with the button above.'))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), 'No preset on this channel', 'The sound goes through as it is. Pick a preset to shape it.', make('button', { className: 'main', textContent: 'Browse presets', onclick: () => { browsing = true; draw(); } })))]
       : editor();
   if (page !== 2) redraw($('channel'), top, ...rest);

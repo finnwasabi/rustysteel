@@ -59,14 +59,14 @@ onRefresh(() => {
 });
 onRefresh(() => { review(); });
 // In place of the page, because nothing on it is true or works any more. The editor lies above it and goes on.
-const gone = document.querySelector('main').appendChild(empty('alert', 'RustySteel GG does not answer', 'The part that runs in the background has stopped. Start RustySteel GG again, and this page comes back by itself.'));
+const gone = document.querySelector('main').appendChild(empty('alert', 'RustySteel does not answer', 'The part that runs in the background has stopped. Start RustySteel again, and this page comes back by itself.'));
 gone.id = 'gone';
 gone.role = 'alert';
 gone.hidden = true;
 addEventListener('lost', ({ detail: lost }) => {
   gone.hidden = !lost;
   for (const p in pages) $(p).inert = lost || p === 'moments' && !!$('viewer');
-  if (lost && $('viewer')) toast('RustySteel GG does not answer', 'You can go on editing this clip. Start RustySteel GG again to share or save it as a new one.', true);
+  if (lost && $('viewer')) toast('RustySteel does not answer', 'You can go on editing this clip. Start RustySteel again to share or save it as a new one.', true);
   if (!lost) pages[localStorage.page].show?.();
 });
 // The window waits for this before it goes, but not for long.
@@ -83,7 +83,7 @@ go(localStorage.page in pages ? localStorage.page : 'sonar');
 refresh().finally(() => invoke('window', { action: 'show' })).then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
   // Once for each broken file, and after the guide, which would lie over it.
   const e = state.status?.problem;
-  if (e && localStorage.problem !== e) toast(...(e.includes('All of it is used') ? ['Some settings could not be read', e] : ['Your settings could not be read', `RustySteel GG started with the standard ones. ${e}`]), true);
+  if (e && localStorage.problem !== e) toast(...(e.includes('All of it is used') ? ['Some settings could not be read', e] : ['Your settings could not be read', `RustySteel started with the standard ones. ${e}`]), true);
   localStorage.problem = e || '';
 });
 setInterval(() => unseen() || refresh(), 2000);

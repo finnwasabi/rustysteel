@@ -165,6 +165,10 @@ fn address(site: &str) -> Option<&'static str> {
         "reddit" => "https://www.reddit.com/submit",
         "x" => "https://x.com/compose/post",
         "facebook" => "https://www.facebook.com/",
+        "gg" => "https://steelseries.com/gg",
+        "rustysteel" => "https://github.com/finnwasabi/rustysteel",
+        "news" => "https://github.com/finnwasabi/rustysteel/releases/latest",
+        "issue" => "https://github.com/finnwasabi/rustysteel/issues/new/choose",
         "tiktok" => "https://www.tiktok.com/tiktokstudio/upload",
         _ => return None,
     })
@@ -187,7 +191,7 @@ pub fn open(what: &HSTRING) -> io::Result<()> {
     }
 }
 
-/// `Pictures\RustySteelGG`
+/// `Pictures\RustySteel`
 pub fn pictures() -> io::Result<PathBuf> {
     use windows::Win32::{
         System::Com::CoTaskMemFree,
@@ -198,7 +202,7 @@ pub fn pictures() -> io::Result<PathBuf> {
         let p = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)?;
         let path = PathBuf::from(HSTRING::from_wide(p.as_wide()).to_os_string());
         CoTaskMemFree(Some(p.0.cast()));
-        Ok(path.join("RustySteelGG"))
+        Ok(rustysteel_common::home(&path))
     }
 }
 

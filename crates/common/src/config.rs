@@ -21,7 +21,7 @@ pub struct Config {
     pub board: Board,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
     pub start_with_windows: bool,
@@ -33,6 +33,21 @@ pub struct General {
     pub welcomed: bool,
     /// The user does not want to hear that Windows plays on another device than our channels
     pub own_default: bool,
+    /// Look for new versions once a day, and download them while no game runs
+    pub updates: bool,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            start_with_windows: false,
+            theme: String::new(),
+            panel: String::new(),
+            welcomed: false,
+            own_default: false,
+            updates: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,7 +60,7 @@ pub struct Capture {
     pub bitrate_kbps: u32,
     /// Saves the last `clip_seconds`, for example `Alt+S`.
     pub save_hotkey: String,
-    /// Empty means `Videos\RustySteelGG`.
+    /// Empty means `Videos\RustySteel`.
     pub clip_dir: String,
     pub microphone: bool,
     /// Record what plays on the Media and Aux channels, each on a track of its own
@@ -305,8 +320,8 @@ impl Default for Sound {
             extra: 0.0,
             chat_mix: 0.0,
             overlay: true,
-            master_up: "Ctrl+F13".into(),
-            master_down: "Ctrl+F14".into(),
+            master_up: String::new(),
+            master_down: String::new(),
             master_mute: String::new(),
             outputs: vec![],
             excluded: vec![],

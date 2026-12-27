@@ -1,0 +1,244 @@
+//! Looks for a newer version on GitHub, downloads it while nobody plays, and installs it when the user says so.
+//!
+//! A release has the installer and a signature beside it, made with a key that only the release build has. Whatever does not fit
+//! the key in here is thrown away, wherever it came from.
+use crate::{gg, web};
+use minisign_verify::{PublicKey, Signature};
+use rustysteel_common::{ipc::Update, log};
+use serde::Deserialize;
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const FEED: &str = "https://api.github.com/repos/finnwasabi/rustysteel/releases/latest";
+const KEY: &str = include_str!("../../../assets/update.pub");
+const FOLDER: &str = "update";
+/// Says that this update was started by us, and whether the window was open.
+const NOTE: &str = "started.json";
+/// No installer comes close.
+const LARGEST: u64 = 200 << 20;
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// A newer version, downloaded and checked
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ready {
+    pub version: String,
+    pub notes: String,
+    pub file: PathBuf,
+    signature: String,
+}
+
+fn number(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.split('.').map(|p| p.parse().ok());
+    let v = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(v)
+}
+
+fn newer(version: &str, than: &str) -> bool {
+    matches!((number(version), number(than)), (Some(a), Some(b)) if a > b)
+}
+
+fn setup(version: &str) -> String {
+    format!("RustySteel-{version}-setup.exe")
+}
+
+/// Whether the installer is the one of this version. The name is signed too, so an old one cannot come under a new number.
+fn genuine(data: &[u8], signature: &str, version: &str, key: &str) -> io::Result<()> {
+    let bad = |e: &dyn std::fmt::Display| io::Error::new(io::ErrorKind::InvalidData, format!("the update is not genuine: {e}"));
+    let key = PublicKey::decode(key.trim()).map_err(|e| bad(&e))?;
+    let signature = Signature::decode(signature.trim()).map_err(|e| bad(&e))?;
+    key.verify(data, &signature, false).map_err(|e| bad(&e))?;
+    if signature.trusted_comment() != setup(version) {
+        return Err(bad(&"it was signed as something else"));
+    }
+    Ok(())
+}
+
+/// Where to ask. Tests ask themselves, and only an app that runs beside the installed one can be told to.
+fn feed() -> String {
+    let own = std::env::var("RUSTYSTEEL_FEED")
+        .ok()
+        .filter(|_| !rustysteel_common::instance().is_empty());
+    own.unwrap_or_else(|| FEED.into())
+}
+
+fn key() -> String {
+    let own = std::env::var("RUSTYSTEEL_KEY").ok().filter(|_| !rustysteel_common::instance().is_empty());
+    own.unwrap_or_else(|| KEY.into())
+}
+
+/// Gets a newer version when there is one. `go_on` is asked all the time, and ends the download with false.
+pub fn look(dir: &Path, now: &str, go_on: impl Fn() -> bool, progress: impl Fn(Update)) -> io::Result<Option<Ready>> {
+    look_at(&feed(), &key(), dir, now, go_on, progress)
+}
+
+fn look_at(feed: &str, key: &str, dir: &Path, now: &str, go_on: impl Fn() -> bool, progress: impl Fn(Update)) -> io::Result<Option<Ready>> {
+    let release: Release = serde_json::from_slice(&web::get(feed, 4 << 20)?)?;
+    let version = release.tag_name.trim_start_matches('v').to_string();
+    if release.draft || release.prerelease || !newer(&version, now) {
+        return Ok(None);
+    }
+    let name = setup(&version);
+    let find = |name: &str| {
+        let a = release.assets.iter().find(|a| a.name == name);
+        a.map(|a| a.browser_download_url.clone())
+            .ok_or_else(|| io::Error::other(format!("{name} is missing in the release")))
+    };
+    let (setup, signature) = (find(&name)?, find(&format!("{name}.minisig"))?);
+    let signature = String::from_utf8_lossy(&web::get(&signature, 1 << 14)?).into_owned();
+    let folder = dir.join(FOLDER);
+    let file = folder.join(&name);
+    let ready = Ready {
+        version: version.clone(),
+        notes: release.body.unwrap_or_default(),
+        file: file.clone(),
+        signature: signature.clone(),
+    };
+    if fs::read(&file).is_ok_and(|d| genuine(&d, &signature, &version, key).is_ok()) {
+        return Ok(Some(ready));
+    }
+    fs::create_dir_all(&folder)?;
+    let part = folder.join("part");
+    web::save(&setup, &part, LARGEST, |done, all| {
+        progress(Update {
+            version: version.clone(),
+            done: if all > 0 { done as f32 / all as f32 } else { 0.0 },
+            ..Default::default()
+        });
+        go_on()
+    })?;
+    let checked = fs::read(&part).and_then(|d| genuine(&d, &signature, &version, key));
+    if let Err(e) = checked {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    // Older ones are of no use any more.
+    for f in fs::read_dir(&folder)?.flatten().filter(|f| f.path() != part) {
+        let _ = fs::remove_file(f.path());
+    }
+    fs::rename(&part, &file)?;
+    Ok(Some(ready))
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct Started {
+    version: String,
+    window: bool,
+}
+
+/// Starts the installer, which asks this program to quit and starts the new one.
+pub fn install(dir: &Path, ready: &Ready, window: bool) -> io::Result<()> {
+    // It may have been there for days. Held open, it stays what was looked at.
+    let mut held = gg::hold(&ready.file)?;
+    let mut data = vec![];
+    held.read_to_end(&mut data)?;
+    genuine(&data, &ready.signature, &ready.version, &key())?;
+    let note = Started {
+        version: ready.version.clone(),
+        window,
+    };
+    fs::write(dir.join(FOLDER).join(NOTE), serde_json::to_vec(&note)?)?;
+    log!("installing {}", ready.version);
+    let args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+    std::process::Command::new(&ready.file).args(args).spawn().map(drop)
+}
+
+/// At the start: whether this version has just been installed by `install`, and then whether the window was open. Clears away what
+/// is not needed any more.
+pub fn done(dir: &Path, now: &str) -> Option<bool> {
+    let folder = dir.join(FOLDER);
+    let note = fs::read(folder.join(NOTE)).ok()?;
+    let _ = fs::remove_file(folder.join(NOTE));
+    let started: Started = serde_json::from_slice(&note).ok()?;
+    if started.version != now {
+        log!("the update to {} was not installed", started.version);
+        return None;
+    }
+    let _ = fs::remove_dir_all(folder); // the installer may still run, and then the next update clears it away
+    Some(started.window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::tests::serve;
+
+    // Made for this test only, with `rsign`: "hello" signed as RustySteel-9.9.9-setup.exe
+    const TEST_KEY: &str = include_str!("../tests/update/test.pub");
+    const SIGNATURE: &str = include_str!("../tests/update/hello.minisig");
+
+    #[test]
+    fn versions_are_numbers() {
+        assert!(newer("0.10.0", "0.9.9") && newer("1.0.0", "0.99.0"));
+        assert!(!newer("0.9.9", "0.9.9") && !newer("0.9.8", "0.9.9"));
+        for odd in ["", "1", "1.2", "1.2.3.4", "1.2.x", "1.2.3-beta"] {
+            assert!(!newer(odd, "0.0.1"), "{odd}");
+        }
+    }
+
+    #[test]
+    fn only_what_was_signed_counts() {
+        assert!(PublicKey::decode(KEY.trim()).is_ok());
+        assert!(genuine(b"hello", SIGNATURE, "9.9.9", TEST_KEY).is_ok());
+        assert!(genuine(b"hallo", SIGNATURE, "9.9.9", TEST_KEY).is_err());
+        assert!(genuine(b"hello", SIGNATURE, "9.9.10", TEST_KEY).is_err(), "an old one under a new number");
+        assert!(genuine(b"hello", SIGNATURE, "9.9.9", KEY).is_err(), "another key");
+        assert!(genuine(b"hello", "", "9.9.9", TEST_KEY).is_err());
+    }
+
+    #[test]
+    fn a_new_version_is_fetched_and_a_false_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let files = |data: &[u8]| serve(vec![("/setup", data.to_vec()), ("/sig", SIGNATURE.as_bytes().to_vec())], 2);
+        let feed = |at: &str, tag: &str| {
+            let asset = |name: &str, path: &str| serde_json::json!({ "name": name, "browser_download_url": format!("{at}{path}") });
+            let assets = [
+                asset("RustySteel-9.9.9-setup.exe", "/setup"),
+                asset("RustySteel-9.9.9-setup.exe.minisig", "/sig"),
+            ];
+            let r = serde_json::json!({ "tag_name": tag, "body": "New things", "assets": assets });
+            serve(vec![("/latest", r.to_string().into_bytes())], 1) + "/latest"
+        };
+        let look = |feed: &str, now: &str| look_at(feed, TEST_KEY, &dir, now, || true, |_| {});
+
+        assert_eq!(look(&feed("x", "v9.9.9"), "9.9.9").unwrap(), None);
+        assert!(look(&feed(&files(b"virus"), "v9.9.9"), "0.7.0")
+            .unwrap_err()
+            .to_string()
+            .contains("not genuine"));
+        assert_eq!(fs::read_dir(dir.join(FOLDER)).unwrap().count(), 0);
+        let r = look(&feed(&files(b"hello"), "v9.9.9"), "0.7.0").unwrap().unwrap();
+        assert_eq!((r.version.as_str(), r.notes.as_str()), ("9.9.9", "New things"));
+        assert_eq!(fs::read(&r.file).unwrap(), b"hello");
+
+        let note = |v: &str| fs::write(dir.join(FOLDER).join(NOTE), format!(r#"{{"version":"{v}","window":true}}"#)).unwrap();
+        note("9.9.9");
+        assert_eq!(done(&dir, "0.7.0"), None);
+        assert!(r.file.exists());
+        note("9.9.9");
+        assert_eq!(done(&dir, "9.9.9"), Some(true));
+        assert!(!r.file.exists());
+        assert_eq!(done(&dir, "9.9.9"), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

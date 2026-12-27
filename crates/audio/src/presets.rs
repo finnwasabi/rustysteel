@@ -209,7 +209,7 @@ pub fn edit(dir: &Path, id: &str, name: Option<String>, favourite: Option<bool>)
             return Err(io::Error::other(if n.is_empty() {
                 "a preset needs a name"
             } else {
-                "presets from Sonar keep their name"
+                "presets from SteelSeries keep their name"
             }));
         }
         stored.name = n.into();
@@ -254,7 +254,7 @@ pub fn add(dir: &Path, name: &str, channel: u32, data: serde_json::Value) -> io:
 
 pub fn delete(dir: &Path, id: &str) -> io::Result<()> {
     if read(dir, id)?.built_in {
-        return Err(io::Error::other("presets from Sonar cannot be deleted"));
+        return Err(io::Error::other("presets from SteelSeries cannot be deleted"));
     }
     fs::remove_file(file(dir, id)?)
 }
@@ -389,6 +389,74 @@ pub fn excluded(database: &Path) -> io::Result<(Vec<String>, Vec<String>)> {
     read().map_err(|e| io::Error::other(format!("{}: {e}", database.display())))
 }
 
+/// Kind, frequency, width and gain of a band
+type Shape = (&'static str, f64, f64, f64);
+
+/// A few presets of our own, for people who bring none. Each is the name, the channel, the equaliser, and then what else
+/// it switches on.
+#[rustfmt::skip]
+fn starters() -> Vec<(&'static str, u32, Vec<Shape>, &'static [&'static str])> {
+    let (peak, low, high, cut) = ("peakingEQ", "lowShelving", "highShelving", "highPass");
+    let music = || vec![(low, 90.0, 0.7, 3.0), (peak, 350.0, 1.0, -1.5), (high, 9000.0, 0.7, 2.5)];
+    let speech = || vec![(cut, 90.0, 0.7, 0.0), (peak, 280.0, 1.0, -2.0), (peak, 2800.0, 0.8, 3.5)];
+    vec![
+        ("Flat", GAME, vec![], &[]),
+        ("Footsteps", GAME, vec![(low, 110.0, 0.7, -5.0), (peak, 260.0, 1.0, 1.5), (peak, 2600.0, 0.9, 4.5), (peak, 5200.0, 1.2, 3.0), (high, 10500.0, 0.7, -2.0)], &[]),
+        ("Open world", GAME, vec![(low, 80.0, 0.7, 3.5), (peak, 450.0, 1.0, -1.5), (high, 8000.0, 0.7, 2.0)], &["surround"]),
+        ("Late night", GAME, vec![(low, 100.0, 0.7, -4.0), (peak, 2200.0, 0.9, 2.0)], &["smart"]),
+        ("Clear voices", CHAT, speech(), &[]),
+        ("Music", MEDIA, music(), &[]),
+        ("Podcast", MEDIA, speech(), &["smart"]),
+        ("Music", AUX, music(), &[]),
+        ("Natural voice", MIC, vec![(cut, 80.0, 0.7, 0.0), (peak, 300.0, 1.0, -1.5), (high, 9000.0, 0.7, 1.5)], &["noiseReductionState"]),
+        ("Noisy room", MIC, vec![(cut, 100.0, 0.7, 0.0), (peak, 350.0, 1.0, -2.5), (peak, 3200.0, 0.8, 3.0)], &["noiseCancelingState", "volumeStabilizerState"]),
+    ]
+}
+
+/// Settings in Sonar's format
+fn settings(channel: u32, bands: &[Shape], with: &[&str]) -> serde_json::Value {
+    use serde_json::json;
+    let has = |what: &str| with.contains(&what);
+    let amount = |what: &str, value: f64| json!({ "enabled": has(what), "value": if has(what) { value } else { 0.0 } });
+    let mut eq = json!({ "enabled": true });
+    let usual = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+    for (i, f) in usual.into_iter().enumerate() {
+        let (kind, frequency, q, gain) = bands.get(i).copied().unwrap_or(("peakingEQ", f, 0.707, 0.0));
+        eq[format!("filter{}", i + 1)] = json!({ "enabled": true, "frequency": frequency, "gain": gain, "qFactor": q, "type": kind });
+    }
+    if channel == MIC {
+        return json!({
+            "noiseReductionState": amount("noiseReductionState", 0.5), "impactNoiseReductionState": amount("", 0.0),
+            "noiseCancelingState": amount("noiseCancelingState", 0.8), "noiseGateState": amount("", 0.0),
+            "automaticNoiseGateState": amount("", 0.0), "volumeStabilizerState": amount("volumeStabilizerState", 0.4),
+            "acousticEchoCancelingState": false, "parametricEQ": eq, "globalEnableState": true
+        });
+    }
+    let at = |position: f64| json!({ "position": position, "gain": 0.0 });
+    json!({
+        "bassBoostState": amount("", 0.0), "trebleBoostState": amount("", 0.0), "voiceClarityState": amount("", 0.0),
+        "smartVolume": { "enabled": has("smart"), "volumeLevel": if has("smart") { 0.5 } else { 0.0 }, "loudness": "balanced" },
+        "generalGain": 0.0, "parametricEQ": eq, "virtualSurroundState": has("surround"),
+        "virtualSurroundChannels": {
+            "frontLeft": at(30.0), "frontRight": at(-30.0), "center": at(0.0), "subWoofer": at(0.0),
+            "rearLeft": at(150.0), "rearRight": at(-150.0), "sideLeft": at(90.0), "sideRight": at(-90.0)
+        },
+        "reverbGainDB": -6.0, "formFactor": "headphones", "globalEnableState": true
+    })
+}
+
+/// Puts our own presets into an empty folder. A user who deletes them all has the folder left, and gets no new ones.
+pub fn start(dir: &Path) -> io::Result<()> {
+    if dir.exists() {
+        return Ok(());
+    }
+    for (name, channel, bands, with) in starters() {
+        let id = add(dir, name, channel, settings(channel, &bands, with))?;
+        edit(dir, &id, None, Some(true))?;
+    }
+    Ok(())
+}
+
 /// True when presets were copied from Sonar before
 pub fn imported(dir: &Path) -> bool {
     let own = |f: fs::DirEntry| f.file_name().to_string_lossy().starts_with("own-");
@@ -398,6 +466,29 @@ pub fn imported(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_folder_gets_presets_once() {
+        let d = folder("start");
+        fs::remove_dir_all(&d).unwrap();
+        start(&d).unwrap();
+        for (channel, n) in [(GAME, 4), (CHAT, 1), (MEDIA, 2), (AUX, 1), (MIC, 2)] {
+            let all = list(&d, channel).unwrap();
+            assert_eq!(all.len(), n, "channel {channel}");
+            for (id, s) in all {
+                assert!(matches!(
+                    (channel, load(&d, &id).unwrap()),
+                    (MIC, Preset::Voice(_)) | (GAME | CHAT | MEDIA | AUX, Preset::Listening(_))
+                ));
+                assert!(s.favourite && !s.built_in);
+                delete(&d, &id).unwrap();
+            }
+        }
+        assert!(!imported(&d));
+        start(&d).unwrap();
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        fs::remove_dir_all(d).unwrap();
+    }
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rustysteel-presets-{name}-{}", std::process::id()));

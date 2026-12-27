@@ -190,6 +190,14 @@ pub enum Request {
     Voices,
     /// What the soundboard plays
     Board,
+    /// Looks for a new version now, whatever the settings say. The answer comes with the status.
+    CheckUpdate,
+    /// Installs the version that was downloaded. This program ends and starts again.
+    InstallUpdate,
+    /// Downloads SteelSeries GG from SteelSeries, checks who made it, and starts its installer. The driver of the channels comes with it.
+    GetGg,
+    /// Ends that download.
+    StopGg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +322,43 @@ pub struct Status {
     pub sonar: bool,
     /// Why the settings file could not be used
     #[serde(default)]
+    pub problem: Option<String>,
+    #[serde(default)]
+    pub source: Source,
+    #[serde(default)]
+    pub update: Update,
+}
+
+/// Where the driver of the channels can come from
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    /// Windows has the channels, switched on or not.
+    pub channels: bool,
+    /// SteelSeries GG is installed.
+    pub gg: bool,
+    /// There are presets of Sonar to import. They outlive an uninstall of GG.
+    pub presets: bool,
+    /// This program has a copy of the driver.
+    pub copy: bool,
+    /// How much of the installer of GG is here, from 0 to 1
+    pub fetching: Option<f32>,
+    /// That installer runs, or has ended a moment ago.
+    pub installing: bool,
+    /// Why it could not be had
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Update {
+    /// Empty when there is nothing new
+    pub version: String,
+    /// How much of it is here, from 0 to 1
+    pub done: f32,
+    pub ready: bool,
+    /// Somebody looks for it now.
+    pub looking: bool,
+    /// The last look got an answer.
+    pub looked: bool,
     pub problem: Option<String>,
 }
 

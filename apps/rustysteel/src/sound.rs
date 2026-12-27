@@ -342,6 +342,11 @@ fn exist() -> io::Result<bool> {
     Ok(device::list()?.iter().any(device::Device::is_virtual) || !device::hidden()?.is_empty())
 }
 
+/// The same, for a thread that has no COM yet
+pub fn channels() -> bool {
+    Com::new().is_ok_and(|_com| exist().unwrap_or(false))
+}
+
 /// Watches that nobody closes the channels. Ends when it goes.
 struct Keeper {
     stop: Arc<AtomicBool>,
