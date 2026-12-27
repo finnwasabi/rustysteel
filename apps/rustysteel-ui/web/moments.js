@@ -76,9 +76,9 @@ function bar() {
   const facts = make('button', { className: 'facts', ariaLabel: 'Clip settings', onclick: () => clipSettings(facts) }, ...[clock(c.clip_seconds), `${c.height}p`, `${c.fps} fps`, `${c.bitrate_kbps / 1000} Mbit/s`].map(t => text('', t)));
   const keys = make('button', { icon: 'clip', ariaLabel: `Key that saves a clip: ${c.save_hotkey || 'none'}`, onclick: () => popover(keys, 'wide', make('h2', { textContent: 'Save a clip' }),
     make('label', { className: 'stack' }, text('dim', 'Key'), hotkey('Key that saves a clip', () => state.config.capture.save_hotkey, (c, v) => { c.capture.save_hotkey = v; })), make('p', { className: 'dim', textContent: 'Click the field, then press the keys.' })) }, keycaps(c.save_hotkey));
-  const more = square('menu', 'Moments menu', () => menu(more, [
+  const more = square('menu', 'Clips menu', () => menu(more, [
     ['Open the clip folder', 'folder', () => invoke('open_folder', { folder: library.folder }).catch(fail('Folder not opened'))],
-    ['Moments settings', 'settings', () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }))],
+    ['Clip settings', 'settings', () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }))],
     null,
     [c.enabled ? 'Turn off recording' : 'Turn on recording', 'power', () => change(c => { c.capture.enabled = !c.capture.enabled; })]]), 'square');
   const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));

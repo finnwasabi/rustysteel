@@ -1,5 +1,5 @@
 //! The microphone: a real one in, our effects, and out through the render end of the virtual one. Its driver passes that on
-//! to every app that records "SteelSeries Sonar - Microphone".
+//! to every app that records the virtual microphone, `SteelSeries Sonar - Microphone` or our own.
 //!
 //! Runs only while an app records, or during a test, so that Windows shows the microphone sign only when it is true.
 //! Everything here is about delay. The virtual microphone takes 10 ms of sound at a time, at moments that we know, so
@@ -37,7 +37,12 @@ use windows::{
 };
 
 /// Endpoint name of both ends of the virtual microphone
-pub const NAME: &str = "SteelSeries Sonar - Microphone";
+const PART: &str = "Microphone";
+
+/// Name of the virtual microphone, both of the end that we play into and of the one that apps record
+pub fn name() -> String {
+    device::channel(PART)
+}
 /// Sonar writes into the virtual microphone too when an app records. Two voices at once would be no use to anybody.
 const OTHER: &str = "SteelSeriesSonar.exe";
 /// How often to look whether an app records, when Windows does not tell
@@ -263,7 +268,7 @@ impl Setup {
     /// the devices change: it also tells when an app starts to record.
     fn find(shared: &Shared, known: &mut Option<Programs>) -> std::result::Result<Option<Self>, String> {
         let text = |e: windows::core::Error| e.to_string();
-        let ends = |all: &[Device]| all.iter().find(|d| d.is_virtual() && d.name == NAME).map(|d| d.id.clone());
+        let ends = |all: &[Device]| all.iter().find(|d| d.part() == Some(PART)).map(|d| d.id.clone());
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
         let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);

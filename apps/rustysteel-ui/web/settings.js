@@ -1,7 +1,7 @@
 // Settings that have no better place.
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
-import { missing, updates } from './setup.js';
+import { missing, own, unmake, updates } from './setup.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
 export async function show() {
@@ -32,14 +32,15 @@ export const importSonar = once(async () => {
 /// Shown once, on the first start.
 export const welcome = () => dialog('welcome', close => {
   const s = state.status.source, lack = !s.channels && !state.status.sonar && missing();
+  const more = !lack ? [] : [[lack.label, lack.action, lack.main], [lack.other, lack.instead]].filter(b => b[0]).map(([textContent, action, main]) => make('button', { className: main ? 'main' : '', textContent, onclick: () => { close(); action(); } }));
   const bring = make('button', { textContent: 'Import', onclick: async () => { bring.disabled = true; await importSonar(); bring.textContent = 'Done'; } });
   return [make('h2', { textContent: 'Welcome to RustySteel' }), make('p', { textContent: 'A few things to set up. You find all of them in Settings later.' }),
     make('div', { className: 'rows' },
       ...s.presets ? [row('Presets and game profiles', 'Copies yours from SteelSeries GG. Its own stay as they are.', bring)] : [],
-      ...lack?.label ? [row('Sound channels', lack.detail, make('button', { textContent: lack.label, onclick: () => { close(); lack.action(); } }))] : [],
+      ...lack ? [row('Sound channels', lack.detail, make('div', { className: 'side' }, ...more))] : [],
       row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], state.config.general.theme, v => change(c => { c.general.theme = v; }))),
       row('Start with Windows', 'So the volume keys and clips always work.', toggle('Start with Windows', state.config.general.start_with_windows, v => change(c => { c.general.start_with_windows = v; })))),
-    make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. ${state.status.sonar ? 'Your sound stays with SteelSeries Sonar until you switch it over on the Sonar page.' : lack ? '' : 'Switch the sound channels on when you like, on the Sonar page.'}` }),
+    make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. ${state.status.sonar ? 'Your sound stays with SteelSeries Sonar until you switch it over on the Audio page.' : lack ? 'That works without the channels, too.' : 'Switch the sound channels on when you like, on the Audio page.'}` }),
     make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Get started', onclick: () => close() }))];
 }).then(() => change(c => { c.general.welcomed = true; }));
 export const sound = once(async on => {
@@ -130,17 +131,19 @@ function draw() {
     group('Sound',
       row('Sound through RustySteel', s.enabled ? 'On. RustySteel plays the channels.' : state.status.sonar ? 'Off. SteelSeries Sonar handles your sound.' : 'Off. Nobody plays the channels.', toggle('Sound through RustySteel', s.enabled, v => { sound(v).then(show); })),
       make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Output devices' }), make('p', { textContent: 'The first one that is connected plays. Switch off devices that you never want to use.' }), order(outputs, 'outputs', 'excluded'))),
-      make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Microphones' }), make('p', { textContent: 'The first one that is connected is used. Apps hear it as SteelSeries Sonar - Microphone, with the effects of the Mic channel.' }), order(inputs, 'inputs', 'excluded_inputs'))),
+      make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Microphones' }), make('p', { textContent: `The first one that is connected is used. Apps hear it as ${source.own ? 'RustySteel' : 'SteelSeries Sonar'} - Microphone, with the effects of the Mic channel.` }), order(inputs, 'inputs', 'excluded_inputs'))),
+      ...source.own ? [row('Sound channels', 'RustySteel made them on this PC. Without them it cannot play your sound.', make('button', { textContent: 'Remove', onclick: unmake }))]
+        : source.channels && source.steam ? [row('Sound channels', 'They belong to SteelSeries GG. RustySteel can make its own, and then GG can go.', make('button', { textContent: 'Make own channels', onclick: own }))] : [],
       row('Use the next device when one is unplugged', s.fallback ? 'For the sound and the microphone.' : 'The sound and the microphone wait until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
       key('Next output device', 'next_output'), key('Previous output device', 'previous_output'),
-      row('Loudness', '0 dB is as loud as Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),
+      row('Loudness', '0 dB is as loud as SteelSeries Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),
       row('Head for spatial audio', 'Ears differ. Pick the one where sounds seem to come from outside your head.', choose('Head for spatial audio', heads.map(h => [h, h]), s.head, set('sound', 'head'))),
-      ...source.presets ? [row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from Sonar', icon: 'bring', onclick: importSonar }))] : []),
+      ...source.presets ? [row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from GG', icon: 'bring', onclick: importSonar }))] : []),
     group('Volume keys',
       key('Master up', 'master_up'), key('Master down', 'master_down'), key('Mute master', 'master_mute'),
       row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay'))),
       row('Place on screen', 'For the volume and for saved clips.', choose('Place on screen', [['top-left', 'Top left'], ['top', 'Top'], ['top-right', 'Top right'], ['bottom-left', 'Bottom left'], ['bottom', 'Bottom'], ['bottom-right', 'Bottom right']], general.panel || 'bottom', set('general', 'panel')))),
-    group('Moments',
+    group('Clips',
       row('Record games', 'Keeps the last moments in memory. Nothing is written until you save a clip.', toggle('Record games', capture.enabled, set('capture', 'enabled'))),
       row('Recorded programs', 'Switch games off, or add programs that are not recognised.', make('button', { textContent: 'Choose programs', icon: 'game', onclick: recorded })),
       row('Record the desktop', 'While no game runs. Everything on the screen ends up in the clip.', toggle('Record the desktop', capture.desktop, set('capture', 'desktop'))),

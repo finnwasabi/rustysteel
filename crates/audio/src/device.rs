@@ -1,4 +1,4 @@
-//! Render endpoints: Sonar's virtual channels, and the real devices to play on.
+//! Render endpoints: the virtual channels, and the real devices to play on.
 use rustysteel_common::log;
 use windows::{
     core::{implement, Interface, Ref, Result, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
@@ -29,7 +29,35 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VIRTUAL: &str = "SteelSeries Sonar Virtual Audio Device";
+const SONAR: &str = "SteelSeries Sonar Virtual Audio Device";
+/// What the names of our own channels begin with. They are devices of a driver of Steam, see `cables`.
+pub const OURS: &str = "RustySteel - ";
+/// Devices without anything behind them. Windows puts a number in front of the second one of a kind.
+const HOLLOW: [&str; 3] = ["Steam Streaming Speakers", "Steam Streaming Microphone", "VB-Audio Virtual Cable"];
+/// Our own channels are on this PC, see `settle`.
+static OWN: AtomicBool = AtomicBool::new(false);
+
+/// Looks which channels this PC has. Our own ones go before those of Sonar, because the user has asked for them. Returns true
+/// when it is another kind than before.
+pub fn settle() -> Result<bool> {
+    let ours = |d: &Device| d.is_virtual() && d.name.starts_with(OURS);
+    let own = list()?.iter().any(ours) || hidden()?.iter().any(ours);
+    Ok(OWN.swap(own, Relaxed) != own)
+}
+
+/// Whether the channels are our own and not those of Sonar
+pub fn own() -> bool {
+    OWN.load(Relaxed)
+}
+
+/// The devices of a channel, by the last part of its name: `Game`, `Chat`, `Media`, `Aux` or `Microphone`
+pub fn channel(part: &str) -> String {
+    match part {
+        _ if own() => format!("{OURS}{part}"),
+        "Game" => "SteelSeries Sonar - Gaming".into(),
+        _ => format!("SteelSeries Sonar - {part}"),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
@@ -41,8 +69,26 @@ pub struct Device {
 }
 
 impl Device {
+    /// A channel, ours or Sonar's. Windows still lists one of ours for a moment after its driver has gone, without an adapter.
     pub fn is_virtual(&self) -> bool {
-        self.adapter == VIRTUAL
+        self.adapter == SONAR || self.name.starts_with(OURS) && !self.adapter.is_empty()
+    }
+
+    /// Something to hear with, or to speak into
+    pub fn is_real(&self) -> bool {
+        self.adapter != SONAR && !self.name.starts_with(OURS) && !HOLLOW.iter().any(|h| self.adapter.ends_with(h))
+    }
+
+    /// The last part of the name of a channel, see `channel`. `None` for a device that is none, or of the kind that is not in use.
+    pub fn part(&self) -> Option<&str> {
+        let part = if own() {
+            self.name.strip_prefix(OURS)
+        } else if self.adapter == SONAR {
+            self.name.strip_prefix("SteelSeries Sonar - ")
+        } else {
+            None
+        }?;
+        Some(if part == "Gaming" { "Game" } else { part })
     }
 }
 
@@ -97,12 +143,18 @@ pub fn inputs() -> Result<Vec<Device>> {
     find(eCapture, DEVICE_STATE_ACTIVE)
 }
 
-/// Virtual channels that Sonar has switched off, and the virtual microphone when that is off too
+/// Virtual channels that are switched off, and the virtual microphone when that is off too
 pub fn hidden() -> Result<Vec<Device>> {
     let mut all = find(eRender, DEVICE_STATE_DISABLED)?;
     all.extend(find(eCapture, DEVICE_STATE_DISABLED)?);
     all.retain(Device::is_virtual);
     Ok(all)
+}
+
+/// Everything that plays and everything that records, also what is switched off
+pub(crate) fn everything() -> Result<(Vec<Device>, Vec<Device>)> {
+    let state = DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_DISABLED.0);
+    Ok((find(eRender, state)?, find(eCapture, state)?))
 }
 
 /// Id of the device that Windows gives to programs without a choice of their own
@@ -678,7 +730,7 @@ pub struct Choice {
 
 /// The first wanted device that is there, else the usual one, else any real device. Never a virtual channel: that would feed back.
 pub fn pick<'a>(all: &'a [Device], choice: &Choice) -> Option<&'a Device> {
-    let real = || all.iter().filter(|d| !d.is_virtual() && !choice.excluded.contains(&d.id));
+    let real = || all.iter().filter(|d| d.is_real() && !choice.excluded.contains(&d.id));
     let wanted = choice.wanted.iter().filter(|w| !choice.excluded.contains(w));
     if let (true, Some(only)) = (choice.strict, wanted.clone().next()) {
         return real().find(|d| d.id == *only);
@@ -730,13 +782,39 @@ mod tests {
     }
 
     #[test]
+    fn channels_have_two_names() {
+        let d = |name: &str, adapter: &str| Device {
+            id: String::new(),
+            name: name.into(),
+            adapter: adapter.into(),
+        };
+        let (sonar, ours) = (
+            d("SteelSeries Sonar - Gaming", SONAR),
+            d("RustySteel - Game", "3- Steam Streaming Speakers"),
+        );
+        let (steams, speakers) = (d("Speakers", "Steam Streaming Speakers"), d("Speakers", "Realtek(R) Audio"));
+        let kinds = |d: &Device| (d.is_virtual(), d.is_real());
+        assert_eq!(
+            [&sonar, &ours, &steams, &speakers].map(kinds),
+            [(true, false), (true, false), (false, false), (false, true)]
+        );
+        assert_eq!((sonar.part(), ours.part(), speakers.part()), (Some("Game"), None, None));
+        assert_eq!(
+            (channel("Game"), channel("Chat")),
+            (sonar.name.clone(), "SteelSeries Sonar - Chat".into())
+        );
+        assert!(d("SteelSeries Sonar - Gaming", "Realtek").part().is_none());
+        assert_eq!(kinds(&d("RustySteel - Game", "")), (false, false));
+    }
+
+    #[test]
     fn output_choice() {
         let d = |id: &str, adapter: &str| Device {
             id: id.into(),
             name: String::new(),
             adapter: adapter.into(),
         };
-        let all = [d("v", VIRTUAL), d("a", "Realtek"), d("b", "Headset")];
+        let all = [d("v", SONAR), d("s", "2- Steam Streaming Speakers"), d("a", "Realtek"), d("b", "Headset")];
         let ids = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let id = |wanted: &[&str], excluded: &[&str], strict| {
             let choice = Choice {
@@ -751,7 +829,7 @@ mod tests {
         assert_eq!(id(&["gone", "b"], &[], false), Some("b"));
         assert_eq!(id(&["v"], &[], false), Some("a"));
         assert_eq!(id(&[], &[], false), Some("a"));
-        assert_eq!(pick(&all[..1], &Choice::default()), None);
+        assert_eq!(pick(&all[..2], &Choice::default()), None);
         let usual = Choice {
             wanted: ids(&["gone"]),
             usual: ids(&["v", "b"]),

@@ -9,7 +9,11 @@ use crate::{
     switcher::{self, Seen},
     tray, update,
 };
-use rustysteel_audio::{device::Com, driver, presets, takeover};
+use rustysteel_audio::{
+    cables,
+    device::{self, Com},
+    driver, presets, takeover,
+};
 use rustysteel_common::{
     clips,
     config::{self, Config},
@@ -474,12 +478,36 @@ impl App {
         })
     }
 
+    /// Makes our own channels, also when Sonar's are there, or puts Sonar's back.
     fn install_channels(&self) -> std::io::Result<()> {
-        crate::channels::install(&self.dir)?;
+        self.other_channels(crate::channels::install)
+    }
+
+    /// The channels change while nobody plays them, so that everything of the old ones is given back first.
+    fn other_channels(&self, change: fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+        let levels = {
+            let mut sound = lock(&self.sound);
+            let levels = sound.levels();
+            sound.stop();
+            levels
+        };
+        let done = change(&self.dir);
+        if done.is_err() {
+            self.apply_sound();
+            return done;
+        }
+        crate::sound::settle();
         let sound = self.config().sound;
         if sound.enabled {
             // New channels are switched off, and stand at full volume.
-            lock(&self.sound).level(sound.master, sound.with_aux)?;
+            let sounds = lock(&self.sound);
+            if let Err(e) = sounds.level(sound.master, sound.with_aux) {
+                log!("volumes of the new channels: {e}");
+            }
+            for (channel, volume, muted) in levels {
+                // One that is not there any more needs none.
+                let _ = sounds.set_volume(channel, volume).and_then(|_| sounds.set_mute(channel, muted));
+            }
         }
         // Windows still knows programs by the old channels. From here on the app sends them to the new ones.
         let old = rustysteel_audio::heirs::routes(&self.dir).unwrap_or_else(|e| {
@@ -697,7 +725,7 @@ impl App {
             Ok((title, look)) => overlay::show(
                 Note::Clip {
                     title,
-                    detail: "Moments".into(),
+                    detail: "Clips".into(),
                     good: true,
                 },
                 &look,
@@ -840,6 +868,8 @@ impl App {
                 gg: gg::installed(),
                 presets: presets::sonar_database().is_file(),
                 copy: driver::kept(&self.dir),
+                steam: cables::possible(),
+                own: device::own(),
                 ..lock(&self.source).clone()
             },
             update: lock(&self.update).clone(),
@@ -1169,6 +1199,7 @@ impl App {
                 Request::AddChannel { channel } => done(self.add_channel(channel)),
                 Request::SetDefaults => done(lock(&self.sound).set_defaults()),
                 Request::InstallChannels => done(self.install_channels()),
+                Request::RemoveChannels => done(self.other_channels(crate::channels::remove)),
                 Request::TestSpeakers { channel } => done(self.test_speakers(channel)),
                 Request::ImportSonar => tell(self.import_sonar()),
                 Request::Games => crate::sound::games(),

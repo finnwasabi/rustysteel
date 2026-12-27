@@ -118,7 +118,21 @@ begin
     Result := 'RustySteel is still running. Quit it from its icon next to the clock, then try again.';
 end;
 
+// The sound devices that the app has made need an administrator to go, so nobody is asked who has none.
+procedure RemoveChannels;
+var
+  Devices: TArrayOfString;
+  Code: Integer;
+begin
+  if UninstallSilent or not RegGetSubkeyNames(HKLM, 'SYSTEM\CurrentControlSet\Enum\ROOT\RUSTYSTEEL', Devices) then exit;
+  if GetArrayLength(Devices) = 0 then exit;
+  if MsgBox('Remove the sound channels of RustySteel as well? Windows asks for permission.', mbConfirmation, MB_YESNO) = IDYES then
+    ShellExec('runas', ExpandConstant('{app}\rustysteel.exe'), '--driver unmake', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
-  if Step = usUninstall then QuitRunning;
+  if Step <> usUninstall then exit;
+  QuitRunning;
+  RemoveChannels;
 end;

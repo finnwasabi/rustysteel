@@ -36,8 +36,7 @@ impl Run {
         c.env("RUSTYSTEEL_INSTANCE", name)
             .env("RUSTYSTEEL_DATA", dir)
             .env("RUSTYSTEEL_UNSEEN", "1")
-            // Killed while it starts the capture process, it leaves that one suspended for good.
-            // Holding the output of the tests, it would keep a pipe behind them open.
+            // One that is left behind must not keep a pipe behind the tests open.
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         c
@@ -50,6 +49,13 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        // Asked first, because one that is killed while it starts the capture process leaves that one suspended for good.
+        let pipe = pipe_name().replace("RustySteelGG", &format!("RustySteelGG-{}", self.name));
+        let asked = connect(&pipe, Duration::from_millis(300)).and_then(|mut c| c.ask(&Request::Quit));
+        let end = Instant::now() + Duration::from_secs(10);
+        while asked.is_ok() && matches!(self.main.try_wait(), Ok(None)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.main.kill();
         let _ = self.main.wait();
         let _ = std::fs::remove_dir_all(&self.dir);

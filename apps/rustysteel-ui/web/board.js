@@ -141,7 +141,7 @@ function paint() {
     box.style.setProperty('--at', now.get(id) ?? 0);
   }
   halt.disabled = !playing.length;
-  news.textContent = !state.status?.sound ? 'Switch the sound on in Sonar, so that others hear this' : used ? 'Your microphone is in use, others hear this' : 'No program records your microphone now, so only you hear this';
+  news.textContent = !state.status?.sound ? 'Switch the channels on in Audio, so that others hear this' : used ? 'Your microphone is in use, others hear this' : 'No program records your microphone now, so only you hear this';
 }
 let timer;
 /// Follows what plays: often while something does, and now and then for the keys.

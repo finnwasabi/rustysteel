@@ -90,7 +90,7 @@ pub fn apps() -> io::Result<Response> {
     };
     let mut apps: Vec<_> = found.into_iter().map(entry).collect();
     // Programs record from the other end of the virtual microphone.
-    let recording = device::inputs()?.into_iter().find(|d| d.is_virtual() && d.name == mic::NAME);
+    let recording = device::inputs()?.into_iter().find(|d| d.is_virtual() && d.name == mic::name());
     let first = apps.len();
     for (pid, active) in recording.and_then(|d| device::sessions(&d.id).ok()).unwrap_or_default() {
         let Some(exe) = programs::path(pid).map(|p| file(&p)) else { continue };

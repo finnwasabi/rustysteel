@@ -19,13 +19,13 @@ const REAL: u32 = 0;
 /// Longest time between two looks. Windows wakes the thread when a program starts or stops playing, but not when a device changes.
 const PAUSE: Duration = Duration::from_secs(2);
 
-/// Names of the tracks and of the devices of the channels
-const fn channel(n: u32) -> (&'static str, &'static str) {
+/// Names of the tracks, which are also the last part of the names of the devices
+const fn channel(n: u32) -> &'static str {
     match n {
-        GAME => ("Game", "SteelSeries Sonar - Gaming"),
-        CHAT => ("Chat", "SteelSeries Sonar - Chat"),
-        MEDIA => ("Media", "SteelSeries Sonar - Media"),
-        _ => ("Aux", "SteelSeries Sonar - Aux"),
+        GAME => "Game",
+        CHAT => "Chat",
+        MEDIA => "Media",
+        _ => "Aux",
     }
 }
 
@@ -62,10 +62,11 @@ impl Ears {
     fn listen(&mut self, before: Places, cfg: &Capture, game: Option<u32>) -> windows::core::Result<Option<Places>> {
         let changed = self.watch.changed();
         if changed {
+            device::settle()?;
             let (all, default) = (device::list()?, device::default()?);
-            self.channels = all.iter().any(|d| d.id == default && d.is_virtual());
+            self.channels = all.iter().any(|d| d.id == default && d.part().is_some());
             let number = |d: &device::Device| {
-                let on = |n: &u32| d.is_virtual() && d.name == channel(*n).1;
+                let on = |n: &u32| d.part() == Some(channel(*n));
                 [GAME, CHAT, MEDIA, AUX].into_iter().find(on).unwrap_or(REAL)
             };
             // A device can go while it is being opened.
@@ -98,7 +99,7 @@ impl Ears {
 impl Places {
     /// The tracks beside the microphone. `game` is the process that is played. Their number and names stay the same while it is.
     fn tracks(&self, cfg: &Capture, game: Option<u32>) -> Vec<(&'static str, Source)> {
-        let whole = |n: u32| Source::Channel(channel(n).1);
+        let whole = |n: u32| Source::Channel(channel(n));
         let chat = Source::Named(cfg.chat_apps.clone());
         let sources = match game {
             // What is recorded by its channel must not be recorded by its program as well.
@@ -119,7 +120,7 @@ impl Places {
                 vec![Source::Rest(cfg.chat_apps.clone()), chat, Source::Nothing, Source::Nothing]
             }
         };
-        [GAME, CHAT, MEDIA, AUX].map(|n| channel(n).0).into_iter().zip(sources).collect()
+        [GAME, CHAT, MEDIA, AUX].map(channel).into_iter().zip(sources).collect()
     }
 }
 
@@ -178,7 +179,7 @@ mod tests {
             assert_eq!(all.iter().map(|t| t.0).collect::<Vec<_>>(), ["Game", "Chat", "Media", "Aux"]);
             assert_eq!(all.into_iter().map(|t| t.1).collect::<Vec<_>>(), wanted, "{p:?}");
         };
-        let on = |n: u32| Channel(channel(n).1);
+        let on = |n: u32| Channel(channel(n));
         for channels in [true, false] {
             for chat in [None, Some(REAL), Some(GAME), Some(CHAT)] {
                 is(channels, chat, Some(GAME), Some(7), [Process(7), named(), on(MEDIA), on(AUX)]);

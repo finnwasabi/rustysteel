@@ -552,7 +552,7 @@ struct Setup {
 fn setups(all: &[Device], channels: &[Channel], outputs: &Choice) -> Vec<Setup> {
     let mut found: Vec<Setup> = vec![];
     for (i, c) in channels.iter().enumerate() {
-        let Some(source) = all.iter().find(|d| d.is_virtual() && d.name == c.name) else {
+        let Some(source) = all.iter().find(|d| d.part().is_some() && d.name == c.name) else {
             continue;
         };
         let mut choice = outputs.clone();
@@ -1258,15 +1258,15 @@ mod tests {
         vec![
             d("a", "Speakers", "Realtek"),
             d("b", "Headset", "USB"),
-            d("g", "Gaming", v),
-            d("c", "Chat", v),
+            d("g", "SteelSeries Sonar - Gaming", v),
+            d("c", "SteelSeries Sonar - Chat", v),
         ]
     }
 
     /// Device and channels of every session
     fn plan(channels: [(&str, &str); 2], wanted: &str, strict: bool) -> Vec<(String, Vec<usize>)> {
         let channels = channels.map(|(name, output)| Channel {
-            name: name.into(),
+            name: format!("SteelSeries Sonar - {name}"),
             output: output.into(),
             ..Channel::default()
         });

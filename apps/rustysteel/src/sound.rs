@@ -34,13 +34,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Endpoint names and channel numbers, in the order the engine gets them. The microphone goes its own way.
-const NAMES: [(&str, u32); 4] = [
-    ("SteelSeries Sonar - Gaming", presets::GAME),
-    ("SteelSeries Sonar - Chat", presets::CHAT),
-    ("SteelSeries Sonar - Media", presets::MEDIA),
-    ("SteelSeries Sonar - Aux", presets::AUX),
+/// The channels in the order that the engine gets them, by the last part of the name of their device. The microphone goes its
+/// own way.
+const PARTS: [(&str, u32); 4] = [
+    ("Game", presets::GAME),
+    ("Chat", presets::CHAT),
+    ("Media", presets::MEDIA),
+    ("Aux", presets::AUX),
 ];
+
+/// Name of the device of a channel, or nothing for a number that is none
+fn name(channel: u32) -> String {
+    match PARTS.iter().find(|p| p.1 == channel) {
+        _ if channel == presets::MIC => mic::name(),
+        Some((part, _)) => device::channel(part),
+        None => String::new(),
+    }
+}
 
 pub fn channel(s: &mut config::Sound, number: u32) -> Option<&mut config::Channel> {
     match number {
@@ -230,19 +240,29 @@ fn chat_mix(mix: f32, channel: u32) -> f64 {
 
 /// Channel number of a virtual device, 0 for any other
 pub fn number(d: &device::Device) -> u32 {
-    NAMES.iter().find(|(name, _)| d.is_virtual() && d.name == *name).map_or(0, |(_, n)| *n)
+    PARTS.iter().find(|p| Some(p.0) == d.part()).map_or(0, |p| p.1)
 }
 
-/// Number of the channel with this name in Windows
+/// Looks which channels this PC has, see `device::settle`.
+pub fn settle() {
+    if let Err(e) = Com::new().and_then(|_com| device::settle()) {
+        log!("which channels are there: {e}");
+    }
+}
+
+/// Number of the channel with this name in Windows, whichever driver it was
 pub fn named(name: &str) -> Option<u32> {
-    NAMES.iter().find(|n| n.0 == name).map(|n| n.1)
+    let part = name.rsplit(" - ").next()?;
+    let part = if part == "Gaming" { "Game" } else { part };
+    PARTS.iter().find(|n| n.0 == part).map(|n| n.1)
 }
 
 /// Switches a channel on that Sonar has hidden, and takes Sonar's effect off it when the others have none either.
 pub fn add_channel(dir: &Path, channel: u32) -> io::Result<()> {
     let _com = Com::new()?;
-    let name = NAMES.iter().find(|(_, n)| *n == channel).map(|(name, _)| *name).unwrap_or_default();
-    takeover::add_channel(name)?;
+    device::settle()?;
+    let name = name(channel);
+    takeover::add_channel(&name)?;
     log!("added {name}");
     if takeover::taken(dir) {
         takeover::take(dir)?;
@@ -252,14 +272,15 @@ pub fn add_channel(dir: &Path, channel: u32) -> io::Result<()> {
 
 /// GG closes its channels when it is closed, also while we play them. This brings them back and takes Sonar's effect off.
 fn claim(dir: &Path, aux: bool) -> io::Result<()> {
-    let (game, chat, media) = (NAMES[0].0, NAMES[1].0, NAMES[2].0);
-    let mut names = vec![game, chat, media, mic::NAME];
+    device::settle()?;
+    let [game, chat, media, aux_name, mic] = [presets::GAME, presets::CHAT, presets::MEDIA, presets::AUX, presets::MIC].map(name);
+    let mut names = vec![&*game, &chat, &media, &mic];
     if aux {
-        names.push(NAMES[3].0);
+        names.push(&aux_name);
     }
-    match takeover::show(dir, &names, game, chat, mic::NAME)? {
+    match takeover::show(dir, &names, &game, &chat, &mic)? {
         0 => {}
-        n => log!("switched on {n} channels that Sonar had hidden"),
+        n => log!("switched on {n} channels"),
     }
     match takeover::take(dir)? {
         0 => {}
@@ -275,12 +296,13 @@ fn elsewhere(all: &[device::Device], default: &str) -> bool {
 
 /// Gives everything back: Sonar's effect, and the channels as they were. COM must be ready on this thread.
 pub fn give_back(dir: &Path) {
+    settle();
     match takeover::give_back(dir) {
         Ok(n) => log!("Sonar's effect is back on {n} channels"),
         Err(e) => log!("Sonar's effect did not come back: {e}"),
     }
     processes::doubt(); // rare, and a wrong answer hides channels that are in use
-    match takeover::hide(dir, switcher::sonar_runs()) {
+    match takeover::hide(dir, switcher::sonar_runs() && !device::own()) {
         Ok(n) => log!("hid {n} channels again"),
         Err(e) => log!("cannot hide the channels again: {e}"),
     }
@@ -405,7 +427,7 @@ impl Keeper {
                 let told = ipc::connect(&ipc::pipe_name(), Duration::from_secs(1)).and_then(|mut main| {
                     main.ask(&ipc::Request::Tell {
                         title: "The sound channels are gone".into(),
-                        detail: "Open Sonar, then Set up channels".into(),
+                        detail: "Open Audio, then Set up channels".into(),
                     })
                 });
                 if let Err(e) = told {
@@ -445,7 +467,7 @@ pub fn test_speakers(channel: u32, stop: Arc<AtomicBool>) -> io::Result<()> {
 
 pub fn inputs() -> io::Result<Response> {
     let _com = Com::new()?;
-    let real = device::inputs()?.into_iter().filter(|d| !d.is_virtual());
+    let real = device::inputs()?.into_iter().filter(|d| d.is_real());
     Ok(Response::Inputs {
         inputs: real.map(|d| (d.id, format!("{} ({})", d.name, d.adapter))).collect(),
     })
@@ -453,7 +475,7 @@ pub fn inputs() -> io::Result<Response> {
 
 pub fn outputs() -> io::Result<Response> {
     let _com = Com::new()?;
-    let real = device::list()?.into_iter().filter(|d| !d.is_virtual());
+    let real = device::list()?.into_iter().filter(|d| d.is_real());
     Ok(Response::Outputs {
         outputs: real.map(|d| (d.id, format!("{} ({})", d.name, d.adapter))).collect(),
         heads: head::names(),
@@ -464,9 +486,8 @@ pub fn outputs() -> io::Result<Response> {
 /// Endpoint id of a channel. COM must be ready on this thread.
 pub fn endpoint(channel: u32) -> io::Result<String> {
     // For the microphone this is the end that we play into, so its volume works like that of the others.
-    let mut all = NAMES.iter().chain([&(mic::NAME, presets::MIC)]);
-    let name = all.find(|(_, n)| *n == channel).map(|(name, _)| *name).unwrap_or_default();
-    let found = device::list()?.into_iter().find(|d| d.is_virtual() && d.name == name);
+    let name = name(channel);
+    let found = device::list()?.into_iter().find(|d| d.part().is_some() && d.name == name);
     found
         .map(|d| d.id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("channel {channel} is not there")))
@@ -504,9 +525,10 @@ impl Gauges {
     fn find(&mut self) -> io::Result<()> {
         self.open.clear();
         let all = device::list()?;
-        for (i, (name, channel)) in NAMES.iter().chain([&(mic::NAME, presets::MIC)]).enumerate() {
-            if let Some(d) = all.iter().find(|d| d.is_virtual() && d.name == *name) {
-                self.open.push((i, *channel, Dial::new(&d.id)?));
+        for (i, channel) in PARTS.iter().map(|p| p.1).chain([presets::MIC]).enumerate() {
+            let name = name(channel);
+            if let Some(d) = all.iter().find(|d| d.part().is_some() && d.name == name) {
+                self.open.push((i, channel, Dial::new(&d.id)?));
             }
         }
         Ok(())
@@ -626,13 +648,15 @@ impl Sound {
         }
         let mut config = config.clone();
         let mut used = vec![];
-        let channels: Vec<Channel> = NAMES
+        // Before any name of a device is needed
+        settle();
+        let channels: Vec<Channel> = PARTS
             .iter()
-            .map(|(name, number)| {
+            .map(|(part, number)| {
                 let c = channel(&mut config, *number).cloned().unwrap_or_default();
                 Channel {
-                    name: name.to_string(),
-                    plan: self.plan(name, &c.preset, &config.head, chat_mix(config.chat_mix, *number), &mut used),
+                    name: device::channel(part),
+                    plan: self.plan(part, &c.preset, &config.head, chat_mix(config.chat_mix, *number), &mut used),
                     output: c.output,
                     own_volume: config.take_over,
                 }
@@ -734,7 +758,7 @@ impl Sound {
         }
         presets::load(&self.presets, id).map_or_else(
             |e| {
-                log!("{}: preset {id}: {e}", mic::NAME);
+                log!("microphone: preset {id}: {e}");
                 plain
             },
             |p| voice::Plan::new(&p, 1.0),
@@ -830,7 +854,7 @@ impl Sound {
         let k = self.keeper.as_ref();
         let k = k.ok_or_else(|| io::Error::other("the sound does not go through RustySteel"))?;
         let _com = Com::new()?;
-        takeover::set_defaults(&self.dir, NAMES[0].0, NAMES[1].0, mic::NAME)?;
+        takeover::set_defaults(&self.dir, &name(presets::GAME), &name(presets::CHAT), &mic::name())?;
         k.elsewhere.store(false, SeqCst); // the next look comes a second later
         Ok(())
     }
@@ -892,6 +916,16 @@ impl Sound {
             device::set_volume(&d.id, volume)?;
         }
         Ok(())
+    }
+
+    /// Number, volume and mute of every channel that is on
+    pub fn levels(&self) -> Vec<(u32, f32, bool)> {
+        let _com = Com::new();
+        let of = |channel| {
+            let (volume, _, muted) = device::volume(&endpoint(channel).ok()?).ok()?;
+            Some((channel, volume, muted))
+        };
+        PARTS.iter().map(|p| p.1).chain([presets::MIC]).filter_map(of).collect()
     }
 
     /// Loudest channel, which is where Master stands in Sonar.
@@ -1051,7 +1085,7 @@ impl Sound {
             ipc::Sound {
                 mic: mic.unwrap_or_default(),
                 output: s.output,
-                outputs: s.outputs.into_iter().map(|(i, id)| (NAMES[i].1, id)).collect(),
+                outputs: s.outputs.into_iter().map(|(i, id)| (PARTS[i].1, id)).collect(),
                 underruns: s.underruns,
                 problem: self.problem.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 elsewhere: self.keeper.as_ref().is_some_and(|k| k.elsewhere.load(SeqCst)),
@@ -1145,8 +1179,8 @@ mod tests {
             adapter: adapter.into(),
         };
         let all = [
-            d("game", NAMES[0].0, "SteelSeries Sonar Virtual Audio Device"),
-            d("chat", NAMES[1].0, "SteelSeries Sonar Virtual Audio Device"),
+            d("game", "SteelSeries Sonar - Gaming", "SteelSeries Sonar Virtual Audio Device"),
+            d("chat", "SteelSeries Sonar - Chat", "SteelSeries Sonar Virtual Audio Device"),
             d("real", "Speakers", "Realtek"),
         ];
         assert!(all[0].is_virtual());

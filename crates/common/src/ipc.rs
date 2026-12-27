@@ -156,8 +156,11 @@ pub enum Request {
     },
     /// Makes the channels the default devices of Windows, as Sonar does.
     SetDefaults,
-    /// Installs the driver of the channels from the copy that the app keeps. Windows asks for an administrator.
+    /// Makes our own channels, or installs the driver of Sonar's from the copy that the app keeps. Windows asks for an
+    /// administrator.
     InstallChannels,
+    /// Takes our own channels away. Windows asks for an administrator.
+    RemoveChannels,
     /// Plays a quiet test sound from one speaker after the other into a channel. `None` stops it.
     TestSpeakers {
         channel: Option<u32>,
@@ -329,7 +332,7 @@ pub struct Status {
     pub update: Update,
 }
 
-/// Where the driver of the channels can come from
+/// Which channels there are, and where they can come from
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     /// Windows has the channels, switched on or not.
@@ -338,8 +341,14 @@ pub struct Source {
     pub gg: bool,
     /// There are presets of Sonar to import. They outlive an uninstall of GG.
     pub presets: bool,
-    /// This program has a copy of the driver.
+    /// This program has a copy of Sonar's driver.
     pub copy: bool,
+    /// The drivers for our own channels are here. Steam brings them along.
+    #[serde(default)]
+    pub steam: bool,
+    /// The channels are our own.
+    #[serde(default)]
+    pub own: bool,
     /// How much of the installer of GG is here, from 0 to 1
     pub fetching: Option<f32>,
     /// That installer runs, or has ended a moment ago.

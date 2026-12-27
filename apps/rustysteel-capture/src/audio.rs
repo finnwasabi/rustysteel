@@ -5,6 +5,7 @@ use crate::{
     clock, media, pack,
     ring::{Kept, Ring},
 };
+use rustysteel_audio::device;
 use rustysteel_common::{log, processes};
 use rustysteel_media::{mf::Packet, sound::SteadyEncoder};
 use std::{
@@ -17,9 +18,8 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{implement, Interface, Ref, Result, HRESULT},
+    core::{implement, Interface, Ref, Result, HRESULT, HSTRING},
     Win32::{
-        Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc},
         Media::Audio::{Endpoints::IAudioEndpointVolume, *},
         System::{
             Com::{StructuredStorage::*, *},
@@ -73,8 +73,6 @@ pub fn shared(s: Source) -> Shared {
     Arc::new(Mutex::new(s))
 }
 
-/// Adapter of the virtual channels
-const VIRTUAL: &str = "SteelSeries Sonar Virtual Audio Device";
 /// Most that a channel is turned up to undo its slider. Below that there is hardly any sound left to bring back.
 const MOST_GAIN: f32 = 100.0;
 
@@ -452,23 +450,16 @@ fn mixed(f: &[f32]) -> [f32; 2] {
     }
 }
 
-/// The virtual channel with this name, when it is there and switched on
-fn find_channel(wanted: &str) -> Result<Option<IMMDevice>> {
-    // SAFETY: COM is up on this thread, and all interfaces live through the block.
+/// The device of a channel, when it is there and switched on
+fn find_channel(part: &str) -> Result<Option<IMMDevice>> {
+    let Some(d) = device::list()?.into_iter().find(|d| d.part() == Some(part)) else {
+        return Ok(None);
+    };
+    // SAFETY: COM is up on this thread, and the string lives through the call.
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let all = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-        for i in 0..all.GetCount()? {
-            // A device can go while it is being looked at.
-            let Ok(d) = all.Item(i) else { continue };
-            let Ok(store) = d.OpenPropertyStore(STGM_READ) else { continue };
-            let is = |key, text: &str| store.GetValue(key).is_ok_and(|v| v.to_string() == text);
-            if is(&PKEY_Device_DeviceDesc, wanted) && is(&PKEY_DeviceInterface_FriendlyName, VIRTUAL) {
-                return Ok(Some(d));
-            }
-        }
+        all.GetDevice(&HSTRING::from(d.id)).map(Some)
     }
-    Ok(None)
 }
 
 /// The microphone that Windows gives to programs

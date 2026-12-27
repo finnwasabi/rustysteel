@@ -14,7 +14,10 @@ use std::{
 use windows::{
     core::{IUnknown, IUnknown_Vtbl, Interface, Result, GUID, HRESULT, HSTRING, PCWSTR},
     Win32::{
-        Media::Audio::{eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator},
+        Media::Audio::{
+            eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
+            WAVEFORMATEXTENSIBLE,
+        },
         System::{
             Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL},
             Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ},
@@ -91,7 +94,7 @@ impl Shown {
     /// Notes the default devices of now, `all` being the devices of that flow. Only a real one is worth coming back to.
     fn remember(&mut self, flow: EDataFlow, all: &[device::Device], now: Vec<(ERole, String)>) {
         for (role, id) in now {
-            if all.iter().any(|d| d.id == id && !d.is_virtual()) {
+            if all.iter().any(|d| d.id == id && d.is_real()) {
                 self.defaults.retain(|(f, r, _)| (*f, *r) != (flow.0, role.0));
                 self.defaults.push((flow.0, role.0, id));
             }
@@ -141,17 +144,19 @@ const STRING: u16 = 31;
 #[repr(C)]
 struct PolicyVtbl {
     base: IUnknown_Vtbl,
-    skip: [usize; 8],
+    skip: [usize; 3],
+    set_format: unsafe extern "system" fn(*mut c_void, PCWSTR, *const WAVEFORMATEX, *const WAVEFORMATEX) -> HRESULT,
+    skip_too: [usize; 4],
     get: unsafe extern "system" fn(*mut c_void, PCWSTR, i32, *const Key, *mut Text) -> HRESULT,
     set: unsafe extern "system" fn(*mut c_void, PCWSTR, i32, *const Key, *const Text) -> HRESULT,
     set_default: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT,
     show: unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT,
 }
 
-struct Policy(IUnknown);
+pub(crate) struct Policy(IUnknown);
 
 impl Policy {
-    fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         // SAFETY: `query` hands over one reference, which `from_raw` takes.
         unsafe {
             let u: IUnknown = CoCreateInstance(&GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9), None, CLSCTX_ALL)?;
@@ -206,20 +211,35 @@ impl Policy {
     }
 
     /// Puts a device back into the lists of Windows, or takes it out.
-    fn show(&self, device: &str, on: bool) -> Result<()> {
+    pub fn show(&self, device: &str, on: bool) -> Result<()> {
         let id = HSTRING::from(device);
         // SAFETY: the string lives through the call.
         unsafe { (self.table().show)(self.0.as_raw(), PCWSTR(id.as_ptr()), on as i32).ok() }
     }
 
-    fn set_default(&self, device: &str, role: ERole) -> Result<()> {
+    /// What Windows sends to a device, and what it mixes in for that
+    pub fn set_format(&self, device: &str, device_format: &WAVEFORMATEXTENSIBLE, mix: &WAVEFORMATEXTENSIBLE) -> Result<()> {
+        let id = HSTRING::from(device);
+        // SAFETY: the string and the formats live through the call.
+        unsafe {
+            (self.table().set_format)(
+                self.0.as_raw(),
+                PCWSTR(id.as_ptr()),
+                (&raw const *device_format).cast(),
+                (&raw const *mix).cast(),
+            )
+            .ok()
+        }
+    }
+
+    pub fn set_default(&self, device: &str, role: ERole) -> Result<()> {
         let id = HSTRING::from(device);
         // SAFETY: the string lives through the call.
         unsafe { (self.table().set_default)(self.0.as_raw(), PCWSTR(id.as_ptr()), role).ok() }
     }
 }
 
-fn defaults(flow: EDataFlow) -> Vec<(ERole, String)> {
+pub(crate) fn defaults(flow: EDataFlow) -> Vec<(ERole, String)> {
     // SAFETY: plain COM calls. The id string is ours to free.
     unsafe {
         let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else {
@@ -326,7 +346,7 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
     let mut saved = shown(dir);
     let before = (saved.defaults.clone(), saved.own.clone());
     let (outputs, inputs) = (device::list()?, device::inputs()?);
-    let find = |all: &[device::Device], name: &str| all.iter().find(|d| d.is_virtual() && d.name == name).map(|d| d.id.clone());
+    let find = |all: &[device::Device], name: &str| all.iter().find(|d| d.part().is_some() && d.name == name).map(|d| d.id.clone());
     let wanted = |flow: EDataFlow, role: ERole| match () {
         _ if flow == eCapture => mic,
         _ if role == eCommunications => chat,
@@ -334,7 +354,7 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
     };
     for (flow, all) in [(eRender, &outputs), (eCapture, &inputs)] {
         for (role, id) in defaults(flow) {
-            let real = all.iter().any(|d| d.id == id && !d.is_virtual());
+            let real = all.iter().any(|d| d.id == id && d.is_real());
             // The first time, the defaults are from before the channels, whatever is on.
             let all_on = again && hidden.is_empty() && find(all, wanted(flow, role)).is_some();
             saved.learn(flow.0, role.0, &id, real, all_on);
@@ -347,7 +367,7 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
     let on = outputs
         .iter()
         .chain(&inputs)
-        .filter(|d| d.is_virtual() && names.contains(&d.name.as_str()));
+        .filter(|d| d.part().is_some() && names.contains(&d.name.as_str()));
     for d in on.chain(&hidden) {
         if !saved.devices.contains(&d.id) {
             saved.devices.push(d.id.clone());
@@ -381,7 +401,7 @@ pub fn set_defaults(dir: &Path, main: &str, chat: &str, mic: &str) -> io::Result
 
 /// Leaves alone the flows and roles in `own`.
 fn make_default(policy: &Policy, own: &[(i32, i32)], main: &str, chat: &str, mic: &str) -> Result<()> {
-    let find = |all: Vec<device::Device>, name: &str| all.into_iter().find(|d| d.is_virtual() && d.name == name).map(|d| d.id);
+    let find = |all: Vec<device::Device>, name: &str| all.into_iter().find(|d| d.part().is_some() && d.name == name).map(|d| d.id);
     for role in ROLES {
         if !own.contains(&(eRender.0, role.0)) {
             if let Some(id) = find(device::list()?, if role == eCommunications { chat } else { main }) {
@@ -440,7 +460,7 @@ pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
         for (flow, all) in [(eRender, device::list()), (eCapture, device::inputs())] {
             // When the devices cannot be listed, all defaults go back.
             let all = all.unwrap_or_default();
-            let real = |id: &str| all.iter().any(|d| d.id == id && !d.is_virtual());
+            let real = |id: &str| all.iter().any(|d| d.id == id && d.is_real());
             now.extend(defaults(flow).into_iter().map(|(role, id)| (flow.0, role.0, real(&id))));
         }
         // First the defaults, so that programs move once and not twice. A device that is gone leaves the choice to Windows.
@@ -466,7 +486,7 @@ pub fn take(dir: &Path) -> io::Result<usize> {
         vec![]
     });
     let mut now = vec![];
-    for d in device::list()?.iter().filter(|d| d.is_virtual()) {
+    for d in device::list()?.iter().filter(|d| d.part().is_some()) {
         if let Some(class) = policy.effect(&d.id)?.filter(|c| c != NOTHING) {
             saved.retain(|e| e.device != d.id);
             saved.push(Effect { device: d.id.clone(), class });

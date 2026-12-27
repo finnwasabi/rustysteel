@@ -42,19 +42,21 @@ export function show() { forget(); page ? load().catch(fail('Preset not loaded')
 
 const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
-  ...state.status.source.presets ? [['Import from Sonar', 'bring', importSonar]] : [],
+  ...state.status.source.presets ? [['Import from GG', 'bring', importSonar]] : [],
   ['Move all channels together', 'link', () => change(c => { c.sound.linked = !c.sound.linked; }), { checked: state.config.sound.linked }],
   ['Sound settings', 'settings', settings],
   null,
-  state.config.sound.enabled ? [state.status.source.gg ? 'Give the sound back to Sonar' : 'Switch the channels off', 'power', () => sound(false)] : ['Switch to RustySteel', 'power', () => sound(true)],
+  state.config.sound.enabled ? [state.status.source.gg && !state.status.source.own ? 'Give the sound back to Sonar' : 'Switch the channels off', 'power', () => sound(false)] : ['Switch to RustySteel', 'power', () => sound(true)],
 ]);
 $('switch').onclick = () => sound(true);
-$('restore').onclick = async e => {
+const help = which => async e => {
   const b = e.currentTarget;
   b.disabled = true;
-  await missing().action();
+  await missing()[which]?.();
   b.disabled = false;
 };
+$('restore').onclick = help('action');
+$('instead').onclick = help('instead');
 addEventListener('channels', () => { looked = lookup(); });
 
 $('defaults').onclick = async e => {
@@ -73,8 +75,10 @@ onRefresh(() => {
   $('elsewhere').hidden = !s.enabled || !!trouble || !now?.elsewhere || state.config.general.own_default;
   $('switch').hidden = s.enabled || none;
   $('restore').hidden = !none?.label;
+  $('instead').hidden = !none?.other;
+  $('instead').textContent = none?.other ?? '';
   if (none?.label) { $('restore').textContent = none.label; $('restore').className = none.main ? 'main' : ''; }
-  const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
+  const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg && !state.status.source.own ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels();
   // A game has brought another preset along, and changes must not go to the old one.
@@ -219,7 +223,7 @@ function chip(app) {
 }
 
 async function addAux() {
-  if (!await question({ title: 'Add the Aux channel?', detail: 'Windows gets one more output device, SteelSeries Sonar - Aux. Put any app on it that needs its own volume and preset.', action: 'Add channel' })) return;
+  if (!await question({ title: 'Add the Aux channel?', detail: `Windows gets one more output device, ${state.status.source.own ? 'RustySteel' : 'SteelSeries Sonar'} - Aux. Put any app on it that needs its own volume and preset.`, action: 'Add channel' })) return;
   try { await ask({ type: 'add_channel', channel: 5 }); } catch (e) { fail('Channel not added')(e); }
   looked = lookup();
   await looked;

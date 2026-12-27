@@ -1,5 +1,5 @@
-//! Installs the driver of the virtual channels. That needs an administrator, so the app starts itself once more for it.
-use rustysteel_audio::{device, driver, heirs};
+//! Makes the virtual channels, and takes them away. That needs an administrator, so the app starts itself once more for it.
+use rustysteel_audio::{cables, device, driver, heirs};
 use rustysteel_common::log;
 use std::{
     io,
@@ -19,19 +19,26 @@ use windows::{
 };
 
 pub const DRIVER: &str = "--driver";
+/// Our own channels, see `rustysteel_audio::cables`. The uninstaller uses the second one, too.
+const MAKE: &str = "make";
+const UNMAKE: &str = "unmake";
+/// Sonar's driver, from the copy that this program keeps
+const INSTALL: &str = "install";
 /// Longest time for Windows to install the driver, and for the user to say yes
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// The part with the rights: `install` or `remove`. Returns the exit code.
+/// The part with the rights. Returns the exit code.
 pub fn run(what: &str, dir: PathBuf) -> i32 {
     let result = match what {
-        "install" => driver::install(&dir).inspect(|_| {
+        MAKE => cables::install(),
+        UNMAKE => cables::remove(),
+        INSTALL => driver::install(&dir).inspect(|_| {
             if let Err(e) = inherit(&dir) {
                 log!("driver: effects of other programs: {e}");
             }
         }),
         "remove" => driver::remove().map_err(Into::into),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "install or remove")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "nothing that this does")),
     };
     match result {
         Ok(restart) => {
@@ -45,16 +52,28 @@ pub fn run(what: &str, dir: PathBuf) -> i32 {
     }
 }
 
-/// Installs the driver from the copy in `dir`, and waits until the channels are there.
+/// Makes our own channels when the drivers for that are here, or else puts those of Sonar back.
 pub fn install(dir: &Path) -> io::Result<()> {
+    if cables::possible() {
+        return run_as_administrator(MAKE, dir);
+    }
     if !driver::kept(dir) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "There is no copy of the channels on this computer. Get SteelSeries GG once, and RustySteel keeps one.",
+            "The channels need the sound drivers that Steam brings along. Install Steam, and try again.",
         ));
     }
+    run_as_administrator(INSTALL, dir)
+}
+
+/// Takes our own channels away.
+pub fn remove(dir: &Path) -> io::Result<()> {
+    run_as_administrator(UNMAKE, dir)
+}
+
+fn run_as_administrator(what: &str, dir: &Path) -> io::Result<()> {
     let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
-    let args = HSTRING::from(format!("{DRIVER} install \"{}\"", dir.display()));
+    let args = HSTRING::from(format!("{DRIVER} {what} \"{}\"", dir.display()));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,

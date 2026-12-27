@@ -8,7 +8,7 @@
 use realfft::{num_complex::Complex32, RealFftPlanner};
 use rustysteel_audio::{
     device,
-    mic::{Mic, NAME},
+    mic::{self, Mic},
 };
 use rustysteel_dsp::{
     chain,
@@ -55,7 +55,10 @@ fn main() -> windows::core::Result<()> {
         }
         let ours = match std::env::args().nth(3) {
             Some(effects) => {
-                let app_end = device::inputs()?.into_iter().find(|d| d.name == NAME && d.is_virtual()).map(|d| d.id);
+                let app_end = device::inputs()?
+                    .into_iter()
+                    .find(|d| d.name == mic::name() && d.is_virtual())
+                    .map(|d| d.id);
                 if app_end.is_some_and(|id| device::sessions(&id).is_ok_and(|s| s.iter().any(|(_, active)| *active))) {
                     println!("an app is using the virtual microphone");
                     return Ok(());
@@ -82,7 +85,7 @@ fn main() -> windows::core::Result<()> {
         };
         let mut tracks = vec![];
         let real = std::env::args().nth(2).expect("part of the name of a microphone");
-        for name in [real.as_str(), "SteelSeries Sonar - Microphone"] {
+        for name in [real.as_str(), &mic::name()] {
             let list = all.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
             for i in 0..list.GetCount()? {
                 let d = list.Item(i)?;
