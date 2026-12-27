@@ -40,7 +40,7 @@ Two copies cannot both handle the sound channels. Leave the sound switched off i
 - **It is small.** One thing for each pull request.
 - **Unsafe code says why it is sound**, in a `SAFETY` comment. Clippy asks for it.
 - **The window is plain HTML, CSS and JavaScript** without a build step or packages. Check it in light and in dark, and with the keyboard.
-- **Nothing of SteelSeries goes into the repository**: no driver, preset, picture, sound or decompiled code.
+- **Nothing of SteelSeries or Valve goes into the repository**: no driver, preset, picture, sound or decompiled code.
 - Comments, commits and texts are in English, in simple words.
 
 By contributing you agree that your work is licensed under the [GPL-3.0 or later](LICENSE), like the rest.

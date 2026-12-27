@@ -6,4 +6,4 @@
 
 - [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 - [ ] A line in `CHANGELOG.md` under "Unreleased", when users notice the change
-- [ ] Nothing of SteelSeries is in here: no driver, preset, picture or sound
+- [ ] Nothing of SteelSeries or Valve is in here: no driver, preset, picture or sound

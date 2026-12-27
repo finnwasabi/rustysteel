@@ -21,11 +21,16 @@ They talk over a named pipe, one JSON object per line (`crates/common/src/ipc.rs
 
 ## The way of the sound
 
-The driver of SteelSeries Sonar gives Windows four outputs and a microphone. Programs play into them. RustySteel reads what arrives there, runs it through the preset of the channel, mixes the channels and plays them on your real device. The microphone goes the other way.
+Every channel is a virtual output of Windows that programs play into, and there is a virtual microphone. RustySteel reads what arrives on an output, runs it through the preset of the channel, mixes the channels and plays them on your real device, past the effects that came with it: they would work on top of ours, and those of some headsets take more than 40 ms. The microphone goes the other way.
 
-Sonar does its work with an effect that hangs on those channels. Both at once would be heard twice, so RustySteel takes the effect off while it handles the sound, writes down what was there, and puts it back when it ends. A small guard process does that after a crash (`takeover.rs`, `autostart.rs`).
+There are two kinds of channels, and `device::settle` decides which one is used:
 
-RustySteel does not contain the driver. It copies it from the driver store of the PC to its own folder, and can install it again from there (`driver.rs`).
+- **Our own**, named "RustySteel - Game", "Chat", "Media", "Aux" and "Microphone". They are devices of the signed drivers that Steam puts on a PC for its streaming (`driver.rs`), with names and formats that `cables.rs` gives them. In the tree of devices they are under `ROOT\RUSTYSTEEL`, which is how they are told from those of Steam itself.
+- **Those of SteelSeries Sonar**, where SteelSeries GG is or was. `rustysteel.exe --driver make` and `unmake` make and remove our own, `install` and `remove` do the same with those of Sonar. Windows asks for an administrator each time.
+
+Sonar does its work with an effect that hangs on its channels. Both at once would be heard twice, so RustySteel takes the effect off while it handles the sound, writes down what was there, and puts it back when it ends. A small guard process does that after a crash (`takeover.rs`, `autostart.rs`).
+
+RustySteel contains no driver. The one of Steam stays where Steam put it. The one of Sonar is copied from the driver store of the PC to the folder of RustySteel, and can be installed again from there.
 
 ## The way of the picture
 

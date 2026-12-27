@@ -25,9 +25,10 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         Media::Audio::{
-            IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR,
-            AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+            AudioCategory_Other, AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2, IAudioClient3, IAudioRenderClient,
+            AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDCLNT_STREAMOPTIONS_RAW, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
         },
         System::{
             Com::{CoTaskMemFree, CLSCTX_ALL},
@@ -596,6 +597,31 @@ pub(crate) fn client(id: &str) -> Result<IAudioClient> {
     unsafe { device::open(id)?.Activate(CLSCTX_ALL, None) }
 }
 
+/// A client that `start` has initialised, which may take two calls. With `raw` it goes past the effects that came with the
+/// device, if it can: they would work on top of ours, and those of some headsets take more than 40 ms. Not for a virtual
+/// device, whose effect may be what makes its slider work.
+pub(crate) fn started<T>(id: &str, raw: bool, start: impl Fn(&IAudioClient) -> Result<T>) -> Result<(IAudioClient, T)> {
+    let c = client(id)?;
+    if !raw {
+        let done = start(&c)?;
+        return Ok((c, done));
+    }
+    let past = AudioClientProperties {
+        cbSize: size_of::<AudioClientProperties>() as u32,
+        eCategory: AudioCategory_Other,
+        Options: AUDCLNT_STREAMOPTIONS_RAW,
+        ..Default::default()
+    };
+    // SAFETY: the properties live through the call and have the size given.
+    let asked = c.cast::<IAudioClient2>().and_then(|c| unsafe { c.SetClientProperties(&past) });
+    if let Ok(done) = asked.and_then(|()| start(&c)) {
+        return Ok((c, done));
+    }
+    let c = client(id)?;
+    let done = start(&c)?;
+    Ok((c, done))
+}
+
 /// A shared stream with the shortest period the device offers. Returns its channel count. Only for a device that nobody else
 /// uses: see `Stuck` for what it does to the others.
 pub(crate) fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORMATEX) -> bool) -> Result<Option<usize>> {
@@ -977,10 +1003,10 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
     };
 
     // With the usual period: a shorter one takes just as long on the whole way, and costs more. Windows converts if it has to.
-    let out = client(&setup.output.id)?;
     let flags = CONVERT | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
     // SAFETY: the format lives through the call.
-    unsafe { out.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format(2).Format, None)? };
+    let start = |c: &IAudioClient| unsafe { c.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format(2).Format, None) };
+    let (out, ()) = started(&setup.output.id, true, start)?;
     // SAFETY: the event outlives the client's use of it, because `out` is stopped before both go.
     let (event, speaker, size) = unsafe {
         let event = Event::new()?;

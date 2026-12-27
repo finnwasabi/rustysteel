@@ -4,6 +4,22 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+SteelSeries GG is not needed any more.
+
+### Added
+- **Sound channels of our own.** RustySteel makes them with the signed sound drivers that Steam has on a PC: "RustySteel - Game", "Chat", "Media", "Aux" and "Microphone". One button, one question of Windows, nothing to download. The channels of Sonar work as before.
+- Settings, Sound channels: **Make own channels** takes the place of the ones from SteelSeries GG, and **Remove** takes ours away. Volumes move along. The uninstaller offers the same.
+- The start for new users knows PCs with and without Steam, and with and without SteelSeries GG.
+
+### Changed
+- The pages Sonar and Moments are now called **Audio** and **Clips**.
+- **Less delay with headsets that bring effects of their own.** RustySteel plays past these effects now, as Sonar does. With the USB headset of the author the way of the Game channel went from about 69 ms to 25 ms.
+
+### Fixed
+- A channel that Windows is just removing is not taken for one that works.
+
 ## [0.7.0] - 2026-12-28
 
 The first public version. It was called RustySteel GG before, and an older installation is updated in place, with its settings and clips.

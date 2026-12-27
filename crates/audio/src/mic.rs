@@ -7,7 +7,7 @@
 use crate::{
     board::{soften, Queue},
     device::{self, Choice, Com, Device, Programs},
-    engine::{client, format, lock, quick, sane, Event, Priority, CONVERT, RATE},
+    engine::{client, format, lock, quick, sane, started, Event, Priority, CONVERT, RATE},
     line::Line,
 };
 use rustysteel_common::{log, named};
@@ -516,19 +516,18 @@ struct Player {
 }
 
 impl Player {
-    fn new(id: &str, flags: u32) -> Result<Self> {
-        let mut c = client(id)?;
+    /// `real` is for a device that somebody hears, see `started`.
+    fn new(id: &str, flags: u32, real: bool) -> Result<Self> {
         // One that is silent now counts too: a stream with a short period next to it would freeze the volume of the device.
         let alone = device::sessions(id).is_ok_and(|s| s.is_empty());
         let fits = |f: &WAVEFORMATEX| alone && f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
-        let channels = match quick(&c, flags, fits) {
-            Ok(Some(n)) => n,
-            _ => {
-                c = client(id)?;
-                // SAFETY: the format lives through the call.
-                unsafe { c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT | flags, 0, 0, &format(2).Format, None)? };
-                2
-            }
+        let (c, channels) = match started(id, real, |c| quick(c, flags, fits)) {
+            Ok((c, Some(n))) => (c, n),
+            // SAFETY: the format lives through the call.
+            _ => started(id, real, |c| unsafe {
+                c.Initialize(AUDCLNT_SHAREMODE_SHARED, CONVERT | flags, 0, 0, &format(2).Format, None)?;
+                Ok(2)
+            })?,
         };
         // SAFETY: the client is initialised.
         unsafe {
@@ -642,10 +641,10 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref())?;
     // SAFETY: plain call. The event is declared before the player and so goes after it.
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
-    let wire = Player::new(&setup.wire, AUDCLNT_STREAMFLAGS_EVENTCALLBACK)?;
+    let wire = Player::new(&setup.wire, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, false)?;
     let monitor = match &setup.monitor {
         Some(id) => {
-            let p = Player::new(id, 0)?;
+            let p = Player::new(id, 0, true)?;
             p.write(&[0.0; LEAD / 2][..(LEAD / 2).min(p.size)])?;
             Some((p, Line::default()))
         }
@@ -730,7 +729,7 @@ fn play(shared: &Shared) -> Result<()> {
     let Some(d) = device::pick(&all, &lock(&shared.outputs)).map(|d| d.id.clone()) else {
         return Ok(());
     };
-    let p = Player::new(&d, 0)?;
+    let p = Player::new(&d, 0, true)?;
     let mut rest = &sound[..];
     let mut started = false;
     while shared.playing.load(Relaxed) && (!rest.is_empty() || p.queued()? > 0) {
