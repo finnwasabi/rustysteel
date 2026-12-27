@@ -12,6 +12,7 @@ mod league;
 mod media;
 mod pack;
 mod places;
+mod rhythm;
 mod ring;
 mod source;
 mod unfinished;

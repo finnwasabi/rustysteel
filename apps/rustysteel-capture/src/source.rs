@@ -40,6 +40,8 @@ use windows::{
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// A window in front that sends nothing for this long is asked for in the other way.
 const SILENCE: i64 = 3 * SECOND / 2;
+/// Nothing moves when there was no new picture this many times, so it is not waited for.
+const STILL: u32 = 4;
 /// Longest wait for Windows to start a capture, when there is no other way to go on with
 const ANSWER: Duration = Duration::from_secs(2);
 /// Pictures that come without a pause for this long show that a way works. One alone can be the last breath of a capture.
@@ -88,6 +90,8 @@ pub struct Image {
     pub texture: ID3D11Texture2D,
     pub part: RECT,
     pub turned: Turned,
+    /// Time since the picture that Windows had before it
+    pub gap: i64,
 }
 
 /// A screen that stands on its side gives pictures that lie. This is how they were turned, clockwise, and the size of the screen.
@@ -254,7 +258,7 @@ impl Source {
         }
         let mut got = match &mut self.spare {
             // SAFETY: used on the thread that made it.
-            Some(s) => unsafe { s.next(&self.target)? },
+            Some(s) => unsafe { s.next(&self.target, 0)? },
             None => None,
         };
         if got.is_some() && self.spare_flow.steady(clock::now()) {
@@ -269,7 +273,7 @@ impl Source {
             // SAFETY: as above.
             unsafe {
                 match &mut self.way {
-                    Way::Graphics(g) => g.next(&self.target)?,
+                    Way::Graphics(g) => g.next(&self.target, 500 / self.fps)?,
                     Way::Duplicate(d) => match d.next(&self.target) {
                         Ok(i) => i,
                         Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
@@ -385,6 +389,10 @@ struct Graphics {
     closed: Arc<AtomicBool>,
     /// Kept until the next one, because its texture is in use
     frame: Option<Direct3D11CaptureFrame>,
+    /// Time of the last picture
+    at: i64,
+    /// Times in a row that there was nothing new
+    quiet: u32,
     size: SizeInt32,
     part: RECT,
 }
@@ -447,6 +455,8 @@ impl Graphics {
             _item: item,
             closed,
             frame: None,
+            at: 0,
+            quiet: 0,
             size,
             part,
         })
@@ -472,15 +482,34 @@ impl Graphics {
         }
     }
 
-    unsafe fn next(&mut self, target: &Target) -> Result<Option<Image>> {
-        let mut new = false;
+    /// Waits up to so many milliseconds for a picture that is about to come. Windows is often a little late when a game keeps the
+    /// graphics card busy, and the last picture once more is seen as a stutter.
+    unsafe fn next(&mut self, target: &Target, wait: u32) -> Result<Option<Image>> {
+        let mut got = self.newest()?;
+        let end = clock::now() + wait as i64 * SECOND / 1000;
+        while got.is_none() && self.quiet < STILL && !self.closed.load(Relaxed) && clock::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+            got = self.newest()?;
+        }
+        self.quiet = if got.is_some() { 0 } else { self.quiet.saturating_add(1) };
+        got.map_or(Ok(None), |gap| self.image(target, gap))
+    }
+
+    /// Takes the newest picture, if there is one, and gives the longest time between those that have come.
+    fn newest(&mut self) -> Result<Option<i64>> {
+        let mut gap = None;
         while let Ok(f) = self.pool.TryGetNextFrame() {
+            let at = f.SystemRelativeTime()?.Duration;
+            gap = gap.max(Some(at - std::mem::replace(&mut self.at, at)));
             if let Some(old) = self.frame.replace(f) {
                 let _ = old.Close();
             }
-            new = true;
         }
-        let Some(f) = self.frame.as_ref().filter(|_| new && !self.closed.load(Relaxed)) else {
+        Ok(gap)
+    }
+
+    unsafe fn image(&mut self, target: &Target, gap: i64) -> Result<Option<Image>> {
+        let Some(f) = self.frame.as_ref().filter(|_| !self.closed.load(Relaxed)) else {
             return Ok(None);
         };
         let now = f.ContentSize()?;
@@ -503,6 +532,7 @@ impl Graphics {
             texture,
             part: self.part,
             turned: Turned::default(),
+            gap,
         }))
     }
 }
@@ -514,6 +544,8 @@ struct Duplicate {
     area: RECT,
     turned: Turned,
     held: bool,
+    /// Time of the last picture
+    at: i64,
     /// Milliseconds to wait for a picture that is about to come
     wait: u32,
     /// Another window is in front
@@ -550,6 +582,7 @@ impl Duplicate {
                 height: d.DesktopCoordinates.bottom - d.DesktopCoordinates.top,
             },
             held: false,
+            at: 0,
             wait: 500 / fps,
             covered: false,
             cover: Cover::default(),
@@ -590,15 +623,28 @@ impl Duplicate {
             return Ok(None);
         }
         let (mut info, mut frame) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-        let copy = self.copy.as_ref().ok_or(DXGI_ERROR_ACCESS_LOST)?;
-        match copy.AcquireNextFrame(self.wait, &mut info, &mut frame) {
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
-            r => r?,
+        let end = clock::now() + self.wait as i64 * SECOND / 1000;
+        loop {
+            let copy = self.copy.as_ref().ok_or(DXGI_ERROR_ACCESS_LOST)?;
+            let left = (end - clock::now()).max(0) as u64 * 1000;
+            match copy.AcquireNextFrame(left.div_ceil(SECOND as u64) as u32, &mut info, &mut frame) {
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                r => r?,
+            }
+            self.held = true;
+            if info.LastPresentTime != 0 {
+                break;
+            }
+            // Only the mouse pointer has moved. The picture may still come.
+            frame = None;
+            self.release()?;
+            if clock::now() >= end {
+                return Ok(None);
+            }
         }
-        self.held = true;
-        let part = self.part(target);
-        // Without a time only the mouse pointer has moved.
-        let (Some(part), true) = (part, info.LastPresentTime != 0) else {
+        let at = clock::of(info.LastPresentTime);
+        let gap = (at - std::mem::replace(&mut self.at, at)) / info.AccumulatedFrames.max(1) as i64;
+        let Some(part) = self.part(target) else {
             self.release()?;
             return Ok(None);
         };
@@ -612,6 +658,7 @@ impl Duplicate {
             texture,
             part,
             turned: self.turned,
+            gap,
         }))
     }
 }

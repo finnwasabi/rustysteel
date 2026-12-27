@@ -3,6 +3,7 @@ use crate::{
     clock,
     eye::{Eye, Look},
     media,
+    rhythm::Rhythm,
     ring::Ring,
     source::{Source, Target, Turned},
 };
@@ -23,6 +24,9 @@ use windows::{core::Result, Win32::Foundation::RECT};
 
 /// Textures given to the encoder in turn. It holds a few at a time.
 const SURFACES: usize = 8;
+
+/// Seconds between two reports of what was repeated
+const TELL: i64 = 60;
 
 /// A window that has had another size for this long keeps it.
 const RESIZED: i64 = 2 * clock::SECOND;
@@ -100,8 +104,9 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
         let origin = clock::now();
         let due = |tick: i64| origin + tick * clock::SECOND / cfg.fps as i64;
         let mut refused = 0;
+        let mut rhythm = Rhythm::new(cfg.fps);
         let mut packets = vec![];
-        let (mut tick, mut used, mut late, mut still, mut sent) = (0i64, 0usize, 0i64, 0i64, false);
+        let (mut tick, mut told, mut used, mut late, mut still, mut sent) = (0i64, 0i64, 0usize, 0i64, 0i64, false);
         while !stop.load(Relaxed) && !job.target.gone() {
             job.beat.fetch_add(1, Relaxed);
             let ahead = due(tick) - clock::now();
@@ -121,6 +126,13 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                 std::thread::sleep(Duration::from_millis(5)); // a still window sends its first frame late
                 image = source.next()?;
                 tick = tick.max((clock::now() - origin) * cfg.fps as i64 / clock::SECOND);
+            }
+            rhythm.step(image.as_ref().map(|i| i.gap));
+            if tick - told >= TELL * cfg.fps as i64 {
+                told = tick;
+                if let Some(t) = rhythm.tell() {
+                    log!("{t}");
+                }
             }
             if let Some(i) = &image {
                 let size = ((i.part.right - i.part.left) as u32, (i.part.bottom - i.part.top) as u32);
@@ -187,6 +199,9 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
             }
             let mut ring = job.ring.lock().unwrap_or_else(|e| e.into_inner());
             packets.drain(..).for_each(|p| ring.push(&p));
+        }
+        if let Some(t) = rhythm.tell() {
+            log!("{t}");
         }
         log!("recorded {tick} frames, left out {late}, repeated {still}");
         // This process ends after each recording. Releasing these can hang in the driver when the window is gone,

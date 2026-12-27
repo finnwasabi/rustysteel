@@ -5,16 +5,20 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 pub const SECOND: i64 = 10_000_000;
 
 pub fn now() -> i64 {
-    static FREQUENCY: OnceLock<i64> = OnceLock::new();
     let mut t = 0;
-    // SAFETY: both calls only write the value they are given, and cannot fail on supported Windows versions.
-    unsafe {
-        let f = *FREQUENCY.get_or_init(|| {
-            let mut f = 0;
-            let _ = QueryPerformanceFrequency(&mut f);
-            f
-        });
-        let _ = QueryPerformanceCounter(&mut t);
-        (t as i128 * SECOND as i128 / f as i128) as i64
-    }
+    // SAFETY: only writes the value it is given.
+    let _ = unsafe { QueryPerformanceCounter(&mut t) };
+    of(t)
+}
+
+/// The time of a value of the counter
+pub fn of(count: i64) -> i64 {
+    static FREQUENCY: OnceLock<i64> = OnceLock::new();
+    let f = *FREQUENCY.get_or_init(|| {
+        let mut f = 0;
+        // SAFETY: only writes the value it is given, and cannot fail on supported Windows versions.
+        let _ = unsafe { QueryPerformanceFrequency(&mut f) };
+        f
+    });
+    (count as i128 * SECOND as i128 / f as i128) as i64
 }
