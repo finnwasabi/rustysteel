@@ -427,7 +427,7 @@ impl Keeper {
                 let told = ipc::connect(&ipc::pipe_name(), Duration::from_secs(1)).and_then(|mut main| {
                     main.ask(&ipc::Request::Tell {
                         title: "The sound channels are gone".into(),
-                        detail: "Open Audio, then Set up channels".into(),
+                        detail: "Open RustySteel, and one button brings them back".into(),
                     })
                 });
                 if let Err(e) = told {

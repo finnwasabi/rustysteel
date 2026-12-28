@@ -50,6 +50,19 @@ fn is_allowed(secure: bool, host: &str) -> bool {
 }
 
 fn open(url: &str) -> io::Result<Answer> {
+    dial(url).map_err(plain)
+}
+
+/// Windows has no words of its own for what goes wrong on the way to a server.
+fn plain(e: io::Error) -> io::Error {
+    match e.raw_os_error().map(|c| c & 0xffff) {
+        // Too slow, no such name, nobody there, cut off, not an answer
+        Some(12002 | 12007 | 12029 | 12030 | 12152) => io::Error::other("The server was not reached. Check your internet connection"),
+        _ => e,
+    }
+}
+
+fn dial(url: &str) -> io::Result<Answer> {
     let wide: Vec<u16> = url.encode_utf16().collect();
     let mut parts = URL_COMPONENTS {
         dwStructSize: size_of::<URL_COMPONENTS>() as u32,
@@ -176,7 +189,7 @@ pub fn save(url: &str, to: &Path, most: u64, mut progress: impl FnMut(u64, u64) 
     if r.is_err() {
         let _ = std::fs::remove_file(to);
     }
-    r
+    r.map_err(plain)
 }
 
 #[cfg(test)]
@@ -205,6 +218,13 @@ pub mod tests {
             }
         });
         address
+    }
+
+    #[test]
+    fn no_connection_is_said_in_words() {
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let e = get(&format!("http://{nobody}/"), 1000).unwrap_err().to_string();
+        assert!(e.contains("internet connection"), "{e}");
     }
 
     #[test]

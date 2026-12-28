@@ -122,12 +122,19 @@ end;
 procedure RemoveChannels;
 var
   Devices: TArrayOfString;
+  What: String;
   Code: Integer;
 begin
-  if UninstallSilent or not RegGetSubkeyNames(HKLM, 'SYSTEM\CurrentControlSet\Enum\ROOT\RUSTYSTEEL', Devices) then exit;
-  if GetArrayLength(Devices) = 0 then exit;
+  if UninstallSilent then exit;
+  if RegGetSubkeyNames(HKLM, 'SYSTEM\CurrentControlSet\Enum\ROOT\RUSTYSTEEL', Devices) and (GetArrayLength(Devices) > 0) then
+    What := 'unmake'
+  // Those of Sonar stay with SteelSeries GG. When GG is gone, they are only here because of us.
+  else if Exec(ExpandConstant('{app}\rustysteel.exe'), '--driver orphans', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    What := 'remove'
+  else
+    exit;
   if MsgBox('Remove the sound channels of RustySteel as well? Windows asks for permission.', mbConfirmation, MB_YESNO) = IDYES then
-    ShellExec('runas', ExpandConstant('{app}\rustysteel.exe'), '--driver unmake', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    ShellExec('runas', ExpandConstant('{app}\rustysteel.exe'), '--driver ' + What, '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

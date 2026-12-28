@@ -109,11 +109,19 @@ fn place() -> PathBuf {
     std::env::temp_dir().join("RustySteel").join("SteelSeriesGG-setup.exe")
 }
 
-/// Downloads the installer, looks who made it, and starts it. Windows asks the user for the rights that it needs.
+/// Downloads the installer and starts it. One that is here already, because the user has said no to Windows, is used again.
 pub fn get(progress: impl FnMut(u64, u64) -> bool) -> io::Result<()> {
     let to = place();
-    fs::create_dir_all(to.parent().unwrap_or(&to))?;
-    web::save(INSTALLER, &to, LARGEST, progress)?;
+    if !to.is_file() {
+        fs::create_dir_all(to.parent().unwrap_or(&to))?;
+        web::save(INSTALLER, &to, LARGEST, progress)?;
+    }
+    start()
+}
+
+/// Looks who made the installer, and starts it. Windows asks the user for the rights that it needs.
+pub fn start() -> io::Result<()> {
+    let to = place();
     let file = hold(&to)?;
     let who = signer(&to, &file).unwrap_or_else(|e| {
         log!("signature of the installer: {e}");
@@ -126,13 +134,17 @@ pub fn get(progress: impl FnMut(u64, u64) -> bool) -> io::Result<()> {
         return Err(io::Error::other("The file was not signed by SteelSeries, so it was deleted"));
     }
     log!("starting the installer of SteelSeries GG");
-    // SAFETY: the strings live through the call.
-    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(to.as_os_str()), None, None, SW_SHOWNORMAL) };
-    if r.0 as usize > 32 {
+    if run(&to) {
         Ok(())
     } else {
-        Err(io::Error::other("The installer was not started"))
+        Err(io::Error::other("Windows was not allowed to start the installer"))
     }
+}
+
+fn run(what: &Path) -> bool {
+    // SAFETY: the strings live through the call.
+    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what.as_os_str()), None, None, SW_SHOWNORMAL) };
+    r.0 as usize > 32
 }
 
 /// Removes the installer. It fails while that still runs, and is tried again later.

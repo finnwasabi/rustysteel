@@ -24,6 +24,8 @@ const MAKE: &str = "make";
 const UNMAKE: &str = "unmake";
 /// Sonar's driver, from the copy that this program keeps
 const INSTALL: &str = "install";
+/// Asks whether Sonar's channels are here without SteelSeries GG, so that nobody else would take them away. Needs no rights.
+const ORPHANS: &str = "orphans";
 /// Longest time for Windows to install the driver, and for the user to say yes
 const PATIENCE: Duration = Duration::from_secs(120);
 
@@ -37,6 +39,8 @@ pub fn run(what: &str, dir: PathBuf) -> i32 {
                 log!("driver: effects of other programs: {e}");
             }
         }),
+        ORPHANS if driver::installed() && !crate::gg::installed() => return 0,
+        ORPHANS => return 1,
         "remove" => driver::remove().map_err(Into::into),
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "nothing that this does")),
     };

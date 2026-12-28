@@ -266,6 +266,10 @@ impl App {
         let config = self.config();
         sound.apply(&config.sound);
         sound.set_board(&config);
+        // Its uninstaller takes the driver along, so do not wait for the next look.
+        if config.sound.enabled && !driver::kept(&self.dir) && std::env::var_os("RUSTYSTEEL_INSTANCE").is_none() {
+            let _ = driver::keep(&self.dir).map_err(|e| log!("no copy of the driver: {e}"));
+        }
     }
 
     /// Plays a sound of the soundboard, or stops it when it plays.
@@ -901,7 +905,10 @@ impl App {
     fn get_gg(self: &Arc<Self>) -> std::io::Result<()> {
         {
             let mut s = lock(&self.source);
-            if s.fetching.is_some() || s.installing {
+            if s.installing {
+                return gg::start(); // the user has closed it, and wants it back
+            }
+            if s.fetching.is_some() {
                 return Err(std::io::Error::other("SteelSeries GG is already on its way"));
             }
             *s = Source {

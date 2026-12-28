@@ -1,6 +1,7 @@
 // Where the sound channels come from, for every kind of PC, and new versions of this program.
 import { $, ask, change, dialog, fail, invoke, make, onRefresh, once, question, refresh, state, toast } from './ui.js';
 import { forget } from './presets.js';
+import { sound } from './settings.js';
 
 /// Runs a request that the main process answers at once, and shows what it changed.
 const tell = (type, words) => ask({ type }).then(refresh, fail(words));
@@ -11,7 +12,8 @@ export const getGg = once(async () => {
   await tell('get_gg', 'Not downloaded');
 });
 const stopGg = () => tell('stop_gg', 'Not stopped');
-export const startup = () => invoke('open_site', { site: 'startup' }).catch(fail('Settings not opened'));
+const settings = site => invoke('open_site', { site }).catch(fail('Settings not opened'));
+export const startup = () => settings('startup'), apps = () => settings('apps');
 const steam = () => invoke('open_site', { site: 'steam' }).catch(fail('Page not opened'));
 
 const swap = async (type, words) => {
@@ -35,12 +37,12 @@ export function ways(done = () => {}) {
     make('ul', {}, ...points.map(textContent => make('li', { textContent }))),
     make('button', { className: main ? 'main' : '', textContent: label, onclick: () => { done(); action(); } }));
   return make('div', { className: 'ways' },
-    way('Steam', 'Recommended', here ? ['Already on this PC, so nothing is downloaded.', 'Windows asks once, and your channels are there.', 'You start with the 10 presets of RustySteel.']
+    way('SteelSeries GG', 'Recommended', ['Over 400 presets for games, and RustySteel copies them for you.', 'Free, a download of about 420 MB. RustySteel starts the installer.', 'You can uninstall it when everything is copied. RustySteel says when.'], 'Download GG', getGg, true),
+    way('Steam', here ? 'Quickest' : '', here ? ['Already on this PC, so nothing is downloaded.', 'Windows asks once, and your channels are there.', 'You start with the 10 presets of RustySteel.']
       : ['Free, about 1.9 GB on your disk. You need no account.', 'Install it, wait for its sign-in window, and come back here.', 'You start with the 10 presets of RustySteel.'],
-    here ? 'Set up channels' : 'Get Steam', here ? install : steam, true),
-    way('SteelSeries GG', '', ['Free, about 1.4 GB on your disk.', 'Has over 400 presets for games, and RustySteel copies them.', 'Quit or uninstall it afterwards, so that only one app handles your sound. RustySteel keeps the driver.'], 'Download GG', getGg));
+    here ? 'Set up channels' : 'Get Steam', here ? install : steam));
 }
-export const WHY = 'Windows needs a signed driver for them. Steam and SteelSeries GG both have one, and RustySteel works the same with either.';
+export const WHY = 'Windows needs a signed driver for them. SteelSeries GG and Steam both have one, and RustySteel does the same with either. GG brings its presets along, too.';
 const choose = () => dialog('choice', close => [make('h2', { textContent: 'Where should the sound channels come from?' }), make('p', { textContent: WHY }), ways(close),
   make('div', { className: 'buttons' }, make('button', { textContent: 'Not now', onclick: () => close() }))]);
 
@@ -54,34 +56,49 @@ export const unmake = once(async () => {
     detail: 'The sound devices of RustySteel go away, and Windows asks for permission. Your presets and settings stay, and you can make the channels again at any time.' })) await swap('remove_channels', 'Channels not removed');
 });
 
+/// After the switch: SteelSeries GG has given all that it has, and would only be in the way.
+export async function farewell() {
+  const { gg, gg_starts: starts, copy } = state.status.source;
+  if (!gg || state.config.general.gg_may_start) return;
+  await dialog('choice', close => [make('h2', { textContent: 'Your sound is with RustySteel now' }),
+    make('p', { textContent: `Only one program can handle it, so ${copy ? 'choose what happens to SteelSeries GG. RustySteel has a copy of its driver, and does not need GG any more.' : 'SteelSeries GG should stay closed.'}` }),
+    make('div', { className: 'ways' },
+      make('section', {}, make('h3', { textContent: 'Keep it' }), make('ul', {}, ...['For your SteelSeries mouse, keyboard or lights.', starts ? 'It starts with Windows now. Switch it off in the list that opens, or it takes the sound back after a restart.' : 'It does not start with Windows, so there is nothing to do.'].map(textContent => make('li', { textContent }))),
+        make('button', { textContent: starts ? 'Open startup apps' : 'Keep it', onclick: () => { close(); if (starts) startup(); } })),
+      make('section', {}, make('h3', { textContent: 'Uninstall it' }), make('ul', {}, ...(copy ? ['When you do not use it for anything else.', 'Its uninstaller takes the sound channels along. Then open the Audio page here: one button brings them back.'] : ['Not yet. Without GG there would be no sound channels.']).map(textContent => make('li', { textContent }))),
+        make('button', { textContent: 'Open installed apps', disabled: !copy, onclick: () => { close(); apps(); } }))),
+    make('div', { className: 'buttons' }, make('button', { textContent: 'Later', onclick: () => close() }))]);
+}
+
 const WHAT = 'A volume, a preset and a device for each kind of sound.';
 /// How far the channels are when there are none: what to say, and what a button can do about it
 export function missing() {
   const s = state.status.source, percent = `${Math.floor((s.fetching ?? 0) * 100)}%`;
   if (s.fetching != null) return { title: `Downloading SteelSeries GG, ${percent}.`, detail: 'Its installer starts by itself when it is here. You can use everything else meanwhile.', label: 'Stop', action: stopGg };
-  if (s.installing) return { title: 'Go through the installer of SteelSeries GG.', detail: 'When it is done, open GG once and switch Sonar on. The channels then appear here by themselves.', label: 'Stop waiting', action: stopGg };
-  const failed = s.problem && `SteelSeries GG was not downloaded: ${s.problem}.`;
+  if (s.installing) return { title: 'Go through the installer.', detail: 'When the installer of SteelSeries GG is done, RustySteel takes the channels and the presets by itself. You need not set up anything in GG. If you have closed the installer, open it again.', label: 'Open installer again', action: getGg, other: 'Stop waiting', instead: stopGg };
+  const failed = s.problem && `SteelSeries GG was not installed. ${s.problem}.`;
   // Who has GG, or had it, is not asked to choose.
-  const settled = s.gg || s.copy, open = !settled || !!failed;
-  if (s.steam || s.copy) return { title: failed || 'Set up the sound channels.', detail: `${WHAT} ${s.steam ? 'Steam has a driver for them on this PC, so nothing is downloaded.' : 'RustySteel kept a copy of their driver.'} Windows asks for permission.`,
-    label: 'Set up channels', action: install, main: true, other: open && 'Other ways', instead: choose, open };
-  if (s.gg) return { title: 'SteelSeries GG has no channels yet.', detail: 'Open GG, switch Sonar on there, and come back. The channels then appear here by themselves.' };
-  return { title: failed || 'The sound channels need a driver.', detail: `${WHAT} Take the driver from Steam or from SteelSeries GG.`, label: 'Choose', action: choose, main: true, open };
+  const open = !s.gg && !s.copy;
+  const again = s.copy && !s.gg && state.config.sound.enabled;
+  if (s.copy || s.steam && !open) return { title: failed || (again ? 'The sound channels went with SteelSeries GG.' : 'Set up the sound channels.'), detail: `${again ? 'One button brings them back, and your volumes and presets are still here.' : WHAT} ${s.steam ? 'Steam has a driver for them on this PC, so nothing is downloaded.' : 'RustySteel kept a copy of their driver.'} Windows asks for permission.`,
+    label: 'Set up channels', action: install, main: true };
+  if (s.gg) return { title: failed || 'SteelSeries GG has no channels yet.', detail: 'Open GG, switch Sonar on there, and come back. The channels then appear here by themselves.' };
+  return { title: failed || 'The sound channels need a driver.', detail: `${WHAT} Take it from SteelSeries GG or from Steam.`, label: 'Choose', action: choose, main: true, open };
 }
 
-/// The presets of a GG that was fetched for RustySteel come along without a question. GG fills its database when it starts for the first time.
+/// The presets of a GG that was fetched for RustySteel come along without a question.
 let tried = 0;
 async function bring() {
-  if (!localStorage.presetsWanted || !state.status.source.presets || !state.status.source.channels || Date.now() - tried < 20000) return;
+  if (!localStorage.presetsWanted || !state.status.source.presets || !(state.status.source.channels || !state.status.source.gg) || Date.now() - tried < 20000) return;
   const first = !tried;
   tried = Date.now();
   if (first) return;
   const { presets } = await ask({ type: 'import_sonar' });
-  if (!presets) return;
   delete localStorage.presetsWanted;
   forget();
   dispatchEvent(new Event('presets'));
-  toast(`${presets} presets copied from SteelSeries GG`, 'Choose one on each strip of the Audio page.');
+  if (state.config.sound.enabled || !state.status.source.channels) return toast(`${presets} presets copied from SteelSeries GG`, 'Choose one on each strip of the Audio page.');
+  if (await question({ title: 'Everything is here', action: 'Switch to RustySteel', detail: `RustySteel has the driver and ${presets ? `${presets} presets` : 'the presets'} of SteelSeries GG. You need not set up anything in GG. Shall RustySteel handle your sound now?` })) sound(true, true);
 }
 onRefresh(() => bring().catch(() => {}));
 

@@ -73,10 +73,10 @@ GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for
 
 | Your PC | What RustySteel does |
 |---|---|
-| Has Steam, never had SteelSeries GG | **Set up channels** makes the sound channels, and Windows asks once. That is all. If you want the presets of SteelSeries, you can take GG instead |
-| Has neither | Shows both ways next to each other. **Steam** is the recommended one: install it, wait for its sign-in window, and the driver is there. You need no account. **SteelSeries GG** brings over 400 presets, and RustySteel fetches it from its maker |
-| Uses SteelSeries GG | Copies your presets by itself. You press **Switch to RustySteel** when you are ready. Only one of the two can handle your sound, so RustySteel asks you to quit GG, starts with Windows itself, and shows you where to switch off the start of GG. GG is not changed or removed, and you can go back at any time |
-| Is about to lose SteelSeries GG | In Settings, **Make own channels** takes the place of the ones from GG. Then uninstall GG whenever you like |
+| Has neither SteelSeries GG nor Steam | Shows both ways next to each other. **SteelSeries GG** is the recommended one, because it brings over 400 presets: RustySteel downloads it from its maker, starts the installer, and takes the driver and the presets by itself. You need not set up anything in GG. **Steam** works as well, without those presets: install it, wait for its sign-in window, and the driver is there. You need no account |
+| Has Steam, never had SteelSeries GG | The same choice, and here Steam is the quickest: **Set up channels**, Windows asks once, done |
+| Uses SteelSeries GG | Copies your presets by itself. You press **Switch to RustySteel** when you are ready. Only one of the two can handle your sound, so RustySteel asks you to quit GG, starts with Windows itself, and then lets you choose: keep GG, and switch off its start with Windows, or uninstall it. You can go back at any time |
+| SteelSeries GG was uninstalled | Its uninstaller takes the sound channels along. RustySteel has a copy of the driver, and **Set up channels** brings them back. Your presets and volumes are still there |
 | Only for recording | Nothing more is needed. Recording, editing and saving clips work right away |
 
 <details>
@@ -191,10 +191,10 @@ GG làm nhiều việc hơn RustySteel (đèn, chuột, bàn phím, tai nghe), n
 
 | Máy của bạn | RustySteel làm gì |
 |---|---|
-| Có Steam, chưa từng có SteelSeries GG | Bấm **Set up channels**, app tự tạo các kênh âm thanh, Windows hỏi quyền một lần. Thế là xong. Muốn có preset của SteelSeries thì chọn GG |
-| Chưa có cả hai | App đặt hai cách cạnh nhau để bạn chọn. Nên chọn **Steam**: cài xong, đợi cửa sổ đăng nhập hiện ra là đã có driver, không cần tài khoản. **SteelSeries GG** thì có thêm hơn 400 preset, RustySteel tải từ chính hãng |
-| Đang dùng SteelSeries GG | Tự chép preset. Bạn bấm **Switch to RustySteel** khi sẵn sàng. Mỗi lúc chỉ một app lo được âm thanh, nên RustySteel nhắc bạn thoát GG, tự khởi động cùng Windows, và chỉ chỗ tắt tự khởi động của GG. GG không bị sửa hay gỡ, và đổi lại được bất cứ lúc nào |
-| Sắp gỡ SteelSeries GG | Vào Settings bấm **Make own channels** để thay các kênh của GG, rồi gỡ GG lúc nào cũng được |
+| Chưa có SteelSeries GG lẫn Steam | App đặt hai cách cạnh nhau để bạn chọn. Nên chọn **SteelSeries GG** vì có hơn 400 preset: RustySteel tải từ chính hãng, mở bộ cài, rồi tự lấy driver và preset. Bạn không cần chỉnh gì trong GG. **Steam** cũng được, chỉ thiếu số preset đó: cài xong, đợi cửa sổ đăng nhập hiện ra là đã có driver, không cần tài khoản |
+| Có Steam, chưa từng có SteelSeries GG | Vẫn hai lựa chọn đó, và ở đây Steam là nhanh nhất: bấm **Set up channels**, Windows hỏi quyền một lần là xong |
+| Đang dùng SteelSeries GG | Tự chép preset. Bạn bấm **Switch to RustySteel** khi sẵn sàng. Mỗi lúc chỉ một app lo được âm thanh, nên RustySteel nhắc bạn thoát GG, tự khởi động cùng Windows, rồi cho bạn chọn: giữ GG và tắt tự khởi động của nó, hoặc gỡ hẳn. Đổi lại được bất cứ lúc nào |
+| Đã gỡ SteelSeries GG | Bộ gỡ của GG mang theo cả các kênh âm thanh. RustySteel có giữ bản sao driver, bấm **Set up channels** là các kênh trở lại, preset và âm lượng vẫn còn |
 | Chỉ muốn quay game | Không cần gì thêm. Quay, sửa và lưu clip chạy được ngay |
 
 <details>

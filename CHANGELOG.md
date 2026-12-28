@@ -4,6 +4,19 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-28
+
+### Changed
+- **SteelSeries GG is now the recommended way to the sound channels**, because its presets come along. Steam stays next to it, and is the quickest when it is on your PC already.
+- When the driver and the presets of a fetched GG are here, RustySteel says so and offers to take the sound over. Nothing has to be set up in GG.
+- After the switch you choose what happens to GG: keep it, or uninstall it. RustySteel opens the right list of Windows for either. When the uninstaller of GG has taken the channels along, one button brings them back.
+
+### Fixed
+- All 416 presets come from a fresh SteelSeries GG. 82 of them were left out until Sonar had been switched on there once.
+- Without internet the app says so in words.
+- An installer of GG that was closed or refused can be opened again, without a second download.
+- Uninstalling RustySteel offers to remove the channels of Sonar, too, when they were only kept for RustySteel because GG is gone.
+
 ## [0.9.0] - 2026-12-28
 
 ### Added

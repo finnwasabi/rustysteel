@@ -170,6 +170,7 @@ fn address(site: &str) -> Option<&'static str> {
         "news" => "https://github.com/finnwasabi/rustysteel/releases/latest",
         "issue" => "https://github.com/finnwasabi/rustysteel/issues/new/choose",
         "steam" => "https://store.steampowered.com/about/",
+        "apps" => "ms-settings:appsfeatures",
         "startup" => "ms-settings:startupapps",
         "tiktok" => "https://www.tiktok.com/tiktokstudio/upload",
         _ => return None,

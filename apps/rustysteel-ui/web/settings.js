@@ -1,7 +1,7 @@
 // Settings that have no better place.
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
-import { missing, own, startup, unmake, updates, ways, WHY } from './setup.js';
+import { apps, farewell, missing, own, unmake, updates, ways, WHY } from './setup.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
 export async function show() {
@@ -50,19 +50,20 @@ export const welcome = () => dialog('welcome', close => {
     make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. ${state.status.sonar ? 'Your sound stays with SteelSeries Sonar until you switch it over on the Audio page. Then quit SteelSeries GG, because only one of the two can handle it.' : lack ? 'That works without the channels, too.' : 'Switch the sound channels on when you like, on the Audio page.'}` }),
     make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Get started', onclick: () => close() }))];
 }).then(() => change(c => { c.general.welcomed = true; }));
-export const sound = once(async on => {
+/// `asked` when the user has just agreed to the switch
+export const sound = once(async (on, asked) => {
   // Both at once would be heard as an echo.
   while (on) {
     await refresh();
     const sonar = state.status.sonar;
+    if (asked && !sonar) break;
     if (!await question({ title: 'Switch your sound to RustySteel?', action: sonar ? 'I have quit it' : 'Switch',
       detail: sonar ? 'Only one of the two can handle your sound. SteelSeries GG is still running: right click its icon in the tray and choose Exit, then come back here.'
         : 'Channels, presets and volumes stay as they are. RustySteel starts with Windows from now on, so that they always play. You can switch back here at any time.' })) return;
     if (!sonar) break;
   }
   await change(c => { c.sound.enabled = on; if (on) c.general.start_with_windows = true; });
-  if (on && state.status.source.gg_starts && !state.config.general.gg_may_start && await question({ title: 'Stop SteelSeries GG from starting with Windows?', action: 'Open startup apps',
-    detail: 'Otherwise both handle your sound after the next restart. Windows shows a list of startup apps: switch SteelSeries GG off there. It stays installed, and you can still open it.' })) startup();
+  if (on) await farewell();
 });
 
 export const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);
@@ -144,6 +145,7 @@ function draw() {
       make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Microphones' }), make('p', { textContent: `The first one that is connected is used. Apps hear it as ${source.own ? 'RustySteel' : 'SteelSeries Sonar'} - Microphone, with the effects of the Mic channel.` }), order(inputs, 'inputs', 'excluded_inputs'))),
       ...source.own ? [row('Sound channels', 'RustySteel made them on this PC. Without them it cannot play your sound.', make('button', { textContent: 'Remove', onclick: unmake }))]
         : source.channels && source.steam ? [row('Sound channels', 'They belong to SteelSeries GG. RustySteel can make its own, and then GG can go.', make('button', { textContent: 'Make own channels', onclick: own }))] : [],
+      ...source.gg && source.copy && s.enabled ? [row('SteelSeries GG', 'RustySteel has a copy of its driver, so you can uninstall it. The sound channels go along with it, and one button on the Audio page brings them back.', make('button', { textContent: 'Open installed apps', onclick: apps }))] : [],
       row('Use the next device when one is unplugged', s.fallback ? 'For the sound and the microphone.' : 'The sound and the microphone wait until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
       key('Next output device', 'next_output'), key('Previous output device', 'previous_output'),
       row('Loudness', '0 dB is as loud as SteelSeries Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),

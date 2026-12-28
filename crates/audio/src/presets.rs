@@ -320,6 +320,77 @@ fn on_disk(path: &str) -> String {
     out.display().to_string()
 }
 
+/// GG brings its older presets into shape only when Sonar is switched on for the first time. Until then some of them have names
+/// without quotes and a comma too much, which JSON does not allow.
+fn tidy(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len() + 64), text);
+    while let Some(c) = rest.chars().next() {
+        let mut n = c.len_utf8();
+        if c == '"' {
+            let mut escaped = false;
+            let end = rest[1..].find(|c| {
+                let ends = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                ends
+            });
+            n = end.map_or(rest.len(), |e| e + 2);
+        } else if c.is_ascii_alphabetic() {
+            n = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+            if rest[n..].trim_start().starts_with(':') {
+                out += &format!("\"{}\"", &rest[..n]);
+                rest = &rest[n..];
+                continue;
+            }
+        }
+        if c != ',' || !rest[1..].trim_start().starts_with(['}', ']']) {
+            out += &rest[..n];
+        }
+        rest = &rest[n..];
+    }
+    out
+}
+
+/// Adds what older presets do not have yet, with the values that GG gives them.
+#[allow(clippy::approx_constant)] // GG writes the same digits
+fn grow(data: &mut serde_json::Value) {
+    use serde_json::json;
+    let old = data.get("equalizer").cloned();
+    let Some(all) = data.as_object_mut() else { return };
+    let mut add = |name: &str, value| {
+        all.entry(name).or_insert(value);
+    };
+    if let Some(old) = old {
+        let mut bands = json!({ "enabled": old["enabled"] });
+        for (i, hz) in [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000].into_iter().enumerate() {
+            let kind = ["lowShelving", "peakingEQ", "highShelving"][(i > 0) as usize + (i == 9) as usize];
+            bands[format!("filter{}", i + 1)] =
+                json!({ "enabled": true, "frequency": f64::from(hz), "gain": old[format!("{hz}Hz")], "qFactor": 0.7071, "type": kind });
+        }
+        add("parametricEQ", bands);
+        add("noiseCancelingState", json!({ "enabled": true, "value": 0.9 }));
+        add("acousticEchoCancelingState", json!(false));
+    } else {
+        let at = |position: f64| json!({ "position": position, "gain": 0.0 });
+        add("formFactor", json!("headphones"));
+        add("reverbGainDB", json!(-6.0));
+        add(
+            "virtualSurroundChannels",
+            json!({ "frontLeft": at(30.0), "frontRight": at(-30.0), "center": at(0.0), "subWoofer": at(0.0),
+                "rearLeft": at(150.0), "rearRight": at(-150.0), "sideLeft": at(90.0), "sideRight": at(-90.0) }),
+        );
+    }
+}
+
+/// The settings of a preset as GG has them, also when it has not brought them into shape yet
+fn shape(text: &str) -> serde_json::Result<serde_json::Value> {
+    let mut data: serde_json::Value = serde_json::from_str(text).or_else(|e| serde_json::from_str(&tidy(text)).map_err(|_| e))?;
+    if Preset::deserialize(&data).is_err() {
+        grow(&mut data);
+        Preset::deserialize(&data)?;
+    }
+    Ok(data)
+}
+
 /// Copies every preset out of Sonar's database, which is only read.
 pub fn import(database: &Path, dir: &Path) -> io::Result<Imported> {
     let failed = |e: rusqlite::Error| io::Error::other(format!("{}: {e}", database.display()));
@@ -340,7 +411,7 @@ pub fn import(database: &Path, dir: &Path) -> io::Result<Imported> {
         if path.exists() {
             continue;
         }
-        match serde_json::from_str::<serde_json::Value>(&data).and_then(|d| Preset::deserialize(&d).map(|_| d)) {
+        match shape(&data) {
             Ok(data) => {
                 let stored = Stored {
                     name,
@@ -551,6 +622,32 @@ mod tests {
         assert_eq!(load(&dir, "aa-1").unwrap().equalizer().bands()[0].gain, 2.0);
         drop(db);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    /// GG does the same when Sonar starts for the first time.
+    #[test]
+    fn older_presets_are_brought_into_shape() {
+        let text = r#"{ a: 1, "b, }": [1, 2, ], c1 : { "d": "x: \", }", }, }"#;
+        let tidied: serde_json::Value = serde_json::from_str(&tidy(text)).unwrap();
+        assert_eq!(tidied, serde_json::json!({"a": 1, "b, }": [1, 2], "c1": {"d": "x: \", }"}}));
+
+        let mut old: serde_json::Value = serde_json::from_str(&voice(2.0)).unwrap();
+        let all = old.as_object_mut().unwrap();
+        for name in ["parametricEQ", "noiseCancelingState", "acousticEchoCancelingState"] {
+            all.remove(name).unwrap();
+        }
+        all.insert(
+            "equalizer".into(),
+            serde_json::json!({"enabled": true, "31Hz": 1.0, "62Hz": 0.0, "125Hz": 0.0, "250Hz": 0.0, "500Hz": 0.0,
+                "1000Hz": 0.0, "2000Hz": 0.0, "4000Hz": 0.0, "8000Hz": 0.0, "16000Hz": -3.0}),
+        );
+        let new = Preset::deserialize(shape(&old.to_string()).unwrap()).unwrap();
+        let bands = new.equalizer().bands();
+        assert_eq!(
+            (bands[0].gain, bands[0].frequency, bands[9].gain, bands[9].frequency),
+            (1.0, 31.0, -3.0, 16000.0)
+        );
+        assert!(shape("{}").is_err() && shape("nothing").is_err() && shape("{ \"").is_err());
     }
 
     #[test]
