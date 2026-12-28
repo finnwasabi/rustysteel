@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="177" height="20" role="img" aria-label="license: GPL-3.0-or-later">
-<title>license: GPL-3.0-or-later</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="177" height="20" role="img" aria-label="License: GPL-3.0-or-later">
+<title>License: GPL-3.0-or-later</title>
 <clipPath id="r"><rect width="177" height="20" rx="3"/></clipPath>
 <g clip-path="url(#r)"><rect width="59" height="20" fill="#555"/><rect x="59" width="118" height="20" fill="#e8e8e8"/></g>
-<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11"><text x="29.5" y="14" textLength="45">license</text><text x="118.0" y="14" textLength="104" fill="#111">GPL-3.0-or-later</text></g>
+<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11"><text x="29.5" y="14" textLength="45">License</text><text x="118.0" y="14" textLength="104" fill="#111">GPL-3.0-or-later</text></g>
 </svg>

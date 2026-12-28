@@ -1,18 +1,20 @@
 <div align="center">
 
-<img src="assets/icon.png" width="96" alt="">
+<img src="docs/images/banner.png" alt="RustySteel">
 
-# RustySteel
+### Game sound and clips, made light.
 
-**A free, open-source alternative to SteelSeries GG for Windows: the mixer of Sonar and the game clips of Moments, written in Rust and light enough to forget.**
+A free, open-source alternative to SteelSeries GG for Windows: the mixer of Sonar and the game clips of Moments.<br>
+Written in Rust, and light enough to forget. No account.
 
 [![CI](https://github.com/finnwasabi/rustysteel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/finnwasabi/rustysteel/actions/workflows/ci.yml)
-[![Download the latest release](docs/images/badge-download.svg)](https://github.com/finnwasabi/rustysteel/releases/latest)
 [![License: GPL-3.0-or-later](docs/images/badge-license.svg)](LICENSE)
-![Windows 10 2004 or later, and 11](docs/images/badge-windows.svg)
+[![Windows 10 2004 or later, and 11](docs/images/badge-windows.svg)](#install)
 ![Made with Rust](docs/images/badge-rust.svg)
 
-[**Download**](https://github.com/finnwasabi/rustysteel/releases/latest) &nbsp;|&nbsp; [Ask](https://github.com/finnwasabi/rustysteel/discussions) &nbsp;|&nbsp; [Report a bug](https://github.com/finnwasabi/rustysteel/issues/new/choose) &nbsp;|&nbsp; [**Tiếng Việt**](#tieng-viet)
+[![Download for Windows](docs/images/download.svg)](https://github.com/finnwasabi/rustysteel/releases/latest)
+
+[Discussions](https://github.com/finnwasabi/rustysteel/discussions) &nbsp;|&nbsp; [Report a problem](https://github.com/finnwasabi/rustysteel/issues/new/choose) &nbsp;|&nbsp; [**Tiếng Việt bên dưới**](#tieng-viet)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mixer-dark.png">
@@ -141,9 +143,20 @@ To [SADIE II](https://www.york.ac.uk/sadie-project/database.html) for the head m
 
 <a id="tieng-viet"></a>
 
+<div align="center">
+
 # Tiếng Việt
 
-**Bản thay thế SteelSeries GG miễn phí, mã nguồn mở cho Windows: mixer của Sonar và phần lưu clip của Moments, viết bằng Rust, nhẹ tới mức quên là nó đang chạy.**
+### Âm thanh và clip game, nhẹ tênh.
+
+Bản thay thế SteelSeries GG miễn phí, mã nguồn mở cho Windows: mixer của Sonar và phần lưu clip của Moments.<br>
+Viết bằng Rust, nhẹ tới mức quên là nó đang chạy. Không cần tài khoản.
+
+[![Tải về cho Windows](docs/images/download-vi.svg)](https://github.com/finnwasabi/rustysteel/releases/latest)
+
+[Hỏi đáp](https://github.com/finnwasabi/rustysteel/discussions) &nbsp;|&nbsp; [Báo lỗi](https://github.com/finnwasabi/rustysteel/issues/new/choose) &nbsp;|&nbsp; [English](#what-it-does)
+
+</div>
 
 RustySteel làm phần việc của **Sonar** và **Moments** trong SteelSeries GG: chia âm thanh thành kênh, chỉnh từng kênh, làm sạch mic, và lưu lại những giây vừa qua của trận đấu. Không cần tài khoản, không quảng cáo, không gửi dữ liệu đi đâu. Mọi thứ nằm trên máy bạn. Không cần cài SteelSeries GG.
 
