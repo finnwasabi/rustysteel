@@ -77,7 +77,7 @@ export function studio() {
       go.dataset.now = tuning ? 'stop' : 'go';
       go.replaceChildren(icon(tuning ? 'stop' : 'mic'), tuning ? 'Done talking' : found ? 'Tune again' : 'Start');
       bar.parentElement.hidden = !tuning;
-      bar.style.width = `${(m?.recorded || 0) * 10}%`;
+      bar.style.scale = `${Math.min((m?.recorded || 0) / 10, 1)} 1`;
       news.classList.toggle('bad', !tuning && !!m?.untuned);
       news.textContent = !m ? 'Works when the sound goes through RustySteel.' : tuning ? 'Talk as you do in a game, until the line is full. Read something out if nothing comes to mind.'
         : m.untuned ? m.untuned : found ? `Made for you${found.gain > 0.5 ? `, and ${decibels(found.gain)} louder` : ''}.` : 'Talk for ten seconds. An equaliser is then made for your voice and your microphone.';

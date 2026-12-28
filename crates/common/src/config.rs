@@ -552,11 +552,25 @@ static KEEP: AtomicBool = AtomicBool::new(false);
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> std::path::PathBuf {
+    /// A folder that goes when the test is over.
+    struct Dir(std::path::PathBuf);
+    impl std::ops::Deref for Dir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dir(name: &str) -> Dir {
         let d = std::env::temp_dir().join(format!("rustysteel-config-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        d
+        Dir(d)
     }
 
     #[test]

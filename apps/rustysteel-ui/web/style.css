@@ -611,6 +611,6 @@ dialog.board input.keys { width: 160px; margin: 0; }
 .tune p.bad { color: var(--bad); }
 .tune button { min-width: 132px; }
 .tune .bar { height: 4px; margin-top: 12px; border-radius: 2px; background: var(--track); overflow: hidden; }
-.tune .bar i { display: block; height: 100%; background: var(--mic); transition: width 120ms linear; }
+.tune .bar i { display: block; height: 100%; background: var(--mic); scale: 0 1; transform-origin: 0 0; transition: scale 120ms linear; }
 .found { display: block; width: 280px; height: 72px; fill: none; stroke: var(--mic); stroke-width: 2; stroke-linejoin: round; }
 .found .zero { stroke: var(--line); stroke-width: 1; }

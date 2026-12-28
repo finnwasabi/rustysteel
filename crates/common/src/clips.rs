@@ -295,5 +295,6 @@ mod tests {
         edit(&d, Path::new("a.mp4"), |n| n.starred = true).unwrap();
         assert!(notes(&d)["a.mp4"].starred);
         assert_eq!(fs::read_to_string(d.join("clips.broken-1.json")).unwrap(), "{ half");
+        fs::remove_dir_all(d).unwrap();
     }
 }
