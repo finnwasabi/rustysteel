@@ -4,6 +4,7 @@ import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
 import { missing, startup } from './setup.js';
+import { find, HEAD } from './fit.js';
 import { check, voice } from './voice.js';
 import { changer, studio } from './changer.js';
 import { meter } from './meter.js';
@@ -544,7 +545,7 @@ function silence() {
 function space() {
   const ring = make('div', { className: 'ring', role: 'group', ariaLabel: 'Speakers around you' }), channels = data.virtualSurroundChannels;
   const head = svg('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true' });
-  head.append(svg('path', { d: 'M32 6l5 9a18 18 0 0 1 12.5 14h2.5a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-2.5a18 18 0 0 1-35 0H12a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3h2.5A18 18 0 0 1 27 15z' }));
+  head.append(svg('path', { d: HEAD }));
   ring.append(head);
   const speakers = {};
   for (const [k, label] of SPEAKERS) {
@@ -573,7 +574,8 @@ function space() {
   const gains = SPEAKERS.map(([k]) => channels[k].gain);
   const distance = slider({ least: 0, most: 100, value: 100 - gains.reduce((a, b) => a + b, 0) / gains.length / 12 * 100, zero: 100, label: 'Distance of the speakers', write: v => `${Math.round(v)}`,
     oninput: v => { for (const [k] of SPEAKERS) channels[k].gain = Math.round((100 - v) * 1.2) / 10; edited(); } });
-  const about = make('p'), form = v => { about.textContent = v === 'speakers' ? 'For two speakers in front of you. Sounds from the side and behind reach past them. Sit in the middle, as far from each speaker as they are apart.' : 'For headphones. Drag a speaker to move it. Games have to send 7.1 sound for steps behind you to come from behind you.'; };
+  const fit = make('button', { icon: 'sound', textContent: 'Find my fit', title: 'Compare a few measured ears and keep what suits yours', onclick: () => { silence(); find(); } });
+  const about = make('p'), form = v => { fit.hidden = v === 'speakers'; about.textContent = v === 'speakers' ? 'For two speakers in front of you. Sounds from the side and behind reach past them. Sit in the middle, as far from each speaker as they are apart.' : 'For headphones. Drag a speaker to move it. Games have to send 7.1 sound for steps behind you to come from behind you. Leave it off where the game has its own 3D sound, such as HRTF in VALORANT.'; };
   form(data.formFactor);
   const play = make('button', { icon: 'play' }, text('', 'Play test sounds'));
   play.onclick = async () => {
@@ -588,7 +590,7 @@ function space() {
   };
   const p = panel('Spatial audio', toggle('Spatial audio', data.virtualSurroundState, v => { data.virtualSurroundState = v; p.classList.toggle('off', !v); edited(); }), ['virtualSurroundState', 'formFactor', 'reverbGainDB', 'virtualSurroundChannels'],
     make('div', { className: 'space' }, ring, make('div', {},
-      make('div', { className: 'spacebar' }, segments('What you listen with', [['headphones', 'Headphones'], ['speakers', 'Speakers']], data.formFactor, v => { data.formFactor = v; form(v); edited(); }), play),
+      make('div', { className: 'spacebar' }, segments('What you listen with', [['headphones', 'Headphones'], ['speakers', 'Speakers']], data.formFactor, v => { data.formFactor = v; form(v); edited(); }), play, fit),
       about,
       make('div', { className: 'ends' }, room, text('', 'Performance'), room.out, text('', 'Immersion')),
       make('label', { className: 'slide' }, text('', 'Distance'), distance, distance.out))));

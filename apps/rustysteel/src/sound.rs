@@ -546,6 +546,8 @@ pub struct Sound {
     /// Filters in use. The same settings give the same filters, so an equaliser change does not touch surround.
     filters: Vec<(Settings, Arc<Filters>)>,
     board: Board,
+    /// Plays what `audition` gets, whatever the soundboard is set to
+    fitting: Board,
     /// The microphone is recorded as it is, to find what suits the voice.
     tuning: bool,
     /// Why that found nothing
@@ -569,6 +571,7 @@ impl Sound {
             keeper: None,
             filters: vec![],
             board: Board::default(),
+            fitting: Board::default(),
             tuning: false,
             untuned: None,
             own: 0.0,
@@ -591,6 +594,7 @@ impl Sound {
             excluded: s.excluded.clone(),
             strict: !s.fallback,
         };
+        self.fitting.set(outputs.clone(), heard(s));
         self.board.set(outputs, self.own * heard(s));
         if let Some(m) = &self.mic {
             m.board().set_gain(within(config.board.mic, 1.0));
@@ -618,6 +622,14 @@ impl Sound {
         Ok(())
     }
 
+    /// Plays only to the user, and only one at a time.
+    pub fn audition(&self, sound: Option<Vec<[i16; 2]>>) {
+        self.fitting.stop(None, None);
+        if let Some(s) = sound {
+            self.fitting.play("fitting", s, 1.0, None, true);
+        }
+    }
+
     pub fn stop_sounds(&self) {
         self.board.stop(None, self.mic.as_ref().map(Mic::board));
     }
@@ -632,6 +644,7 @@ impl Sound {
     /// Frees sounds that have ended.
     pub fn tidy(&self) {
         self.board.tidy();
+        self.fitting.tidy();
         if let Some(m) = &self.mic {
             if m.used() {
                 m.board().tidy();
@@ -874,6 +887,7 @@ impl Sound {
     }
 
     pub fn set_master(&self, config: &config::Sound) {
+        self.fitting.set_gain(heard(config));
         self.board.set_gain(self.own * heard(config));
         if let Some(e) = &self.engine {
             e.set_master(master(config));

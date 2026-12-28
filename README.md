@@ -104,6 +104,16 @@ Yes, with every sound device that Windows shows, and with speakers.
 </details>
 
 <details>
+<summary><b>How do I set up surround?</b></summary>
+
+1. In the game, choose **7.1** or **surround** as the sound output. If the game has its own 3D sound for headphones, such as HRTF in VALORANT, use that and leave Spatial audio off. Both together blur each other.
+2. On the Audio page, open the Game channel, pick a preset such as Footsteps, switch on **Spatial audio** and choose **Headphones**.
+3. Press **Find my fit**. A sound goes round your head, twice in a row, and you pick the one that is clearer behind you. After five rounds you have your fit. No time for that? **Standard** is fine for most ears.
+
+The fits are the ears of 20 measured heads. Your ears tell front from behind by their shape, so the closer a fit is to yours, the better you hear where steps come from.
+</details>
+
+<details>
 <summary><b>What about NVIDIA and Intel graphics?</b></summary>
 
 RustySteel uses the hardware encoder through Media Foundation of Windows. The author only has an AMD card, so the others have had little testing. If something goes wrong, please [say so](https://github.com/finnwasabi/rustysteel/issues/new/choose).
@@ -232,6 +242,16 @@ RustySteel không mở, không sửa, không chèn gì vào game. Nó quay cửa
 <summary><b>Tai nghe hãng khác có dùng được không?</b></summary>
 
 Được hết. Windows nhận ra thiết bị nào thì RustySteel dùng được thiết bị đó, loa cũng vậy.
+</details>
+
+<details>
+<summary><b>Chỉnh surround sao cho đúng?</b></summary>
+
+1. Vào game, chọn ngõ ra âm thanh **7.1** hoặc **surround**. Game nào có sẵn âm thanh 3D cho tai nghe, như HRTF của VALORANT, thì dùng của game và để Spatial audio tắt. Bật cả hai là tiếng bị nhoè.
+2. Ở trang Audio, mở kênh Game, chọn một preset, ví dụ Footsteps, bật **Spatial audio** rồi chọn **Headphones**.
+3. Bấm **Find my fit**. App cho tiếng chạy vòng quanh đầu bạn, hai lần liên tiếp, bạn chọn lần nghe rõ phía sau hơn. Năm lượt là xong. Lười thì cứ để **Standard**, hợp với đa số.
+
+Mỗi "Fit" là đôi tai của một người đã được đo thật, có 20 đôi như vậy. Tai mình phân biệt trước với sau nhờ hình dáng vành tai, nên chọn đôi càng giống tai bạn thì càng nghe ra tiếng chân ở đâu.
 </details>
 
 <details>

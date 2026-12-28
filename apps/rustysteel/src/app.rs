@@ -554,6 +554,13 @@ impl App {
         channel.map_or(Ok(()), |c| crate::sound::test_speakers(c, stop))
     }
 
+    fn audition(&self, head: Option<&str>) -> std::io::Result<()> {
+        // Before the lock, because it takes some milliseconds.
+        let sound = head.map(|h| rustysteel_audio::tones::around(h).ok_or_else(|| std::io::Error::other("there is no such head")));
+        lock(&self.sound).audition(sound.transpose()?);
+        Ok(())
+    }
+
     fn delete_preset(&self, id: &str) -> std::io::Result<()> {
         lock(&self.sound).delete(id)?;
         self.update(|config| {
@@ -1240,6 +1247,7 @@ impl App {
                 Request::InstallChannels => done(self.install_channels()),
                 Request::RemoveChannels => done(self.other_channels(crate::channels::remove)),
                 Request::TestSpeakers { channel } => done(self.test_speakers(channel)),
+                Request::Audition { head } => done(self.audition(head.as_deref())),
                 Request::ImportSonar => tell(self.import_sonar()),
                 Request::Games => crate::sound::games(),
                 Request::UseProfile { exe } => done(self.use_profile(&exe, false)),

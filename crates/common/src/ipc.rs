@@ -165,6 +165,10 @@ pub enum Request {
     TestSpeakers {
         channel: Option<u32>,
     },
+    /// Plays one round about the listener as the given head hears it, straight to the headphones. `None` stops it.
+    Audition {
+        head: Option<String>,
+    },
     /// Copies Sonar's presets, and its choices for channels that have none here.
     ImportSonar,
     /// Games that SteelSeries GG knows and programs with a window, to pick a new profile from

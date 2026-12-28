@@ -1,6 +1,7 @@
 // Settings that have no better place.
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
+import { pick as fits } from './fit.js';
 import { apps, farewell, missing, own, unmake, updates, ways, WHY } from './setup.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
@@ -149,7 +150,7 @@ function draw() {
       row('Use the next device when one is unplugged', s.fallback ? 'For the sound and the microphone.' : 'The sound and the microphone wait until the chosen device is back.', toggle('Use the next device when one is unplugged', s.fallback, set('sound', 'fallback'))),
       key('Next output device', 'next_output'), key('Previous output device', 'previous_output'),
       row('Loudness', '0 dB is as loud as SteelSeries Sonar with the same sliders.', make('div', { className: 'slide' }, gain, gain.out)),
-      row('Head for spatial audio', 'Ears differ. Pick the one where sounds seem to come from outside your head.', choose('Head for spatial audio', heads.map(h => [h, h]), s.head, set('sound', 'head'))),
+      row('Surround fit', 'For Spatial audio on headphones. The right fit lets you hear what is behind you. Not sure? Standard is fine for most ears.', fits(heads, s.head, show)),
       ...source.presets ? [row('Presets and game profiles', 'Copies them from SteelSeries GG. What is here already is never overwritten.', make('button', { textContent: 'Import from GG', icon: 'bring', onclick: importSonar }))] : []),
     group('Volume keys',
       key('Master up', 'master_up'), key('Master down', 'master_down'), key('Mute master', 'master_mute'),

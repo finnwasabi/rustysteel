@@ -4,6 +4,15 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+### Added
+- **Find my fit.** Which of the 20 measured ears suits yours is now found by listening: RustySteel plays two of them at a time, you pick the clearer one, and after about a minute it is done. It is on the Audio page next to the test sounds, and in Settings.
+
+### Changed
+- The measured ears are called Standard and Fit 2 to Fit 20 instead of D1 and H20. Your choice stays.
+- The page says when to leave Spatial audio off: in games that have their own 3D sound.
+
 ## [0.9.1] - 2026-12-28
 
 ### Changed
