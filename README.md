@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/banner.png" alt="RustySteel">
+<img src="docs/images/banner.jpg" alt="RustySteel">
 
 ### Game sound and clips, made light.
 
