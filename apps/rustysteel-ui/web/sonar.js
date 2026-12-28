@@ -1,5 +1,5 @@
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
-import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
+import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, readable, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
@@ -39,7 +39,7 @@ export function open(n) {
   browsing = false;
   if (n) { $('channel').dataset.channel = key(n); $('channel').setAttribute('aria-labelledby', `tab${n}`); load().catch(fail('Preset not loaded')); }
 }
-export function show() { forget(); page ? load().catch(fail('Preset not loaded')) : labels(); }
+export function show() { forget(); page ? load().catch(fail('Preset not loaded')) : labels().catch(mixerFailed); }
 
 const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
@@ -95,7 +95,7 @@ onRefresh(() => {
   if (none?.label) { $('restore').textContent = none.label; $('restore').className = none.main ? 'main' : ''; }
   const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg && !state.status.source.own ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
-  if (!page) labels();
+  if (!page) labels().catch(mixerFailed);
   // A game has brought another preset along, and changes must not go to the old one.
   else if (!$('sonar').hidden && id !== undefined && id !== s[key(page)].preset) load().catch(fail('Preset not loaded'));
 });
@@ -163,7 +163,14 @@ async function input(anchor) {
 
 let names = [], hidden = [];
 const lookup = () => Promise.all([devices(), ask({ type: 'inputs' })]).then(([d, i]) => { names = [...d.outputs, ...i.inputs]; hidden = d.hidden; }).catch(() => {});
-let looked = lookup(), when = Date.now();
+let looked = lookup(), when = Date.now(), labelError;
+const mixerFailed = e => {
+  const detail = readable(e);
+  if (detail === labelError) return;
+  labelError = detail;
+  fail('Mixer not loaded')(e);
+};
+addEventListener('lost', () => { labelError = undefined; });
 async function labels() {
   if ($('sonar').hidden || !strips.size) return;
   await looked;
@@ -182,6 +189,7 @@ async function labels() {
     x.device.parentElement.classList.toggle('same', !own && n !== 2);
   }
   chips((await ask({ type: 'apps' })).apps);
+  labelError = undefined;
 }
 
 // Programs, as chips that can be dragged to another channel or moved with a menu
@@ -271,7 +279,7 @@ function mixer(all) {
     shown = undefined;
     $('mixer').replaceChildren(...boxes, ...all.length > 2 ? [chatmix] : []);
     for (const [n] of CHANNELS) $(`tab${n}`).hidden = !strips.has(n);
-    labels().catch(fail('Mixer not loaded'));
+    labels().catch(mixerFailed);
   }
   if (document.activeElement !== mix && mix.valueAsNumber !== state.config.sound.chat_mix) mix.set(state.config.sound.chat_mix);
   for (const a of all) {
@@ -315,7 +323,7 @@ let list = [], id, data, curve = [], changed = false, band = 1;
 let original; // the settings as they came, while the preset is changed
 let resets = []; // the button of each panel that shows only then
 
-addEventListener('presets', () => { if (page) load().catch(fail('Preset not loaded')); else labels(); });
+addEventListener('presets', () => { if (page) load().catch(fail('Preset not loaded')); else labels().catch(mixerFailed); });
 
 /// `keys` are the settings in the preset that the panel is for.
 const panel = (title, on, keys, ...children) => {
