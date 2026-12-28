@@ -23,11 +23,12 @@ export async function load(quiet = false) {
   listed = now;
   // The same clip stays the same object, because an open editor or dialog holds on to it.
   const old = new Map(library.clips.map(c => [c.id, c]));
+  const time = clipTime();
   next.clips = next.clips.map(n => {
     const c = old.get(n.id);
-    if (!c) return Object.assign(n, read(n));
+    if (!c) return Object.assign(n, read(n, time));
     for (const k in c) if (!(k in n)) delete c[k];
-    return Object.assign(c, n, read(n));
+    return Object.assign(c, n, read(n, time));
   });
   library = next;
   loaded = true;
@@ -37,26 +38,30 @@ export async function load(quiet = false) {
 // Clips come and go in the Explorer, too. What is open keeps its place, and the next look comes with the next focus.
 addEventListener('focus', () => { if (loaded && !$('moments').hidden && !document.querySelector('.pop:popover-open, dialog[open]')) load(true).catch(() => {}); });
 
+// Pick up the system locale and time zone on each load.
+const clipTime = () => new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
 /// Game and time from names like `VALORANT__2026-12-18__00-34-54` and `VALORANT 2026-12-18 00-34-54`
-function read(c) {
+function read(c, time = clipTime()) {
   const m = c.name.match(/^(.+?)(?:__| )(\d{4})-(\d\d)-(\d\d)(?:__| )(\d\d)-(\d\d)-(\d\d)/);
   const date = m ? new Date(m[2], m[3] - 1, m[4], m[5], m[6], m[7]) : new Date(c.time);
   const game = !m ? 'Other' : /^desktopcapture$/i.test(m[1]) ? 'Desktop' : m[1].replace(/[-_]+/g, ' ');
-  return { date, game, label: c.title || `${game}, ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${c.trimmed ? ', trimmed' : ''}` };
+  return { date, game, label: c.title || `${game}, ${isNaN(date) ? date.toString() : time.format(date)}${c.trimmed ? ', trimmed' : ''}` };
 }
 export const megabytes = b => b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} kB` : b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
 /// Lengths are a little short of the full second at times.
 export const clock = t => { const s = t + 0.01; return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 const midnights = d => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
 export function ago(date) {
   // From a day on it goes by the calendar, so that it says the same as the heading above the clips.
-  const past = (Date.now() - date) / 1000, s = past < 86400 ? past : midnights(date) * 86400, f = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
-  for (const [unit, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n) return f.format(-Math.floor(s / n), unit);
+  const past = (Date.now() - date) / 1000, s = past < 86400 ? past : midnights(date) * 86400;
+  for (const [unit, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n) return relative.format(-Math.floor(s / n), unit);
   return 'just now';
 }
-const day = d => {
+const day = (d, short, full) => {
+  if (isNaN(d)) return d.toString();
   const days = midnights(d);
-  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en', { day: 'numeric', month: 'long', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : (d.getFullYear() === new Date().getFullYear() ? short : full).format(d);
 };
 
 $('moments').append(make('div', { className: 'capture' }), make('div', { className: 'lib' }), make('div', { className: 'clips' }));
@@ -228,9 +233,11 @@ export function fill() {
   count.textContent = all.length;
   filters.ariaPressed = !!(view.game || view.source || view.starred || view.tag || view.state);
   grid.className = `clips${view.rows ? ' rows' : ''}`;
+  const short = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'long' });
+  const full = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'long', year: 'numeric' });
   let last;
   grid.replaceChildren(...all.map(c => {
-    const group = view.sort === 'big' ? '' : `${day(c.date)}, ${c.game}`, first = group !== last;
+    const group = view.sort === 'big' ? '' : `${day(c.date, short, full)}, ${c.game}`, first = group !== last;
     last = group;
     const img = make('img', { crossOrigin: 'anonymous', loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
     // Windows needs a moment before it has a picture of a new clip.
