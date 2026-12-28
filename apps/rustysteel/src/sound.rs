@@ -289,9 +289,24 @@ fn claim(dir: &Path, aux: bool) -> io::Result<()> {
     heirs::remember(dir)
 }
 
-/// Windows plays on a device that is none of the channels, though they are there.
-fn elsewhere(all: &[device::Device], default: &str) -> bool {
-    all.iter().any(|d| number(d) == presets::GAME) && !all.iter().any(|d| d.id == default && number(d) != 0)
+/// Channels that Windows should use by default and does not, though they are there. For sound any channel will do. `chosen` is
+/// what `takeover::chosen` says. Without any default device there is nothing to tell.
+fn astray(outputs: &[device::Device], inputs: &[device::Device], chosen: &[Vec<String>; 3]) -> Vec<u32> {
+    let mic = mic::name();
+    let past = |all: &[device::Device], is: &dyn Fn(&device::Device) -> u32, channel, chosen: &[String]| {
+        let ours = |id: &String| all.iter().any(|d| d.id == *id && is(d) != 0);
+        all.iter().any(|d| is(d) == channel) && !chosen.iter().all(ours)
+    };
+    let input = |d: &device::Device| if d.name == mic { presets::MIC } else { 0 };
+    let [programs, calls, recording] = chosen;
+    [
+        (presets::GAME, past(outputs, &number, presets::GAME, programs)),
+        (presets::CHAT, past(outputs, &number, presets::CHAT, calls)),
+        (presets::MIC, past(inputs, &input, presets::MIC, recording)),
+    ]
+    .into_iter()
+    .filter_map(|(channel, past)| past.then_some(channel))
+    .collect()
 }
 
 /// Gives everything back: Sonar's effect, and the channels as they were. COM must be ready on this thread.
@@ -373,16 +388,16 @@ pub fn channels() -> bool {
 struct Keeper {
     stop: Arc<AtomicBool>,
     aux: Arc<AtomicBool>,
-    /// See `elsewhere`, as it was at the last look
-    elsewhere: Arc<AtomicBool>,
+    /// See `astray`, as it was at the last look
+    astray: Arc<Mutex<Vec<u32>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Keeper {
     fn start(dir: &Path, aux: bool, problem: Arc<Mutex<Option<String>>>) -> Self {
         let (stop, aux) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(aux)));
-        let elsewhere = Arc::new(AtomicBool::new(false));
-        let (dir, s, a, e) = (dir.to_path_buf(), stop.clone(), aux.clone(), elsewhere.clone());
+        let astray = Arc::<Mutex<Vec<u32>>>::default();
+        let (dir, s, a, e) = (dir.to_path_buf(), stop.clone(), aux.clone(), astray.clone());
         let thread = rustysteel_common::named("channels", move || {
             if let Err(e) = Com::new().and_then(|_com| Self::watch(&dir, &s, &a, &problem, &e)) {
                 log!("channels: {e}");
@@ -391,12 +406,12 @@ impl Keeper {
         Self {
             stop,
             aux,
-            elsewhere,
+            astray,
             thread: Some(thread),
         }
     }
 
-    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool, problem: &Mutex<Option<String>>, away: &AtomicBool) -> windows::core::Result<()> {
+    fn watch(dir: &Path, stop: &AtomicBool, aux: &AtomicBool, problem: &Mutex<Option<String>>, away: &Mutex<Vec<u32>>) -> windows::core::Result<()> {
         let Some(mut watch) = Watch::patient(|| stop.load(SeqCst)) else {
             return Ok(());
         };
@@ -417,9 +432,8 @@ impl Keeper {
                     *problem.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 said = e;
-                // Without any default device there is nothing to tell.
-                let now = device::default().and_then(|id| Ok(elsewhere(&device::list()?, &id)));
-                away.store(now.unwrap_or(false), SeqCst);
+                let now = device::list().and_then(|outputs| Ok(self::astray(&outputs, &device::inputs()?, &takeover::chosen())));
+                *away.lock().unwrap_or_else(|e| e.into_inner()) = now.unwrap_or_default();
             }
             let look = come || absence.over(Instant::now());
             if look && exist().is_ok_and(|there| absence.look(there, Instant::now())) {
@@ -878,7 +892,7 @@ impl Sound {
         let k = k.ok_or_else(|| io::Error::other("the sound does not go through RustySteel"))?;
         let _com = Com::new()?;
         takeover::set_defaults(&self.dir, &name(presets::GAME), &name(presets::CHAT), &mic::name())?;
-        k.elsewhere.store(false, SeqCst); // the next look comes a second later
+        k.astray.lock().unwrap_or_else(|e| e.into_inner()).clear(); // the next look comes a second later
         Ok(())
     }
 
@@ -1114,7 +1128,11 @@ impl Sound {
                 outputs: s.outputs.into_iter().map(|(i, id)| (PARTS[i].1, id)).collect(),
                 underruns: s.underruns,
                 problem: self.problem.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-                elsewhere: self.keeper.as_ref().is_some_and(|k| k.elsewhere.load(SeqCst)),
+                astray: self
+                    .keeper
+                    .as_ref()
+                    .map(|k| k.astray.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                    .unwrap_or_default(),
             }
         })
     }
@@ -1198,7 +1216,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_default_device_beside_the_channels_is_elsewhere() {
+    fn default_devices_beside_the_channels_are_astray() {
         let d = |id: &str, name: &str, adapter: &str| device::Device {
             id: id.into(),
             name: name.into(),
@@ -1210,8 +1228,21 @@ mod tests {
             d("real", "Speakers", "Realtek"),
         ];
         assert!(all[0].is_virtual());
-        assert!(elsewhere(&all, "real") && !elsewhere(&all, "game") && !elsewhere(&all, "chat"));
-        assert!(!elsewhere(&all[1..], "real")); // no Game channel to switch to
+        let mics = [
+            d("mic", "SteelSeries Sonar - Microphone", "SteelSeries Sonar Virtual Audio Device"),
+            d("hand", "Microphone", "USB"),
+        ];
+        let look = |programs: &[&str], calls: &[&str], recording: &[&str]| {
+            let ids = |all: &[&str]| all.iter().map(|id| id.to_string()).collect();
+            astray(&all, &mics, &[ids(programs), ids(calls), ids(recording)])
+        };
+        assert!(look(&["game", "game"], &["chat"], &["mic", "mic", "mic"]).is_empty());
+        assert!(look(&["chat", "game"], &["game"], &["mic"]).is_empty()); // any channel will do
+        assert_eq!(look(&["real", "game"], &["chat"], &["mic"]), [presets::GAME]);
+        assert_eq!(look(&["game"], &["real"], &["mic", "hand"]), [presets::CHAT, presets::MIC]);
+        assert!(look(&[], &[], &[]).is_empty()); // no device at all
+        let real = [vec!["real".into()], vec!["real".into()], vec!["hand".into()]];
+        assert!(astray(&all[2..], &mics[1..], &real).is_empty()); // no channels to switch to
     }
 
     #[test]

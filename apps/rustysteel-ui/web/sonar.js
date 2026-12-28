@@ -68,14 +68,25 @@ $('defaults').onclick = async e => {
 };
 $('startup').onclick = startup;
 $('twice').append(square('close', 'Do not show this again', () => change(c => { c.general.gg_may_start = true; })));
-$('elsewhere').append(square('close', 'Do not show this again', () => change(c => { c.general.own_default = true; })));
+$('astray').prepend(icon('alert'));
+$('astray').append(square('close', 'Do not show this again', () => change(c => { c.general.own_default = true; })));
 
+/** The channels that the notice names now */
+let warned = '';
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
   const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? [`SteelSeries GG is running too, ${state.status.source.own ? 'and programs may end up on its channels.' : 'so you may hear an echo.'}`, 'Use only one of the two. Right click the icon of GG in the tray and choose Exit.'] : undefined;
   const none = !state.status.source.channels && !now?.output && missing();
   $('offer').hidden = s.enabled && !trouble && !none;
-  $('elsewhere').hidden = !s.enabled || !!trouble || !now?.elsewhere || state.config.general.own_default;
+  const astray = s.enabled && !trouble && !state.config.general.own_default ? now?.astray ?? [] : [];
+  $('astray').hidden = !astray.length;
+  const said = astray.join();
+  if (said !== warned) {
+    warned = said;
+    const what = new Intl.ListFormat('en').format(astray.map(n => ({ 1: 'programs', 3: 'calls', 2: 'the microphone' })[n]));
+    $('astray').querySelector('p').replaceChildren(make('strong', { textContent: `Windows uses another device for ${what}.` }), ` RustySteel cannot change that sound. The button makes ${new Intl.ListFormat('en').format(astray.map(named))} the default again.`);
+  }
+  for (const [n, x] of strips) x.astray.hidden = !astray.includes(n);
   $('twice').hidden = !s.enabled || state.status.sonar || !state.status.source.gg_starts || state.config.general.gg_may_start;
   $('switch').hidden = s.enabled || none;
   $('restore').hidden = !none?.label;
@@ -101,19 +112,22 @@ function strip(number) {
   s.show = v => { if (s.shown === +v) return; s.shown = +v; s.slider.value = v; s.value.textContent = v; s.meter.set(v / 100); };
   s.slider.oninput = () => { s.held = Date.now(); s.show(s.slider.value); send(s.slider.value / 100); };
   s.mute = square('sound', `Mute ${name}`, () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).catch(fail('Not changed')), 'square');
+  s.astray = square('alert', `${name} is not the default device of Windows. Set as default`, () => $('defaults').click(), 'square plain astray');
+  s.astray.hidden = true;
   const head = (label, onclick, name2) => make('header', {}, make('h2', { icon: symbol(number) }, name), square(name2, label, onclick));
   const front = [head(`${name} keys`, () => flip(true), 'settings'),
     make('button', { className: 'choice', icon: number ? undefined : 'device', onclick: e => number ? favourites(e.currentTarget, number) : output(e.currentTarget, 0) }, s.choice, icon('down')),
     make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.meter), s.slider),
     make('div', { className: 'level' }, s.mute, s.value),
     number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), number === 2 ? louder(s.apps) : s.apps].filter(Boolean);
+  front[0].prepend(s.astray);
   const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute, next_output: state.config.sound.next_output, previous_output: state.config.sound.previous_output };
   const field = (label, which) => make('label', {}, label, hotkey(`${name} ${label}`, () => keys()[which], (c, v) => { number ? c.sound[key(number)][which] = v : c.sound[which.endsWith('output') ? which : `master_${which}`] = v; }));
   const flip = on => {
     s.box.classList.toggle('turned', on);
     s.box.replaceChildren(...on ? [head('Back to the fader', () => flip(false), 'close'), make('div', { className: 'shortcuts' }, field('Volume up', 'up'), field('Volume down', 'down'), field('Mute', 'mute'), field('Next device', 'next_output'), field('Previous device', 'previous_output'),
       make('p', { className: 'dim', textContent: 'Works in games too. Click a field, then press the keys.' }))] : front);
-    s.box.querySelector('header button').focus();
+    s.box.querySelector('header button:not(.astray)').focus();
   };
   s.box = make('div', { className: 'strip' }, ...front);
   if (number) s.box.dataset.channel = key(number);

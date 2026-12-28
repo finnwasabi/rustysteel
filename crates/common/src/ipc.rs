@@ -427,9 +427,10 @@ pub struct Sound {
     pub underruns: u32,
     /// What went wrong when Sonar's effect was taken off
     pub problem: Option<String>,
-    /// Windows plays on a device that is not one of our channels, so programs go past us.
+    /// Channels that should be a default device of Windows and are not, so that programs go past us: Game for all programs,
+    /// Chat for calls and Mic for recording
     #[serde(default)]
-    pub elsewhere: bool,
+    pub astray: Vec<u32>,
     pub mic: Mic,
 }
 

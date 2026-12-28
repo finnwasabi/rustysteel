@@ -185,6 +185,8 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .notice { display: flex; align-items: center; gap: 24px; margin-bottom: 16px; padding: 12px 12px 12px 20px; border: 1px solid var(--edge); border-radius: 8px; }
 .notice p { flex: 1; color: var(--dim); text-wrap: pretty; }
 .notice strong { color: var(--ink); font-weight: 600; }
+.notice.bad { border-color: var(--bad); background: color-mix(in oklab, var(--bad) 8%, var(--panel)); }
+.notice.bad > .icon { flex: none; margin-right: -12px; color: var(--bad); }
 
 #gone { position: absolute; inset: 0; z-index: 2; align-content: center; background: var(--ground); }
 
@@ -209,9 +211,11 @@ section .head { display: flex; align-items: center; gap: 12px; }
 #addaux { height: auto; flex-direction: column; padding: 0 12px; border: 1px dashed var(--edge); border-left: 0; background: none; color: var(--dim); white-space: normal; font-size: 13px; line-height: 18px; }
 #addaux:hover { color: var(--ink); background: var(--panel); }
 .strip header { display: grid; grid-template-columns: 36px 1fr 36px; align-items: center; padding: 0 10px; border-bottom: 1px solid var(--line); }
+.strip header > * { grid-row: 1; }
 .strip header h2 { grid-column: 2; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--c); }
-.strip header button { color: var(--dim); }
+.strip header button { grid-column: 3; color: var(--dim); }
 .strip header button:hover { color: var(--ink); }
+.strip header .astray, .strip header .astray:hover { grid-column: 1; color: var(--bad); }
 .strip header h2 .icon { width: 22px; height: 22px; }
 .strip .choice { width: 100%; height: 100%; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
 .strip .level + .choice { border-top: 1px solid var(--line); border-bottom: 0; font-size: 13px; }
@@ -535,6 +539,8 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 }
 @media (max-width: 1080px) {
   .strip header { grid-template-columns: 0 1fr 36px; padding: 0 6px 0 12px; }
+  .strip header:has(.astray:not([hidden])) { grid-template-columns: 32px 1fr 36px; padding-left: 4px; }
+  .strip header .astray:not([hidden]) + h2 .icon { display: none; }
   .strip header h2 { justify-content: flex-start; gap: 8px; }
   .strip .choice { padding: 0 10px; }
   .strip .choice .icon:first-child { display: none; }

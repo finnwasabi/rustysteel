@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
+### Changed
+- **A red warning when Windows uses another device** than Game, Chat or Mic. Until now the Audio page only looked at the device for programs. It now looks at calls and the microphone too, names what goes past RustySteel, and marks the channel with a red sign. One click makes them the default again.
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

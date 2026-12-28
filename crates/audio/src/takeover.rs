@@ -239,6 +239,12 @@ impl Policy {
     }
 }
 
+/// The default devices of Windows: for programs, for calls and for recording. COM must be ready on this thread.
+pub fn chosen() -> [Vec<String>; 3] {
+    let (calls, programs): (Vec<_>, Vec<_>) = defaults(eRender).into_iter().partition(|d| d.0 == eCommunications);
+    [programs, calls, defaults(eCapture)].map(|all| all.into_iter().map(|d| d.1).collect())
+}
+
 pub(crate) fn defaults(flow: EDataFlow) -> Vec<(ERole, String)> {
     // SAFETY: plain COM calls. The id string is ours to free.
     unsafe {
