@@ -110,7 +110,7 @@ export const update = once(async () => {
   const yes = await dialog('', close => [make('h2', { textContent: `Install RustySteel ${version}?` }),
     make('p', { textContent: `RustySteel closes and starts again, which takes a few seconds. ${game ? 'A game is being recorded, and the moments in memory would be lost.' : 'Your sound pauses for that time.'}` }),
     make('div', { className: 'buttons' }, make('button', { className: 'plain first', textContent: 'What is new', onclick: news }), make('button', { textContent: 'Later', onclick: () => close() }),
-      make('button', { className: 'main', textContent: 'Install', onclick: () => close(true) }))]);
+      make('button', { className: 'main', textContent: 'Install', autofocus: true, onclick: () => close(true) }))]);
   if (yes) await ask({ type: 'install_update' }).then(() => toast('Installing the update', 'RustySteel closes in a moment and comes back by itself.'), fail('Not installed'));
 });
 export const look = () => tell('check_update', 'Could not look for updates');

@@ -22,7 +22,7 @@ export const find = () => {
     const face = svg('svg', { viewBox: '0 0 64 64' });
     face.append(svg('path', { d: HEAD }));
     const dots = ROUND.map(([a]) => make('i', { css: { left: `${50 - Math.sin(a * Math.PI / 180) * 42}%`, top: `${50 - Math.cos(a * Math.PI / 180) * 42}%` } }));
-    ring.append(face, ...dots);
+    ring.append(face, ...dots, where);
     const light = i => { dots.forEach((d, k) => d.classList.toggle('heard', k === i)); where.textContent = ROUND[i]?.[1] ?? ''; };
     /// Answers true when it was heard to its end.
     const play = async (head, button) => {
@@ -72,6 +72,6 @@ export const find = () => {
       make('p', { textContent: 'Your ears tell front from behind by their shape, and no two people have the same. RustySteel comes with 20 measured pairs. Compare a few of them, and keep the one that is closest to yours.' }),
       make('p', { textContent: 'Put on your headphones and sit still. It takes about a minute.' }),
       make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Start', autofocus: true, onclick: () => compare(0) })));
-    return [square('close', 'Close', () => close(), 'square plain out'), make('div', { className: 'around' }, ring, where), body];
+    return [square('close', 'Close', () => close(), 'square plain out'), ring, body];
   }).then(done => { hush(); return done; });
 };

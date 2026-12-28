@@ -12,6 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Changed
 - The measured ears are called Standard and Fit 2 to Fit 20 instead of D1 and H20. Your choice stays.
 - The page says when to leave Spatial audio off: in games that have their own 3D sound.
+- Dialogs have the same space on every side, and their lists, switches and buttons end on one line.
 
 ## [0.9.1] - 2026-12-28
 
