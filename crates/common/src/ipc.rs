@@ -339,6 +339,9 @@ pub struct Source {
     pub channels: bool,
     /// SteelSeries GG is installed.
     pub gg: bool,
+    /// SteelSeries GG starts with Windows.
+    #[serde(default)]
+    pub gg_starts: bool,
     /// There are presets of Sonar to import. They outlive an uninstall of GG.
     pub presets: bool,
     /// This program has a copy of Sonar's driver.

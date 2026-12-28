@@ -1,7 +1,7 @@
 // Settings that have no better place.
-import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
-import { missing, own, unmake, updates } from './setup.js';
+import { missing, own, startup, unmake, updates, ways, WHY } from './setup.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
 export async function show() {
@@ -21,26 +21,33 @@ export const ordered = (all, wanted = state.config.sound.outputs) => {
 /// Puts a device first, or all of them in a new order. Devices that are unplugged keep their place behind.
 const put = (key, ids) => change(c => { c.sound[key] = [...ids, ...c.sound[key].filter(o => !ids.includes(o))]; });
 export const prefer = (...ids) => put('outputs', ids);
+const bringAll = async () => {
+  const r = await ask({ type: 'import_sonar' });
+  forget();
+  dispatchEvent(new Event('presets'));
+  return r;
+};
 export const importSonar = once(async () => {
   try {
-    const r = await ask({ type: 'import_sonar' });
-    forget();
+    const r = await bringAll();
     toast(`${r.presets} new presets`, [r.profiles && `${r.profiles} game profiles came along.`, r.skipped.length && `${r.skipped.length} presets could not be read.`, !r.presets && 'Everything was here already.'].filter(Boolean).join(' '));
-    dispatchEvent(new Event('presets'));
   } catch (e) { fail('Not imported')(e); }
 });
 /// Shown once, on the first start.
 export const welcome = () => dialog('welcome', close => {
   const s = state.status.source, lack = !s.channels && !state.status.sonar && missing();
-  const more = !lack ? [] : [[lack.label, lack.action, lack.main], [lack.other, lack.instead]].filter(b => b[0]).map(([textContent, action, main]) => make('button', { className: main ? 'main' : '', textContent, onclick: () => { close(); action(); } }));
-  const bring = make('button', { textContent: 'Import', onclick: async () => { bring.disabled = true; await importSonar(); bring.textContent = 'Done'; } });
+  const help = lack && !lack.open && lack.label && make('button', { className: lack.main ? 'main' : '', textContent: lack.label, onclick: () => { close(); lack.action(); } });
+  // Copying changes nothing in GG, so nobody has to be asked.
+  const copied = make('p', { textContent: 'Copying yours from SteelSeries GG.' });
+  if (s.presets) bringAll().then(r => { copied.textContent = `${r.presets ? `${r.presets} presets copied` : 'All presets are here'}${r.profiles ? `, and ${r.profiles} game profiles` : ''}. SteelSeries GG keeps its own.`; },
+    e => { copied.textContent = `Not copied: ${readable(e)}. You can try again in Settings.`; });
   return [make('h2', { textContent: 'Welcome to RustySteel' }), make('p', { textContent: 'A few things to set up. You find all of them in Settings later.' }),
     make('div', { className: 'rows' },
-      ...s.presets ? [row('Presets and game profiles', 'Copies yours from SteelSeries GG. Its own stay as they are.', bring)] : [],
-      ...lack ? [row('Sound channels', lack.detail, make('div', { className: 'side' }, ...more))] : [],
+      ...s.presets ? [make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: 'Presets and game profiles' }), copied))] : [],
+      ...!lack ? [] : lack.open ? [make('div', { className: 'row tall' }, make('h3', { textContent: 'Sound channels' }), make('p', { textContent: WHY }), ways(close))] : [row('Sound channels', lack.detail, help || '')],
       row('Theme', '', segments('Theme', [['', 'Windows'], ['light', 'Light'], ['dark', 'Dark']], state.config.general.theme, v => change(c => { c.general.theme = v; }))),
       row('Start with Windows', 'So the volume keys and clips always work.', toggle('Start with Windows', state.config.general.start_with_windows, v => change(c => { c.general.start_with_windows = v; })))),
-    make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. ${state.status.sonar ? 'Your sound stays with SteelSeries Sonar until you switch it over on the Audio page.' : lack ? 'That works without the channels, too.' : 'Switch the sound channels on when you like, on the Audio page.'}` }),
+    make('p', { textContent: `${state.config.capture.save_hotkey ? `${state.config.capture.save_hotkey.replaceAll('+', ' + ')} saves` : 'Choose a key in Settings, and it saves'} the last ${state.config.capture.clip_seconds} seconds of your game. ${state.status.sonar ? 'Your sound stays with SteelSeries Sonar until you switch it over on the Audio page. Then quit SteelSeries GG, because only one of the two can handle it.' : lack ? 'That works without the channels, too.' : 'Switch the sound channels on when you like, on the Audio page.'}` }),
     make('div', { className: 'buttons' }, make('button', { className: 'main', textContent: 'Get started', onclick: () => close() }))];
 }).then(() => change(c => { c.general.welcomed = true; }));
 export const sound = once(async on => {
@@ -49,10 +56,13 @@ export const sound = once(async on => {
     await refresh();
     const sonar = state.status.sonar;
     if (!await question({ title: 'Switch your sound to RustySteel?', action: sonar ? 'I have quit it' : 'Switch',
-      detail: sonar ? 'SteelSeries GG is still running. Right click its icon in the tray and choose Exit, then come back here.' : 'Channels, presets and volumes stay as they are. You can switch back here at any time.' })) return;
+      detail: sonar ? 'Only one of the two can handle your sound. SteelSeries GG is still running: right click its icon in the tray and choose Exit, then come back here.'
+        : 'Channels, presets and volumes stay as they are. RustySteel starts with Windows from now on, so that they always play. You can switch back here at any time.' })) return;
     if (!sonar) break;
   }
-  await change(c => { c.sound.enabled = on; });
+  await change(c => { c.sound.enabled = on; if (on) c.general.start_with_windows = true; });
+  if (on && state.status.source.gg_starts && !state.config.general.gg_may_start && await question({ title: 'Stop SteelSeries GG from starting with Windows?', action: 'Open startup apps',
+    detail: 'Otherwise both handle your sound after the next restart. Windows shows a list of startup apps: switch SteelSeries GG off there. It stays installed, and you can still open it.' })) startup();
 });
 
 export const row = (title, detail, control) => make('div', { className: 'row' }, make('div', {}, make('h3', { textContent: title }), detail && make('p', { textContent: detail })), control);

@@ -3,7 +3,7 @@ import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, 
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
-import { missing } from './setup.js';
+import { missing, startup } from './setup.js';
 import { check, voice } from './voice.js';
 import { changer, studio } from './changer.js';
 import { meter } from './meter.js';
@@ -65,14 +65,17 @@ $('defaults').onclick = async e => {
   try { await ask({ type: 'set_defaults' }); await refresh(); } catch (e) { fail('Default devices not changed')(e); }
   b.disabled = false;
 };
+$('startup').onclick = startup;
+$('twice').append(square('close', 'Do not show this again', () => change(c => { c.general.gg_may_start = true; })));
 $('elsewhere').append(square('close', 'Do not show this again', () => change(c => { c.general.own_default = true; })));
 
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
-  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? ['SteelSeries GG is running too, so you may hear an echo.', 'Right click its icon in the tray and choose Exit. Turn off its start with Windows as well.'] : undefined;
+  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? [`SteelSeries GG is running too, ${state.status.source.own ? 'and programs may end up on its channels.' : 'so you may hear an echo.'}`, 'Use only one of the two. Right click the icon of GG in the tray and choose Exit.'] : undefined;
   const none = !state.status.source.channels && !now?.output && missing();
   $('offer').hidden = s.enabled && !trouble && !none;
   $('elsewhere').hidden = !s.enabled || !!trouble || !now?.elsewhere || state.config.general.own_default;
+  $('twice').hidden = !s.enabled || state.status.sonar || !state.status.source.gg_starts || state.config.general.gg_may_start;
   $('switch').hidden = s.enabled || none;
   $('restore').hidden = !none?.label;
   $('instead').hidden = !none?.other;

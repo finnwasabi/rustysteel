@@ -1,6 +1,6 @@
 //! Gets SteelSeries GG for people who never had it, because the driver of the channels comes with it. The installer is the one of
 //! SteelSeries, from their own site, and the user goes through it. Nothing of it is part of this program.
-use crate::web;
+use crate::{autostart, web};
 use rustysteel_common::log;
 use std::{
     fs, io,
@@ -19,6 +19,7 @@ use windows::{
             },
         },
         Storage::FileSystem::FILE_SHARE_READ,
+        System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RRF_RT_REG_SZ},
         UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     },
 };
@@ -32,6 +33,24 @@ const LARGEST: u64 = 2 << 30;
 pub fn installed() -> bool {
     let programs = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default());
     programs.join(r"SteelSeries\GG\SteelSeriesGG.exe").is_file()
+}
+
+/// Whether GG starts with Windows. Its own switch removes the value, and Task Manager leaves a note next to it.
+pub fn starts() -> bool {
+    let name = w!("SteelSeriesGG");
+    let mut note = [0u8; 12];
+    let mut size = note.len() as u32;
+    // SAFETY: the buffer and its size belong together, and the names are static.
+    unsafe {
+        let run = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        if RegGetValueW(HKEY_LOCAL_MACHINE, run, name, RRF_RT_REG_SZ, None, None, None).is_err() {
+            return false;
+        }
+        let approved = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+        let to = Some(note.as_mut_ptr().cast());
+        let r = RegGetValueW(HKEY_LOCAL_MACHINE, approved, name, RRF_RT_REG_BINARY, None, to, Some(&mut size));
+        r.is_err() || !autostart::switched_off(&note[..size as usize])
+    }
 }
 
 /// Who has signed a program, when Windows trusts the signature. `file` is open, so that nobody can swap it meanwhile.

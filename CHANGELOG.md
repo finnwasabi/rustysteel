@@ -4,6 +4,16 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-28
+
+### Added
+- **Steam or SteelSeries GG, side by side.** A PC with neither sees both ways to get the sound driver, what each one costs and brings, and which one is recommended. With Steam alone the channels are one button away, and GG stays a choice for its presets. Who has GG, or had it, is not asked at all.
+- **One program for your sound.** RustySteel says so when SteelSeries GG runs next to it, also while its window is closed, and tells you when GG still starts with Windows. A button opens the list of startup apps.
+
+### Changed
+- The presets of SteelSeries GG are copied on the first start without a question. GG keeps its own. When RustySteel has fetched GG for you, they come along, too.
+- RustySteel starts with Windows as soon as it handles your sound. You can switch that off in Settings.
+
 ## [0.8.0] - 2026-12-28
 
 SteelSeries GG is not needed any more.

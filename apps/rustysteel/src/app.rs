@@ -136,6 +136,26 @@ fn how_to_save(c: &config::Capture) -> String {
     }
 }
 
+/// Watches for Sonar next to our own sound, and says so once each time.
+#[derive(Default)]
+struct Both {
+    looked: Option<Instant>,
+    told: bool,
+}
+
+impl Both {
+    /// Going through all processes is worth it only now and then.
+    fn due(&self, now: Instant) -> bool {
+        self.looked.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(30))
+    }
+
+    fn news(&mut self, twice: bool) -> bool {
+        self.looked = Some(Instant::now());
+        let before = std::mem::replace(&mut self.told, twice);
+        twice && !before
+    }
+}
+
 impl App {
     pub fn new(dir: PathBuf, config: Config, problem: Option<String>) -> Self {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
@@ -866,6 +886,7 @@ impl App {
             source: Source {
                 channels: plays || crate::sound::channels(),
                 gg: gg::installed(),
+                gg_starts: gg::starts(),
                 presets: presets::sonar_database().is_file(),
                 copy: driver::kept(&self.dir),
                 steam: cables::possible(),
@@ -930,6 +951,7 @@ impl App {
         named("updates", move || {
             gg::tidy();
             let mut copied = Instant::now();
+            let mut both = Both::default();
             // Signing in is busy enough.
             let mut next = Instant::now() + Duration::from_secs(90);
             while !self.stopping.load(SeqCst) {
@@ -939,6 +961,16 @@ impl App {
                     copied = Instant::now();
                     if gg::installed() && !driver::kept(&self.dir) && driver::keep(&self.dir).unwrap_or(false) {
                         log!("kept a copy of the driver of the channels");
+                    }
+                }
+                if !test && both.due(Instant::now()) && !self.plays() {
+                    let twice = self.config().sound.enabled && switcher::sonar_runs();
+                    if both.news(twice) {
+                        let (title, detail) = (
+                            "SteelSeries GG is running, too".into(),
+                            "Quit one of them, or both handle your sound".into(),
+                        );
+                        overlay::show(Note::Clip { title, detail, good: false }, &self.config().general);
                     }
                 }
                 let asked = self.look_now.swap(false, SeqCst);
@@ -1370,6 +1402,16 @@ impl App {
 mod tests {
     use super::*;
     use config::Capture;
+
+    #[test]
+    fn two_programs_are_news_only_once() {
+        let mut b = Both::default();
+        assert!(b.due(Instant::now()));
+        assert!(!b.news(false));
+        assert!(b.news(true) && !b.news(true));
+        assert!(!b.due(Instant::now()));
+        assert!(!b.news(false) && b.news(true), "GG was closed, and is back");
+    }
 
     #[test]
     fn what_happened_is_noted_for_every_clip() {

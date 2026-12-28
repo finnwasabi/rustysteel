@@ -134,9 +134,16 @@ input:is([type=range], [type=checkbox]):disabled { opacity: .4; }
 .pop > button .icon:last-child:not(:first-child) { margin-left: auto; }
 .pop > hr { margin: 6px 4px; border: 0; border-top: 1px solid var(--line); }
 dialog { width: 440px; padding: 24px; margin: auto; }
-dialog.welcome { width: 560px; }
+dialog.welcome, dialog.choice { width: 640px; }
 .welcome .rows { margin-top: 16px; }
 .welcome .row { padding: 12px 0; }
+.ways { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr auto; margin-top: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.ways section { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 12px; padding: 16px 20px 20px; }
+.ways section + section { border-left: 1px solid var(--line); }
+.ways h3 { display: flex; align-items: center; gap: 10px; }
+.ways h3 span { padding: 0 8px; border-radius: 5px; background: var(--ink); color: var(--paper); font-size: 12px; font-weight: 500; line-height: 20px; }
+.ways ul { display: grid; align-content: start; gap: 6px; margin: 0; padding: 0; list-style: none; color: var(--dim); font-size: 13px; line-height: 18px; }
+.ways li { text-wrap: pretty; }
 dialog .row p { margin: 0; }
 dialog::backdrop { background: light-dark(#0006, #000a); }
 dialog p { margin-top: 8px; color: var(--dim); text-wrap: pretty; }

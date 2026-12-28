@@ -73,7 +73,7 @@ fn refused() -> bool {
 }
 
 /// Windows does not document this value. The first byte is odd when the program is off, and a date follows.
-fn switched_off(data: &[u8]) -> bool {
+pub fn switched_off(data: &[u8]) -> bool {
     data.first().is_some_and(|b| b % 2 == 1)
 }
 

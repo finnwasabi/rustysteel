@@ -33,6 +33,8 @@ pub struct General {
     pub welcomed: bool,
     /// The user does not want to hear that Windows plays on another device than our channels
     pub own_default: bool,
+    /// The user wants SteelSeries GG to start with Windows, too
+    pub gg_may_start: bool,
     /// Look for new versions once a day, and download them while no game runs
     pub updates: bool,
 }
@@ -45,6 +47,7 @@ impl Default for General {
             panel: String::new(),
             welcomed: false,
             own_default: false,
+            gg_may_start: false,
             updates: true,
         }
     }
