@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Changed
+- Pages slide gently into view, mixer shortcuts fade in, and button presses and dialog backgrounds change more smoothly.
+
 ## [0.12.0] - 2026-12-28
 
 ### Changed
