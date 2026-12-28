@@ -534,7 +534,7 @@ impl Stuck {
 }
 
 /// What is missing after Windows made `done` dB out of the slider at `at`. For Sonar half the way is half the signal.
-fn missing_gain(at: f32, done: f32) -> f32 {
+pub(crate) fn missing_gain(at: f32, done: f32) -> f32 {
     if at <= 0.0 {
         return 0.0;
     }

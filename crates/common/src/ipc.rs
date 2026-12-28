@@ -395,7 +395,7 @@ pub struct Strip {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppEntry {
-    /// 0 for a program on a real device
+    /// 0 for a program on a real device, 9 when it is there to go past the mixer
     pub channel: u32,
     pub name: String,
     /// File name in small letters

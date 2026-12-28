@@ -14,6 +14,9 @@ use std::{
     io,
 };
 
+/// Instead of a channel: on the device that the Game channel plays on, past the mixer. As loud as the Game slider says.
+pub const DIRECT: u32 = 9;
+
 /// Parts of Windows, SteelSeries GG and this app, which nobody wants to move
 const LEFT_OUT: [&str; 17] = [
     "audiodg.exe",
@@ -51,7 +54,7 @@ fn place(playing: &[u32], told: Option<u32>, default: u32) -> u32 {
 }
 
 /// Every program that is connected to a device, once, with its channel. 0 stands for all real devices.
-pub fn apps() -> io::Result<Response> {
+pub fn apps(routes: &BTreeMap<String, u32>) -> io::Result<Response> {
     #[derive(Default)]
     struct Found {
         name: String,
@@ -82,7 +85,10 @@ pub fn apps() -> io::Result<Response> {
     }
     let default = device::default().map_or(0, |id| number(&id));
     let entry = |(exe, f): (String, Found)| AppEntry {
-        channel: place(&f.playing, f.told, default),
+        channel: match place(&f.playing, f.told, default) {
+            0 if routes.get(&exe) == Some(&DIRECT) => DIRECT,
+            c => c,
+        },
         name: f.name,
         active: !f.playing.is_empty(),
         stubborn: STUBBORN.contains(&exe.as_str()),
@@ -127,13 +133,18 @@ fn send(router: &Router, exe: &str, device: Option<&str>) -> usize {
 }
 
 /// Puts a program on a channel, or with 0 on the default device of Windows.
-pub fn route(exe: &str, channel: u32) -> io::Result<()> {
+/// `output` is where `DIRECT` leads.
+pub fn route(exe: &str, channel: u32, output: Option<&str>) -> io::Result<()> {
     if channel == presets::MIC {
         // Its sound would go out through the microphone.
         return Err(io::Error::other("programs cannot play on the microphone"));
     }
     let _com = Com::new()?;
-    let device = if channel == 0 { None } else { Some(sound::endpoint(channel)?) };
+    let device = match channel {
+        0 => None,
+        DIRECT => Some(output.ok_or_else(|| io::Error::other("there is no output device"))?.to_string()),
+        _ => Some(sound::endpoint(channel)?),
+    };
     let moved = send(&Router::new()?, exe, device.as_deref());
     log!("{exe}: channel {channel}, {moved} processes");
     if moved == 0 && channel == 0 {
@@ -186,7 +197,7 @@ impl Keeper {
     }
 
     /// COM must be ready on this thread.
-    pub fn look(&mut self, routes: &BTreeMap<String, u32>) {
+    pub fn look(&mut self, routes: &BTreeMap<String, u32>, output: Option<String>) {
         if routes.is_empty() {
             return;
         }
@@ -200,6 +211,10 @@ impl Keeper {
         // Without the devices of now, the next look tries again.
         if here.is_empty() || self.find().is_err() {
             return;
+        }
+        match output {
+            Some(o) => _ = self.ends.insert(DIRECT, o),
+            None => _ = self.ends.remove(&DIRECT),
         }
         for (pid, channel) in here {
             let Some(path) = programs::path(pid) else { continue };

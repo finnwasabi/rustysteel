@@ -31,6 +31,7 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 
 **Sound**
 - Separate channels for Game, Chat, Media and Aux, each with its own volume, preset and output device. Drag an app onto another channel and it moves.
+- **No delay** for games that need it: a game can play straight on your headphones, past the mixer. Its slider and its sound in clips still work, the equaliser does not.
 - A 10 band equaliser, virtual surround for headphones and speakers, smart volume, ChatMix.
 - Presets that follow the game you play. Hotkeys, and a volume panel on the screen.
 - When headphones are unplugged, the sound moves on to the next device.
@@ -176,6 +177,7 @@ Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả 
 
 **Âm thanh**
 - Game, Chat, Media và Aux mỗi thứ một kênh, có âm lượng, preset và tai nghe hay loa riêng. Muốn app nào sang kênh khác thì kéo qua.
+- Game nào cần **không trễ** thì cho phát thẳng ra tai nghe, bỏ qua bộ trộn. Thanh âm lượng và tiếng trong clip vẫn chạy, chỉ EQ là không.
 - EQ 10 băng, giả lập surround cho cả tai nghe lẫn loa, smart volume, ChatMix.
 - Vào game nào tự đổi sang preset của game đó. Có phím tắt, chỉnh âm lượng thì hiện ngay trên màn hình.
 - Rút tai nghe ra, tiếng tự nhảy sang thiết bị kế tiếp.

@@ -173,6 +173,8 @@ async function labels() {
 // Programs, as chips that can be dragged to another channel or moved with a menu
 
 let shown, dragging = false;
+/** Not a channel: straight to the device of the Game channel, as loud as its slider says */
+const DIRECT = 9;
 function chips(apps) {
   const now = JSON.stringify([apps, state.config.sound.master_up, state.config.sound.master_down, [...strips.keys()]]);
   // The menu of a chip would lose its place.
@@ -180,7 +182,7 @@ function chips(apps) {
   shown = now;
   const s = state.config.sound, held = document.activeElement?.dataset.exe;
   for (const [n, x] of strips) {
-    const mine = apps.filter(a => a.channel === n);
+    const mine = apps.filter(a => a.channel === n || n === 1 && a.channel === DIRECT);
     x.apps.replaceChildren(...!n && (s.master_up || s.master_down) ? [make('h3', { textContent: 'Volume keys' }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
       ...n || mine.length ? [make('h3', { textContent: n ? 'Apps' : 'Not on a channel' })] : [],
       mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? 'Nothing records' : 'Nothing plays here' }) : '');
@@ -191,14 +193,15 @@ async function route(app, n) {
   if (app.channel === n) return;
   try {
     await ask({ type: 'route_app', exe: app.exe, channel: n });
-    if (app.stubborn && n) toast(`${app.name} may stay where it is`, `It can have a device of its own. If it does not move, set the output device in ${app.name} to its default.`);
+    if (n === DIRECT) toast(`${app.name} plays without delay`, 'It goes straight to your speakers or headphones. The Game slider still works, but the equaliser and Spatial audio do not.');
+    if (app.stubborn && n && n !== DIRECT) toast(`${app.name} may stay where it is`, `It can have a device of its own. If it does not move, set the output device in ${app.name} to its default.`);
   } catch (e) { fail(`${app.name} not moved`)(e); }
   await refresh();
 }
 // Which microphone a program uses is its own setting, so this one stays where it is.
 const recorder = app => make('span', { className: `chip${app.active ? ' on' : ''}`, title: `${app.name}, ${app.active ? 'recording now' : 'quiet'}` }, text('cut', app.name));
 function chip(app) {
-  const b = make('button', { data: { exe: app.exe }, className: `chip${app.active ? ' on' : ''}`, ariaLabel: `${app.name}, ${app.active ? 'playing now' : 'quiet'}, move to another channel`, title: `${app.name}. Drag it to another channel, or click.` }, text('cut', app.name));
+  const b = make('button', { data: { exe: app.exe }, className: `chip${app.active ? ' on' : ''}`, ariaLabel: `${app.name}, ${app.active ? 'playing now' : 'quiet'}, move to another channel`, title: `${app.name}${app.channel === DIRECT ? ' plays without delay, past the equaliser' : ''}. Drag it to another channel, or click.`, icon: app.channel === DIRECT ? 'fast' : undefined }, text('cut', app.name));
   const under = e => [...strips].find(([n, x]) => { if (n === 2) return false; const r = x.box.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; });
   let from, ghost, moved = false;
   const mark = to => { for (const [, x] of strips) x.box.classList.toggle('target', x === to); };
@@ -221,6 +224,7 @@ function chip(app) {
   b.onclick = () => {
     if (moved) { moved = false; return; }
     menu(b, [...[...strips.keys()].filter(n => n && n !== 2).map(n => [`Move to ${named(n)}`, symbol(n), () => route(app, n), { checked: app.channel === n }]),
+      ['Game, no delay', 'fast', () => route(app, DIRECT), { checked: app.channel === DIRECT }],
       null, ['Windows default device', 'device', () => route(app, 0), { checked: !app.channel }]], 'start');
   };
   return b;

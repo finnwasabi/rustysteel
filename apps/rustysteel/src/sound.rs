@@ -161,7 +161,7 @@ pub fn import(dir: &Path) -> std::io::Result<presets::Imported> {
 }
 
 /// Linear gain of everything. The master slider is not in here, because it moves the channels.
-fn master(s: &config::Sound) -> f32 {
+pub fn master(s: &config::Sound) -> f32 {
     if s.master_muted {
         return 0.0;
     }
@@ -229,7 +229,7 @@ fn curve(data: &serde_json::Value, points: usize) -> io::Result<Vec<f64>> {
 }
 
 /// Linear gain of a channel: moving the slider to one side turns the other one down.
-fn chat_mix(mix: f32, channel: u32) -> f64 {
+pub fn chat_mix(mix: f32, channel: u32) -> f64 {
     let away = match channel {
         presets::GAME => mix,
         presets::CHAT => -mix,
@@ -641,6 +641,13 @@ impl Sound {
         }
     }
 
+    /// Device that the Game channel plays on, while we play the channels
+    pub fn game_output(&self) -> Option<String> {
+        let s = self.engine.as_ref()?.stats();
+        let game = PARTS.iter().position(|p| p.1 == presets::GAME)?;
+        s.outputs.into_iter().find(|(i, _)| *i == game).map(|(_, id)| id).or(s.output)
+    }
+
     /// Frees sounds that have ended.
     pub fn tidy(&self) {
         self.board.tidy();
@@ -983,7 +990,8 @@ impl Sound {
         Ok(device::set_mute(&endpoint(channel)?, muted)?)
     }
 
-    pub fn mixer(&self, config: &config::Sound, gauges: &mut Gauges) -> io::Result<Response> {
+    /// `direct` is the loudest sample of the programs that go past the mixer.
+    pub fn mixer(&self, config: &config::Sound, gauges: &mut Gauges, direct: f32) -> io::Result<Response> {
         gauges.look()?;
         let peaks = self.engine.as_ref().map(Engine::peaks).unwrap_or_default();
         let peak = |i: usize| peaks.get(i).copied().unwrap_or_default();
@@ -1007,7 +1015,8 @@ impl Sound {
             let sides = if let Some(m) = self.mic.as_ref().filter(|_| *channel == presets::MIC) {
                 [m.peak(); 2]
             } else if self.engine.is_some() {
-                peak(i + 1)
+                let direct = if *channel == presets::GAME { direct } else { 0.0 };
+                peak(i + 1).map(|p| p.max(direct))
             } else {
                 [gauge.peak().unwrap_or_default(); 2]
             };

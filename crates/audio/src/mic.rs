@@ -106,6 +106,10 @@ struct Shared {
     raw: AtomicBool,
     /// f32 bits: what the slider of the virtual microphone does to the sound, see `Volume`
     gain: AtomicU32,
+    /// An app records
+    recorded: AtomicBool,
+    /// One has started to. Its end of the driver lags 25 ms behind when ours was running already, until we start anew.
+    rewire: AtomicBool,
     /// Place in `PIECES`
     pace: AtomicUsize,
     recording: AtomicBool,
@@ -291,22 +295,25 @@ impl Setup {
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
         let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);
-        if !used {
-            let programs = match known {
-                Some(k) => k,
-                None => {
-                    let id = ends(&device::inputs().map_err(text)?).ok_or("the virtual microphone is not there")?;
-                    known.insert(Programs::watched(&id).map_err(text)?)
-                }
-            };
-            // An error means that it has gone, so look for it again next time.
-            let apps = programs.list().map_err(|e| {
-                *known = None;
-                text(e)
-            })?;
-            if !apps.iter().any(|(pid, active)| *active && *pid != me) {
-                return Ok(None);
+        let programs = match known {
+            Some(k) => k,
+            None => {
+                let id = ends(&device::inputs().map_err(text)?).ok_or("the virtual microphone is not there")?;
+                known.insert(Programs::watched(&id).map_err(text)?)
             }
+        };
+        // An error means that it has gone, so look for it again next time.
+        let apps = programs.list().map_err(|e| {
+            *known = None;
+            text(e)
+        })?;
+        let recorded = apps.iter().any(|(pid, active)| *active && *pid != me);
+        if recorded && !shared.recorded.swap(recorded, Relaxed) {
+            shared.rewire.store(true, Relaxed);
+        }
+        shared.recorded.store(recorded, Relaxed);
+        if !used && !recorded {
+            return Ok(None);
         }
         let inputs = device::inputs().map_err(text)?;
         let outputs = device::list().map_err(text)?;
@@ -770,6 +777,7 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let Some(plan) = plan else { return Ok(()) };
     let mut chain = Chain::new(&plan);
     let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref(), setup.raw)?;
+    shared.rewire.store(false, Relaxed);
     // SAFETY: plain call. The event is declared before the player and so goes after it.
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
     let Wire {
@@ -848,13 +856,16 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
             if missed == TOO_LATE && shared.pace.load(Relaxed) + 1 < PIECES.len() {
                 log!("microphone: this PC is too busy for pieces of {} ms", period.as_millis());
                 shared.pace.fetch_add(1, Relaxed);
-                drop(wire); // it can only be there once
-                Wire { player: wire, period, size } = Wire::open(shared, setup, &event)?;
-                wire.start()?;
-                piece.resize(size.max(LEAD), 0.0);
-                (before, missed) = (Instant::now(), 0);
-                continue;
+                shared.rewire.store(true, Relaxed);
             }
+        }
+        if shared.rewire.swap(false, Relaxed) {
+            drop(wire); // it can only be there once
+            Wire { player: wire, period, size } = Wire::open(shared, setup, &event)?;
+            wire.start()?;
+            piece.resize(size.max(LEAD), 0.0);
+            (before, missed) = (Instant::now(), 0);
+            continue;
         }
         if woke.elapsed() + Duration::from_micros(300) > period {
             shared.late.fetch_add(1, Relaxed);

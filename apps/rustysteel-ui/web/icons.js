@@ -40,6 +40,7 @@ const SHAPES = {
   next: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
   back: '<path d="M7 5.5v13"/><path class="f" d="M18 6v12l-8-6z"/>',
   forward: '<path d="M17 5.5v13"/><path class="f" d="M6 6v12l8-6z"/>',
+  fast: '<path class="f" d="M13.5 2.5L5 13.5h5.5l-1 8L19 10h-6z"/>',
   full: '<path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/>',
   light: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M18.7 5.3l-1.5 1.5M6.8 17.2l-1.5 1.5"/>',
   dark: '<path d="M20 14.3A8.3 8.3 0 0 1 9.7 4 8.3 8.3 0 1 0 20 14.3z"/>',

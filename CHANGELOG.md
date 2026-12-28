@@ -4,6 +4,15 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
+### Added
+- **Game, no delay.** Click a game on the Audio page and choose it: the game plays straight on your speakers or headphones, so RustySteel adds nothing to its delay. The Game slider and the mute button still work, and clips still have its sound. The equaliser and Spatial audio do not work for it. Many USB headsets have "Audio Home Theater Effects" of Windows, which add about 40 ms to every program that plays straight on them, more than the way through RustySteel takes. RustySteel notices that, tells you how to switch them off, and until then keeps the game on its channel.
+- **Skip the microphone effects of Windows**, in Settings. Your voice arrives sooner, but the noise that they take out stays in.
+
+### Changed
+- **The microphone has half the delay.** From a real USB microphone to an app we now measure 21 to 26 ms instead of 45, and 38 to 40 ms instead of 73 with noise removal. It stays without gaps while a game keeps the whole processor busy.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

@@ -2,6 +2,7 @@
 pub mod board;
 pub mod cables;
 pub mod device;
+pub mod direct;
 pub mod driver;
 pub mod engine;
 pub mod heirs;

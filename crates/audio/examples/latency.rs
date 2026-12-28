@@ -1,7 +1,8 @@
 //! Measures the way from a virtual channel to a real device: `latency <channel> <output id> <seconds> <file>`.
 //! Plays noise far below hearing (peak 0.0004) into the channel, records what the device plays, and writes both with
 //! their start times to files, for `tools/latency.py`. With `running` at the end it measures the program that plays the
-//! channels now, RustySteel or Sonar, instead of an engine of its own.
+//! channels now, RustySteel or Sonar, instead of an engine of its own. The channel `straight` is the real device itself, and
+//! `running raw` goes past the effects of Windows.
 use rustysteel_audio::{
     device::{self, Choice, Com},
     engine::{Channel, Engine},
@@ -12,11 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{Result, GUID, HSTRING},
+    core::{Interface, Result, GUID, HSTRING},
     Win32::{
         Media::Audio::{
-            IAudioCaptureClient, IAudioClient, IAudioClock, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+            AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2, IAudioClock, IAudioRenderClient, IMMDeviceEnumerator,
+            MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            AUDCLNT_STREAMOPTIONS_RAW, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
         },
         System::Com::{CoCreateInstance, CLSCTX_ALL},
     },
@@ -42,6 +44,14 @@ fn client(id: &str, flags: u32) -> Result<IAudioClient> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let c: IAudioClient = all.GetDevice(&HSTRING::from(id))?.Activate(CLSCTX_ALL, None)?;
+        if std::env::args().nth(6).is_some_and(|a| a == "raw") {
+            let raw = AudioClientProperties {
+                cbSize: size_of::<AudioClientProperties>() as u32,
+                Options: AUDCLNT_STREAMOPTIONS_RAW,
+                ..Default::default()
+            };
+            c.cast::<IAudioClient2>()?.SetClientProperties(&raw)?;
+        }
         c.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             flags | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -63,9 +73,15 @@ fn main() -> Result<()> {
     let _com = Com::new()?;
     let channel = device::list()?
         .into_iter()
-        .find(|d| d.is_virtual() && d.name == a[1])
+        .find(|d| {
+            if a[1] == "straight" {
+                d.id == a[2]
+            } else {
+                d.is_virtual() && d.name == a[1]
+            }
+        })
         .expect("no such channel");
-    let running = a.get(5).is_some_and(|m| m == "running");
+    let running = a.get(5).is_some_and(|m| m == "running") || a[1] == "straight";
     // RustySteel itself keeps the channels awake with silence.
     assert!(running || device::sessions(&channel.id)?.iter().all(|s| !s.1), "something plays there");
     let seconds: u64 = a[3].parse().unwrap();

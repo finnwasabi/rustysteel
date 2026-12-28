@@ -12,6 +12,7 @@ use crate::{
 use rustysteel_audio::{
     cables,
     device::{self, Com},
+    direct::{self, Direct},
     driver, presets, takeover,
 };
 use rustysteel_common::{
@@ -24,10 +25,13 @@ use std::{
     path::{Path, PathBuf},
     process::Child,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
-        Arc, Mutex, MutexGuard,
+        atomic::{
+            AtomicBool, AtomicU32, AtomicU64,
+            Ordering::{Relaxed, SeqCst},
+        },
+        Arc, Mutex, MutexGuard, OnceLock,
     },
-    thread::JoinHandle,
+    thread::{JoinHandle, Thread},
     time::{Duration, Instant},
 };
 
@@ -54,6 +58,9 @@ pub struct App {
     ui: Mutex<Option<Child>>,
     started: Instant,
     stopping: AtomicBool,
+    /// The thread of `follow_direct`, and the loudest sample that it saw, as f32 bits
+    direct: OnceLock<Thread>,
+    direct_peak: AtomicU32,
     restart_capture: AtomicBool,
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
@@ -180,6 +187,8 @@ impl App {
             ui: Mutex::new(None),
             started: Instant::now(),
             stopping: AtomicBool::new(false),
+            direct: OnceLock::new(),
+            direct_peak: AtomicU32::new(0),
             restart_capture: AtomicBool::new(false),
             capture_pid: AtomicU32::new(0),
             capture_restarts: AtomicU32::new(0),
@@ -472,6 +481,7 @@ impl App {
             return Err(std::io::Error::other("a program needs a name"));
         }
         let exe = exe.to_lowercase();
+        let was = self.config().sound.routes.get(&exe) == Some(&routes::DIRECT);
         let forget = |c: &mut Config| {
             c.sound.routes.remove(&exe);
             Ok(())
@@ -479,13 +489,97 @@ impl App {
         if channel == 0 {
             // Forgotten first, or it could be put back at once.
             self.update(forget)?;
-            return routes::route(&exe, 0);
+            if was {
+                self.leave_direct(&exe);
+            }
+            return routes::route(&exe, 0, None);
         }
-        routes::route(&exe, channel)?;
+        let output = lock(&self.sound).game_output();
+        if channel == routes::DIRECT && output.as_deref().is_some_and(direct::slowed) {
+            return Err(std::io::Error::other(
+                "Effects of Windows add about 40 ms on this device, so the game is faster through RustySteel. To change that, open the sound settings of Windows, choose the device, and switch Audio enhancements off.",
+            ));
+        }
+        routes::route(&exe, channel, output.as_deref())?;
+        if was && channel != routes::DIRECT {
+            self.leave_direct(&exe);
+        }
         self.update(|c| {
             c.sound.routes.insert(exe, channel);
             Ok(())
-        })
+        })?;
+        self.wake_direct();
+        Ok(())
+    }
+
+    /// Gives a program its full volume back, because the slider of its channel counts again.
+    fn leave_direct(&self, exe: &str) {
+        self.wake_direct();
+        let Some(output) = lock(&self.sound).game_output() else { return };
+        if let Err(e) = Com::new().and_then(|_com| direct::restore(&output, exe)) {
+            log!("{exe}: volume not restored: {e}");
+        }
+    }
+
+    /// Where `routes::DIRECT` leads now. On a device that is slower without RustySteel that is the Game channel after all.
+    fn direct_device(&self) -> Option<String> {
+        let output = lock(&self.sound).game_output()?;
+        if direct::slowed(&output) {
+            return Com::new().ok().and_then(|_com| crate::sound::endpoint(presets::GAME).ok());
+        }
+        Some(output)
+    }
+
+    fn wake_direct(&self) {
+        if let Some(t) = self.direct.get() {
+            t.unpark();
+        }
+    }
+
+    /// Keeps the programs that go past the mixer on the right device, and as loud as the Game slider says.
+    pub fn follow_direct(self: Arc<Self>) {
+        named("direct", move || {
+            let _ = self.direct.set(std::thread::current());
+            let com = Com::new();
+            let (mut now, mut said) = (None::<Direct>, String::new());
+            while com.is_ok() && !self.stopping.load(SeqCst) {
+                let config = self.config().sound;
+                let exes: Vec<_> = config.routes.iter().filter(|r| *r.1 == routes::DIRECT).map(|r| r.0.clone()).collect();
+                let output = if exes.is_empty() { None } else { lock(&self.sound).game_output() };
+                let Some(output) = output else {
+                    now = None;
+                    self.direct_peak.store(0, Relaxed);
+                    std::thread::park_timeout(Duration::from_secs(5));
+                    continue;
+                };
+                let looked = (|| -> std::io::Result<bool> {
+                    let old = now.as_ref().map(|d| d.device.clone());
+                    if now.as_ref().is_none_or(|d| d.device != output || d.exes != exes) {
+                        if old.is_some_and(|o| o != output) {
+                            let to = self.direct_device();
+                            for exe in &exes {
+                                let _ = routes::route(exe, routes::DIRECT, to.as_deref());
+                            }
+                        }
+                        now = Some(Direct::new(&output, &crate::sound::endpoint(presets::GAME)?, exes.clone())?);
+                    }
+                    let d = now.as_mut().expect("just made");
+                    let gain = crate::sound::master(&config) * crate::sound::chat_mix(config.chat_mix, presets::GAME) as f32;
+                    self.direct_peak.store(d.look(gain, config.take_over)?.to_bits(), Relaxed);
+                    Ok(!d.is_empty())
+                })();
+                let here = looked.unwrap_or_else(|e| {
+                    now = None;
+                    if e.to_string() != said {
+                        said = e.to_string();
+                        log!("programs past the mixer: {said}");
+                    }
+                    false
+                });
+                // Windows wakes this thread for everything but the meter.
+                std::thread::park_timeout(Duration::from_millis(if here { 50 } else { 2000 }));
+            }
+        });
     }
 
     fn add_channel(&self, channel: u32) -> std::io::Result<()> {
@@ -592,7 +686,12 @@ impl App {
                 // Windows keeps the choice too, this is only for programs that an update has moved. So there is no hurry.
                 let rarely = round % 5 == 0;
                 if com.is_ok() && rarely {
-                    keeper.look(&config.routes);
+                    let output = if config.routes.values().any(|c| *c == routes::DIRECT) {
+                        self.direct_device()
+                    } else {
+                        None
+                    };
+                    keeper.look(&config.routes, output);
                 }
                 round += 1;
                 let p = config.profiles;
@@ -1215,7 +1314,7 @@ impl App {
                 }
                 Request::Mixer => {
                     let config = self.config().sound;
-                    tell(lock(&self.sound).mixer(&config, &mut gauges))
+                    tell(lock(&self.sound).mixer(&config, &mut gauges, f32::from_bits(self.direct_peak.load(Relaxed))))
                 }
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
@@ -1240,7 +1339,7 @@ impl App {
                 Request::CopyPreset { id, name } => tell(lock(&self.sound).copy(&id, &name)),
                 Request::AddPreset { name, channel, data } => tell(lock(&self.sound).add(&name, channel, data)),
                 Request::DeletePreset { id } => done(self.delete_preset(&id)),
-                Request::Apps => tell(routes::apps()),
+                Request::Apps => tell(routes::apps(&self.config().sound.routes)),
                 Request::RouteApp { exe, channel } => done(self.route(&exe, channel)),
                 Request::AddChannel { channel } => done(self.add_channel(channel)),
                 Request::SetDefaults => done(lock(&self.sound).set_defaults()),

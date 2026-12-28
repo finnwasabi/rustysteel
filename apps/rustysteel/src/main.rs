@@ -194,6 +194,7 @@ fn main() {
     app.serve(server);
     app.apply_sound();
     app.clone().follow_games();
+    app.clone().follow_direct();
     app.clone().bring_moments();
     app.clone().follow_updates();
     if let Some(window) = updated {
