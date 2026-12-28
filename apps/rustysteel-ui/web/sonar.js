@@ -97,7 +97,7 @@ onRefresh(() => {
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels();
   // A game has brought another preset along, and changes must not go to the old one.
-  else if (!$('sonar').hidden && id !== undefined && id !== s[key(page)].preset) load().catch(fail('Preset not loaded'));
+  else if (!$('sonar').hidden && coming !== undefined && coming !== s[key(page)].preset) load().catch(fail('Preset not loaded'));
 });
 
 // Mixer
@@ -331,20 +331,27 @@ const panel = (title, on, keys, ...children) => {
   return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: title }), back, on), make('div', { className: 'body' }, ...children));
 };
 
+let loads = 0; // counts the loads, so that an older one that answers late changes nothing
+let coming; // the preset of the newest load, so that a refresh does not start it again while it is on its way or after it failed
+let held; // the page whose settings are in `data`
 async function load(fresh = false) {
-  const number = page;
+  const number = page, mine = ++loads;
+  const gone = () => page !== number || mine !== loads;
+  // The error of an older load is not about what is shown now.
+  const newest = e => { if (!gone()) throw e; };
   if (fresh) forget();
   if (!state.config) await refresh();
-  const all = await presets(number, fresh);
-  if (page !== number) return;
+  const all = await presets(number, fresh).catch(newest);
+  if (gone()) return;
+  const want = coming = state.config.sound[key(number)].preset;
+  // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
+  const r = all.some(p => p.id === want) ? await ask({ type: 'get_preset', id: want }).catch(newest) : undefined;
+  if (gone()) return;
   list = all;
-  id = state.config.sound[key(number)].preset;
+  id = want;
+  held = number;
   data = undefined;
-  if (list.some(p => p.id === id)) {
-    const r = await ask({ type: 'get_preset', id });
-    if (page !== number) return;
-    ({ data, curve, changed, original } = r);
-  }
+  if (r) ({ data, curve, changed, original } = r);
   draw();
 }
 const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail('Not changed'));
@@ -440,7 +447,8 @@ const save = latest(async ([to, value]) => {
   current.tile.replaceWith(fresh);
   current.tile = fresh;
 });
-const edited = () => save([id, structuredClone(data)]);
+// After a switch of the page, the controls of the channel before can stay for a moment. A change there is not saved.
+const edited = () => held === page && save([id, structuredClone(data)]);
 
 let eq = {};
 const TONES = [['Bass', 'bassBoostState'], ['Voice', 'voiceClarityState'], ['Treble', 'trebleBoostState']];

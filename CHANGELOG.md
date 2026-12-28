@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- A change made right after you switch presets now goes to the preset you see. Before, the settings of the preset you left could be saved into the new one, or the change was lost.
+
 ## [0.12.0] - 2026-12-28
 
 ### Changed
