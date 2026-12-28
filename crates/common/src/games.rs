@@ -25,9 +25,48 @@ pub fn plain(path: &str) -> String {
         .to_lowercase()
 }
 
+fn new_version(a: &str, b: &str) -> bool {
+    let hash = |s: &str| s.len() >= 8 && s.bytes().all(|c| c.is_ascii_hexdigit());
+    fn number(s: &str) -> bool {
+        s.contains('.') && s.split('.').all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    }
+    // Store folders keep the name and everything after the version, including the publisher.
+    fn store(folder: &str) -> Option<(&str, &str)> {
+        let (name, tail) = folder.split_once('_')?;
+        let (version, rest) = tail.split_once('_')?;
+        (!name.is_empty() && number(version) && !rest.is_empty()).then_some((name, rest))
+    }
+
+    if let Some(id) = store(a) {
+        return store(b) == Some(id);
+    }
+    if let (Some(x), Some(y)) = (a.strip_prefix("version-"), b.strip_prefix("version-")) {
+        return hash(x) && hash(y);
+    }
+    if let (Some(x), Some(y)) = (a.strip_prefix("app-"), b.strip_prefix("app-")) {
+        return number(x) && number(y);
+    }
+    false
+}
+
 impl Game {
     pub fn is_exe(&self, path: &str) -> bool {
-        !self.exe.is_empty() && plain(&self.exe) == plain(path)
+        if self.exe.is_empty() {
+            return false;
+        }
+        let (saved, running) = (plain(&self.exe), plain(path));
+        let (mut a, mut b) = (saved.split('\\'), running.split('\\'));
+        if a.next_back() != b.next_back() {
+            return false;
+        }
+        loop {
+            match (a.next(), b.next()) {
+                (Some(x), Some(y)) if x == y => continue,
+                (Some(x), Some(y)) => return new_version(x, y) && a.eq(b),
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
     }
 
     pub fn is_launcher(&self, path: &str) -> bool {
@@ -46,6 +85,34 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn game(exe: &str) -> Game {
+        Game {
+            exe: exe.into(),
+            ..Game::default()
+        }
+    }
+
+    #[test]
+    fn an_update_can_change_one_folder() {
+        assert!(game("c:/version-1234abcd/bin/game.exe").is_exe(r"C:\version-ABCD56789\bin\Game.exe"));
+        assert!(game("c:/games/app-1.2/game.exe").is_exe("c:/games/app-2.0.1/game.exe"));
+        assert!(game("c:/game_1.0_x64__pub/game.exe").is_exe("c:/game_1.1_x64__pub/game.exe"));
+    }
+
+    #[test]
+    fn the_same_file_name_does_not_make_it_the_same_game() {
+        assert!(!game("c:/League of Legends/game.exe").is_exe("c:/League of Legends 2/game.exe"));
+        let store = game("c:/game_1.0_x64__pub/game.exe");
+        assert!(!store.is_exe("c:/other_1.1_x64__pub/game.exe"));
+        assert!(!store.is_exe("c:/game_1.1_x64__other/game.exe"));
+        let app = game("c:/app-1.0/game.exe");
+        assert!(!app.is_exe("c:/app-1.1/other.exe"));
+        assert!(!app.is_exe("d:/app-1.1/game.exe"));
+        assert!(!app.is_exe("c:/app-beta/game.exe"));
+        assert!(!app.is_exe("c:/app-1.1/bin/game.exe"));
+        assert!(!game("c:/app-1.0/app-1.0/game.exe").is_exe("c:/app-1.1/app-1.1/game.exe"));
+    }
 
     #[test]
     fn the_client_of_a_game_is_not_the_game() {
