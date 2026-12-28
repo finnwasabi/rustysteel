@@ -147,10 +147,10 @@ To [SADIE II](https://www.york.ac.uk/sadie-project/database.html) for the head m
 
 # Tiếng Việt
 
-### Âm thanh và clip game, nhẹ tênh.
+### Tiếng game, clip game, nhẹ tênh.
 
-Bản thay thế SteelSeries GG miễn phí, mã nguồn mở cho Windows: mixer của Sonar và phần lưu clip của Moments.<br>
-Viết bằng Rust, nhẹ tới mức quên là nó đang chạy. Không cần tài khoản.
+Mixer như Sonar, lưu clip như Moments, mà không cần mở SteelSeries GG. Dành cho Windows, miễn phí, mã nguồn mở.<br>
+Viết bằng Rust, nhẹ tới mức bạn quên luôn là nó đang chạy. Khỏi tạo tài khoản.
 
 [![Tải về cho Windows](docs/images/download-vi.svg)](https://github.com/finnwasabi/rustysteel/releases/latest)
 
@@ -158,107 +158,109 @@ Viết bằng Rust, nhẹ tới mức quên là nó đang chạy. Không cần t
 
 </div>
 
-RustySteel làm phần việc của **Sonar** và **Moments** trong SteelSeries GG: chia âm thanh thành kênh, chỉnh từng kênh, làm sạch mic, và lưu lại những giây vừa qua của trận đấu. Không cần tài khoản, không quảng cáo, không gửi dữ liệu đi đâu. Mọi thứ nằm trên máy bạn. Không cần cài SteelSeries GG.
+Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả bộ SteelSeries GG chỉ để dùng hai thứ đó. Nên mình làm RustySteel: tách tiếng game, tiếng chat và nhạc ra từng kênh để chỉnh riêng, lọc mic cho sạch, và bấm một phím là có ngay clip pha vừa rồi. Không quảng cáo, không gửi gì ra ngoài, mọi thứ nằm trên máy bạn. Máy không cài SteelSeries GG vẫn dùng được.
 
-> RustySteel là dự án cá nhân, **không liên quan tới SteelSeries** và không được SteelSeries tài trợ hay xác nhận. SteelSeries, SteelSeries GG, Sonar và Moments là nhãn hiệu của chủ sở hữu tương ứng.
+> RustySteel là dự án cá nhân, **không liên quan gì tới SteelSeries**, cũng không được họ tài trợ hay chứng nhận. SteelSeries, SteelSeries GG, Sonar và Moments là nhãn hiệu của chủ sở hữu.
 
 ## Có gì trong đó
 
 **Âm thanh**
-- Kênh Game, Chat, Media và Aux riêng. Mỗi kênh có âm lượng, preset và thiết bị phát của nó. Kéo ứng dụng sang kênh khác là xong.
-- Equalizer 10 băng, virtual surround cho tai nghe và loa, smart volume, ChatMix.
-- Tự đổi preset theo game đang chơi. Phím tắt và bảng âm lượng hiện trên màn hình.
-- Rút tai nghe thì tiếng tự chuyển sang thiết bị kế tiếp.
+- Game, Chat, Media và Aux mỗi thứ một kênh, có âm lượng, preset và tai nghe hay loa riêng. Muốn app nào sang kênh khác thì kéo qua.
+- EQ 10 băng, giả lập surround cho cả tai nghe lẫn loa, smart volume, ChatMix.
+- Vào game nào tự đổi sang preset của game đó. Có phím tắt, chỉnh âm lượng thì hiện ngay trên màn hình.
+- Rút tai nghe ra, tiếng tự nhảy sang thiết bị kế tiếp.
 
-**Micro**
-- Khử ồn bằng mạng nơ-ron chạy ngay trên CPU, khử tiếng vọng, noise gate, compressor, tăng âm lượng tới 30 dB.
-- Studio voice chỉnh theo giọng của bạn, và bộ đổi giọng.
-- Soundboard: thả file vào, gán phím, phát thẳng vào mic.
+**Mic**
+- Lọc ồn bằng AI chạy ngay trên CPU, khử vọng, noise gate, compressor. Mic nhỏ quá thì kéo thêm được tới 30 dB.
+- Studio voice chỉnh theo đúng giọng bạn. Thích phá thì có đổi giọng.
+- Soundboard: thả file vào, gán phím, bấm là cả team nghe.
 
-**Khoảnh khắc game**
-- Bấm <kbd>Alt</kbd>+<kbd>S</kbd> để lưu 60 giây vừa qua. Tự nhận game, tự lưu highlight trong VALORANT và League of Legends.
-- Game, Chat, Media và Mic là các đường tiếng riêng trong video, chỉnh lại được sau khi quay.
-- Trình sửa: cắt, chữ, hình, khung dọc 9:16, ghép nhiều clip. Xuất đúng dung lượng để gửi qua Discord.
+**Clip**
+- Vừa có pha đẹp? <kbd>Alt</kbd>+<kbd>S</kbd> là lưu lại 60 giây trước đó. App tự nhận ra game, riêng VALORANT và League of Legends thì tự lưu luôn highlight.
+- Trong video, tiếng Game, Chat, Media và Mic nằm riêng từng track. Quay xong vẫn chỉnh to nhỏ từng cái được.
+- Cắt, chèn chữ, chèn hình, làm video dọc, ghép nhiều clip, tất cả trong app. Xuất ra vừa đúng mức Discord cho gửi.
 
 ## Nhẹ cỡ nào
 
-Hai app đo trên cùng một PC (Ryzen 7 5700X3D, RX 7800 XT, Windows 11), cùng một script, đo liền nhau ngày 28/12/2026, đều đóng cửa sổ. Phần trăm là của một nhân CPU. Máy khác sẽ ra số khác.
+Mình đo cả hai app trên cùng một máy (Ryzen 7 5700X3D, RX 7800 XT, Windows 11), cùng một script, đo liền nhau ngày 28/12/2026, app nào cũng đóng cửa sổ. Phần trăm tính trên một nhân CPU. Máy bạn sẽ ra số khác.
 
 | | SteelSeries GG 126 | RustySteel 0.8 |
 |---|---:|---:|
-| RAM lúc không chơi | 421,76 MB, 6 tiến trình | **13,75 MB**, 3 tiến trình |
+| RAM lúc không phát gì | 421,76 MB, 6 tiến trình | **13,75 MB**, 3 tiến trình |
 | CPU lúc im lặng, tính cả Windows Audio | 1,891% | **0,450%** |
-| CPU khi có tiếng, tính cả Windows Audio | 8,712% | **5,325%** |
-| Độ trễ kênh Game tới tai nghe USB | 31,98 tới 33,13 ms | **24,97 tới 25,47 ms** |
-| Dung lượng chương trình | 1425,03 MB | **37,99 MB** |
+| CPU lúc có tiếng, tính cả Windows Audio | 8,712% | **5,325%** |
+| Độ trễ kênh Game ra tai nghe USB | 31,98 tới 33,13 ms | **24,97 tới 25,47 ms** |
+| Dung lượng cài đặt | 1425,03 MB | **37,99 MB** |
 
-Phần quay mới so một lần, ngày 24/12/2026, ở sảnh VALORANT 1080p60 với RustySteel 0.3: GG tốn 27,70% và 30,79% một nhân, 1353,83 tới 1359,25 MB; RustySteel tốn 5,40% và 5,01%, 305,95 MB.
+Phần quay video mình mới so được một lần, ngày 24/12/2026, ở sảnh VALORANT 1080p60, hồi RustySteel còn bản 0.3. GG ăn 27,70% và 30,79% một nhân, RAM 1353,83 tới 1359,25 MB. RustySteel ăn 5,40% và 5,01%, RAM 305,95 MB.
 
-GG làm nhiều việc hơn RustySteel (đèn, chuột, bàn phím, tai nghe), nên đây là so sánh cho người chỉ dùng Sonar và Moments.
+Nói cho công bằng: GG còn lo đèn, chuột, bàn phím, tai nghe, những thứ RustySteel không làm. Bảng này dành cho ai chỉ dùng Sonar và Moments.
 
 ## Cài đặt
 
-1. Tải `RustySteel-...-setup.exe` ở [trang phát hành](https://github.com/finnwasabi/rustysteel/releases/latest) rồi chạy. Không cần quyền quản trị.
-2. Windows có thể hiện "Windows protected your PC", vì bộ cài chưa mua chứng chỉ ký. Bấm **More info**, rồi **Run anyway**. [SECURITY.md](SECURITY.md) chỉ cách kiểm file trước khi chạy.
-3. Mở RustySteel và làm theo hướng dẫn trong cửa sổ. App tự biết máy bạn thuộc trường hợp nào:
+1. Tải `RustySteel-...-setup.exe` ở [trang phát hành](https://github.com/finnwasabi/rustysteel/releases/latest) rồi chạy. Không cần quyền admin.
+2. Windows có thể hiện bảng "Windows protected your PC". Lý do là mình chưa mua chứng chỉ ký cho bộ cài. Bấm **More info**, rồi **Run anyway**. Muốn chắc ăn thì xem cách kiểm tra file trước ở [SECURITY.md](SECURITY.md).
+3. Mở RustySteel lên rồi làm theo màn hình. App tự nhìn ra máy bạn đang có gì:
 
-| Máy của bạn | RustySteel làm gì |
+| Máy bạn | RustySteel làm gì |
 |---|---|
-| Chưa có SteelSeries GG lẫn Steam | App đặt hai cách cạnh nhau để bạn chọn. Nên chọn **SteelSeries GG** vì có hơn 400 preset: RustySteel tải từ chính hãng, mở bộ cài, rồi tự lấy driver và preset. Bạn không cần chỉnh gì trong GG. **Steam** cũng được, chỉ thiếu số preset đó: cài xong, đợi cửa sổ đăng nhập hiện ra là đã có driver, không cần tài khoản |
-| Có Steam, chưa từng có SteelSeries GG | Vẫn hai lựa chọn đó, và ở đây Steam là nhanh nhất: bấm **Set up channels**, Windows hỏi quyền một lần là xong |
-| Đang dùng SteelSeries GG | Tự chép preset. Bạn bấm **Switch to RustySteel** khi sẵn sàng. Mỗi lúc chỉ một app lo được âm thanh, nên RustySteel nhắc bạn thoát GG, tự khởi động cùng Windows, rồi cho bạn chọn: giữ GG và tắt tự khởi động của nó, hoặc gỡ hẳn. Đổi lại được bất cứ lúc nào |
-| Đã gỡ SteelSeries GG | Bộ gỡ của GG mang theo cả các kênh âm thanh. RustySteel có giữ bản sao driver, bấm **Set up channels** là các kênh trở lại, preset và âm lượng vẫn còn |
-| Chỉ muốn quay game | Không cần gì thêm. Quay, sửa và lưu clip chạy được ngay |
+| Chưa có cả SteelSeries GG lẫn Steam | Đưa ra hai cách cho bạn chọn. Nên chọn **SteelSeries GG** vì được thêm hơn 400 preset: RustySteel tải từ trang của hãng, mở bộ cài, rồi tự lấy driver và preset. Bạn không phải chỉnh gì trong GG. Chọn **Steam** cũng được, chỉ là không có mớ preset đó: cài xong, đợi cửa sổ đăng nhập hiện lên là đã có driver, khỏi cần tài khoản |
+| Có Steam, chưa cài SteelSeries GG bao giờ | Vẫn hai lựa chọn trên, nhưng lúc này Steam nhanh nhất: bấm **Set up channels**, Windows hỏi quyền một lần, xong |
+| Đang dùng SteelSeries GG | Tự chép preset của bạn sang. Khi nào sẵn sàng thì bấm **Switch to RustySteel**. Mỗi lúc chỉ một app lo được phần tiếng, nên RustySteel sẽ nhắc bạn thoát GG và tự chạy cùng Windows. Sau đó tuỳ bạn: giữ GG lại và tắt tự khởi động của nó, hoặc gỡ luôn. Đổi ý lúc nào cũng quay lại được |
+| Đã gỡ SteelSeries GG | GG bị gỡ thì các kênh âm thanh cũng mất theo. RustySteel còn giữ một bản driver, bấm **Set up channels** là có lại. Preset và âm lượng của bạn vẫn còn nguyên |
+| Chỉ cần quay game | Khỏi cài thêm gì. Quay, cắt, lưu clip được ngay |
 
 <details>
-<summary><b>Các kênh âm thanh lấy từ đâu?</b></summary>
+<summary><b>Mấy kênh âm thanh đó ở đâu ra?</b></summary>
 
-Windows chỉ nhận thiết bị âm thanh mới khi driver của nó được Microsoft ký. Tự viết driver thì cần công ty và chứng chỉ trả tiền hằng năm, còn bảo bạn hạ bảo mật Windows thì không đời nào. Steam vốn đã đặt sẵn trên máy một driver loa ảo có chữ ký để phục vụ phát trực tuyến. RustySteel nhờ Windows dùng driver đó tạo thiết bị riêng: *RustySteel - Game*, *Chat*, *Media*, *Aux* và *Microphone*. Steam không bị sửa gì, và bộ cài không chứa gì của Valve hay SteelSeries. Khi gỡ app, bộ gỡ sẽ hỏi có gỡ luôn các thiết bị này không.
+Windows chỉ nhận một thiết bị âm thanh mới khi driver của nó có chữ ký của Microsoft. Muốn có driver riêng thì phải có công ty và trả tiền chứng chỉ hằng năm. Còn bảo bạn hạ bảo mật Windows xuống để cài thì mình không làm.
+
+May là Steam có sẵn một driver loa ảo đã ký, dùng cho tính năng stream của họ. RustySteel nhờ Windows lấy driver đó tạo ra thiết bị riêng: *RustySteel - Game*, *Chat*, *Media*, *Aux* và *Microphone*. Steam vẫn y nguyên, và trong bộ cài không có món nào của Valve hay SteelSeries. Lúc gỡ app, bộ gỡ sẽ hỏi bạn có muốn xoá luôn mấy thiết bị này không.
 </details>
 
-**Cập nhật:** mỗi ngày một lần, và chỉ khi không có game nào chạy, app xem có bản mới không và tải sẵn. File được kiểm bằng chữ ký, còn cài lúc nào do bạn bấm. Tắt được trong Settings.
+**Cập nhật:** mỗi ngày một lần, app xem có bản mới không rồi tải sẵn về, và chỉ làm lúc bạn không chơi game. File tải về phải đúng chữ ký mới được dùng, còn cài lúc nào là do bạn. Không thích thì tắt trong Settings.
 
-## Câu hỏi thường gặp
+## Hay được hỏi
 
 <details>
-<summary><b>Có bị anti-cheat khoá không?</b></summary>
+<summary><b>Dùng có bị anti-cheat ban không?</b></summary>
 
-RustySteel không mở, sửa hay chèn gì vào game. Nó quay cửa sổ bằng Windows Graphics Capture, giống các phần mềm quay khác. Tác giả đã chơi nhiều trận VALORANT với nó mà không gặp vấn đề. Dù vậy, không ai ngoài nhà phát hành game có thể bảo đảm thay cho họ.
+RustySteel không mở, không sửa, không chèn gì vào game. Nó quay cửa sổ bằng Windows Graphics Capture, như các app quay màn hình khác. Mình bật nó chơi VALORANT nhiều trận rồi, chưa bị gì. Nhưng nói thật, chuyện ban hay không thì chỉ nhà phát hành game mới dám hứa.
 </details>
 
 <details>
-<summary><b>Dùng được tai nghe hãng khác không?</b></summary>
+<summary><b>Tai nghe hãng khác có dùng được không?</b></summary>
 
-Được. Mọi thiết bị âm thanh Windows thấy đều dùng được, kể cả loa.
+Được hết. Windows nhận ra thiết bị nào thì RustySteel dùng được thiết bị đó, loa cũng vậy.
 </details>
 
 <details>
 <summary><b>Card NVIDIA hay Intel thì sao?</b></summary>
 
-App dùng bộ mã hoá phần cứng qua Media Foundation của Windows. Tác giả chỉ có card AMD, nên hai hãng kia chưa được thử nhiều. Nếu gặp lỗi, hãy [báo giúp](https://github.com/finnwasabi/rustysteel/issues/new/choose).
+App quay bằng bộ mã hoá có sẵn trên card, qua Media Foundation của Windows. Mình chỉ có card AMD nên hai hãng kia chưa thử được nhiều. Bạn gặp lỗi thì [báo mình với](https://github.com/finnwasabi/rustysteel/issues/new/choose).
 </details>
 
 <details>
-<summary><b>Có app này rồi thì bỏ hẳn SteelSeries GG được chưa?</b></summary>
+<summary><b>Có app này rồi thì gỡ luôn SteelSeries GG được chưa?</b></summary>
 
-Về âm thanh và clip thì được. Nếu bạn có chuột, bàn phím hay tai nghe SteelSeries, GG vẫn là nơi chỉnh đèn và nút của chúng. Cài song song được, chỉ nên để một app lo phần âm thanh.
+Nếu chỉ cần phần tiếng và clip thì được. Còn nếu bạn xài chuột, phím hay tai nghe SteelSeries thì vẫn cần GG để chỉnh đèn và nút. Hai app cài chung máy không sao, chỉ cần nhớ mỗi lúc để một app lo phần tiếng.
 </details>
 
 <details>
-<summary><b>Clip và cấu hình nằm ở đâu?</b></summary>
+<summary><b>Clip và cài đặt lưu ở đâu?</b></summary>
 
-Clip ở `Videos\RustySteel`, đổi được trong Settings. Cấu hình và preset ở `%APPDATA%\RustySteel`. Gỡ app không xoá hai chỗ này.
+Clip nằm trong `Videos\RustySteel`, đổi chỗ khác được trong Settings. Cài đặt và preset nằm trong `%APPDATA%\RustySteel`. Gỡ app thì cả hai vẫn còn đó.
 </details>
 
 <details>
-<summary><b>Chưa có gì?</b></summary>
+<summary><b>App còn thiếu gì?</b></summary>
 
-Không có chế độ Streamer, không điều khiển đèn hay thiết bị SteelSeries, chưa quay HDR. Giao diện mới có tiếng Anh.
+Không có Streamer mode, không chỉnh được đèn hay đồ SteelSeries, chưa quay được HDR. Giao diện hiện chỉ có tiếng Anh.
 </details>
 
-## Đóng góp
+## Góp một tay
 
-Báo lỗi, ý tưởng và pull request đều được chào đón, viết tiếng Việt hay tiếng Anh đều được. Bắt đầu ở [CONTRIBUTING.md](CONTRIBUTING.md), còn [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) giải thích các phần ghép với nhau ra sao.
+Gặp lỗi, có ý tưởng hay muốn gửi pull request, cứ tự nhiên, viết tiếng Việt hay tiếng Anh đều được. Đọc [CONTRIBUTING.md](CONTRIBUTING.md) trước, còn muốn hiểu bên trong chạy ra sao thì có [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```
 cargo build --workspace
