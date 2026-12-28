@@ -26,8 +26,8 @@ use windows::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         Media::Audio::{
             AudioCategory_Other, AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2, IAudioClient3, IAudioRenderClient,
-            AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_EXCLUSIVE,
+            AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
             AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDCLNT_STREAMOPTIONS_RAW, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
         },
         System::{
@@ -640,6 +640,32 @@ pub(crate) fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORM
         };
         CoTaskMemFree(Some(f.cast()));
         result
+    }
+}
+
+/// A stream that has the device to itself, past the mixer of Windows, with 24 bits and two channels. Only for a device that
+/// no app plays on: nobody else is heard there. Returns the frames that it takes each time.
+pub(crate) fn alone(id: &str, period: Duration) -> Result<(IAudioClient, usize)> {
+    let mut f = format(2);
+    f.Format.wBitsPerSample = 24;
+    f.Format.nBlockAlign = 6;
+    f.Format.nAvgBytesPerSec = RATE * 6;
+    f.Samples.wValidBitsPerSample = 24;
+    f.SubFormat = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71); // whole numbers
+    let time = period.as_nanos() as i64 / 100;
+    let c = client(id)?;
+    // SAFETY: the format lives through the call, and the client is new.
+    unsafe {
+        c.Initialize(
+            AUDCLNT_SHAREMODE_EXCLUSIVE,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            time,
+            time,
+            &f.Format,
+            None,
+        )?;
+        let size = c.GetBufferSize()? as usize;
+        Ok((c, size))
     }
 }
 

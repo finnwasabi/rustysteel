@@ -3,11 +3,12 @@
 //!
 //! Runs only while an app records, or during a test, so that Windows shows the microphone sign only when it is true.
 //! Everything here is about delay. The virtual microphone takes 10 ms of sound at a time, at moments that we know, so
-//! each piece is made as late as possible before that and not right after the one before.
+//! each piece is made as late as possible before that and not right after the one before. Nobody else plays into it, so we
+//! take it for ourselves where the driver allows that: past the mixer of Windows, in pieces of 3 ms, the way is half as long.
 use crate::{
     board::{soften, Queue},
     device::{self, Choice, Com, Device, Programs},
-    engine::{client, format, lock, quick, sane, started, Event, Priority, CONVERT, RATE},
+    engine::{alone, client, format, lock, quick, sane, started, Event, Priority, CONVERT, RATE},
     line::Line,
 };
 use rustysteel_common::{log, named};
@@ -30,7 +31,7 @@ use windows::{
         Media::Audio::{
             AudioCategory_Speech, AudioClientProperties, IAcousticEchoCancellationControl, IAudioCaptureClient, IAudioClient, IAudioClient2,
             IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS_RAW, WAVEFORMATEX,
         },
         System::Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
     },
@@ -56,6 +57,11 @@ const CLOSE: Duration = Duration::from_millis(2);
 /// How long before the last moment a piece is handed over. Goes up when the PC turns out to be too busy for it.
 const MARGIN: Duration = Duration::from_micros(2500);
 const MOST_MARGIN: Duration = Duration::from_micros(7000);
+/// Lengths of a piece when the virtual microphone is ours alone. The next one is for a PC that is too busy for the one before.
+const PIECES: [Duration; 3] = [Duration::from_millis(3), Duration::from_millis(5), Duration::from_millis(10)];
+/// So many pieces that came too late within `CALM` are too many.
+const TOO_LATE: u32 = 3;
+const CALM: Duration = Duration::from_secs(20);
 /// Longest test recording in seconds
 const TAPE: usize = 10;
 /// Frames queued for hearing yourself
@@ -96,6 +102,12 @@ struct Shared {
     outputs: Mutex<Choice>,
     /// Hear yourself
     listen: AtomicBool,
+    /// Go past the effects that Windows and the maker of the microphone put on it
+    raw: AtomicBool,
+    /// f32 bits: what the slider of the virtual microphone does to the sound, see `Volume`
+    gain: AtomicU32,
+    /// Place in `PIECES`
+    pace: AtomicUsize,
     recording: AtomicBool,
     playing: AtomicBool,
     /// The test recording. Only ever in memory.
@@ -157,6 +169,12 @@ impl Mic {
     pub fn set_devices(&self, inputs: Choice, outputs: Choice) {
         *lock(&self.shared.inputs) = inputs;
         *lock(&self.shared.outputs) = outputs;
+        self.wake();
+    }
+
+    /// Go past the effects of Windows and of the maker: sooner, but the noise that they take out stays in.
+    pub fn raw(&self, on: bool) {
+        self.shared.raw.store(on, Relaxed);
         self.wake();
     }
 
@@ -261,6 +279,7 @@ struct Setup {
     monitor: Option<String>,
     /// Output device whose sound is to be taken out of the voice
     echo: Option<String>,
+    raw: bool,
 }
 
 impl Setup {
@@ -304,6 +323,8 @@ impl Setup {
             wire,
             monitor: output.clone().filter(|_| listen),
             echo: output.filter(|_| echo),
+            // Windows takes out the echo with one of those effects.
+            raw: shared.raw.load(Relaxed) && !echo,
         }))
     }
 }
@@ -336,6 +357,7 @@ fn supervise(shared: &Arc<Shared>) {
     let mut watch = device::Watch::new().map_err(|e| log!("microphone: {e}")).ok();
     let mut known = None;
     let mut linger = Linger::default();
+    let mut volume = Volume::default();
     let mut said = None;
     let mut wait = Instant::now();
     let mut shown = wait;
@@ -349,6 +371,16 @@ fn supervise(shared: &Arc<Shared>) {
             Err(e) => (None, Some(e)),
         };
         let ended = session.as_ref().is_some_and(|(_, t)| t.is_finished());
+        // Before the session starts, or somebody who has muted it would be heard for a moment.
+        if let Some(wire) = wanted.as_ref().or(session.as_ref().map(|(s, _)| s)).map(|s| &s.wire) {
+            match volume.read(wire) {
+                Ok(gain) => shared.gain.store(gain.to_bits(), Relaxed),
+                Err(e) => {
+                    volume = Volume::default();
+                    problem = problem.or(Some(e.to_string()));
+                }
+            }
+        }
         let mut pause = STEADY;
         if let Some((setup, _)) = session.as_ref().filter(|_| !ended) {
             let left = linger.on(wanted.is_some(), Instant::now());
@@ -380,6 +412,8 @@ fn supervise(shared: &Arc<Shared>) {
                 if !again {
                     // Nobody listened to what is still in there. A sound that plays goes on when only the settings are new.
                     shared.board.clear();
+                    // Perhaps the PC has more time now.
+                    shared.pace.store(shared.pace.load(Relaxed).saturating_sub(1), Relaxed);
                 }
                 *lock(&shared.input) = Some(setup.input.id.clone());
                 let (s, now) = (shared.clone(), setup.clone());
@@ -429,9 +463,18 @@ struct Capture {
 }
 
 impl Capture {
-    fn new(id: &str, echo: Option<&str>) -> Result<Self> {
+    fn new(id: &str, echo: Option<&str>, raw: bool) -> Result<Self> {
         let open = || -> Result<IAudioClient> {
             let c = client(id)?;
+            if raw {
+                let p = AudioClientProperties {
+                    cbSize: size_of::<AudioClientProperties>() as u32,
+                    Options: AUDCLNT_STREAMOPTIONS_RAW,
+                    ..Default::default()
+                };
+                // SAFETY: as below. A driver that cannot do it goes on as usual.
+                let _ = unsafe { c.cast::<IAudioClient2>()?.SetClientProperties(&p) };
+            }
             if echo.is_some() {
                 // Windows 11 takes echo out of streams for speech, at the full 48 kHz, and steady noise with it. The other
                 // kind of stream that has this, for communication, may turn all other sound down.
@@ -513,9 +556,24 @@ struct Player {
     buffer: IAudioRenderClient,
     channels: usize,
     size: usize,
+    /// Has the device to itself, see `alone`.
+    alone: bool,
 }
 
 impl Player {
+    fn alone(id: &str, piece: Duration) -> Result<Self> {
+        let (c, size) = alone(id, piece)?;
+        // SAFETY: the client is initialised.
+        let buffer = unsafe { c.GetService()? };
+        Ok(Self {
+            buffer,
+            size,
+            client: c,
+            channels: 2,
+            alone: true,
+        })
+    }
+
     /// `real` is for a device that somebody hears, see `started`.
     fn new(id: &str, flags: u32, real: bool) -> Result<Self> {
         // One that is silent now counts too: a stream with a short period next to it would freeze the volume of the device.
@@ -536,11 +594,15 @@ impl Player {
                 size: c.GetBufferSize()? as usize,
                 client: c,
                 channels,
+                alone: false,
             })
         }
     }
 
     fn queued(&self) -> Result<usize> {
+        if self.alone {
+            return Ok(0); // it always takes a whole buffer
+        }
         // SAFETY: the client is initialised.
         Ok(unsafe { self.client.GetCurrentPadding()? } as usize)
     }
@@ -552,6 +614,14 @@ impl Player {
         // SAFETY: the buffer has as many frames as asked for, and is not used after its release.
         unsafe {
             let b = self.buffer.GetBuffer(sound.len() as u32)?;
+            if self.alone {
+                let b = std::slice::from_raw_parts_mut(b, sound.len() * 6);
+                for (o, x) in b.as_chunks_mut::<6>().0.iter_mut().zip(sound) {
+                    let [x, y, z, _] = ((x.clamp(-1.0, 1.0) * 8_388_607.0) as i32).to_le_bytes();
+                    *o = [x, y, z, x, y, z];
+                }
+                return self.buffer.ReleaseBuffer(sound.len() as u32, 0);
+            }
             let b = std::slice::from_raw_parts_mut(b as *mut f32, sound.len() * self.channels);
             for (o, x) in b.chunks_exact_mut(self.channels).zip(sound) {
                 o.fill(0.0);
@@ -627,6 +697,67 @@ impl Out<'_> {
     }
 }
 
+/// The slider and the mute button of the virtual microphone. The mixer of Windows does what they say, so whoever goes past it
+/// has to do that. Windows can take long to answer, so this is not for the thread that makes the sound.
+#[derive(Default)]
+struct Volume(Option<(String, device::Slider)>);
+
+impl Volume {
+    /// Factor for the sound. Windows wakes this thread when it changes. COM must be ready.
+    fn read(&mut self, id: &str) -> Result<f32> {
+        if self.0.as_ref().is_none_or(|(known, _)| known != id) {
+            self.0 = Some((id.into(), device::Slider::new(id)?));
+        }
+        let (_, slider) = self.0.as_ref().expect("just made");
+        Ok(10f32.powf(slider.volume()?.1 / 20.0))
+    }
+}
+
+/// Goes to a new volume within the piece, so that nothing clicks.
+fn fade(piece: &mut [f32], from: f32, to: f32) {
+    let step = (to - from) / piece.len().max(1) as f32;
+    for (i, x) in piece.iter_mut().enumerate() {
+        *x *= if step == 0.0 { to } else { from + step * (i + 1) as f32 };
+    }
+}
+
+/// The way into the virtual microphone, with silence in it for the start.
+struct Wire {
+    player: Player,
+    /// How often it takes sound, and how many frames
+    period: Duration,
+    size: usize,
+}
+
+impl Wire {
+    fn open(shared: &Shared, setup: &Setup, event: &Event) -> Result<Self> {
+        // Whoever plays there now would be thrown out. What this app played there a moment ago may still be on the list.
+        let me = std::process::id();
+        let free = || device::sessions(&setup.wire).is_ok_and(|s| !s.iter().any(|(pid, active)| *active && *pid != me));
+        let ours = PIECES.get(shared.pace.load(Relaxed)).filter(|_| shared.beside.load(Relaxed) || free());
+        let player = match ours.and_then(|p| Player::alone(&setup.wire, *p).ok()) {
+            Some(p) => p,
+            None => Player::new(&setup.wire, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, false)?,
+        };
+        // SAFETY: the client is initialised, and the event lives as long as its user, see `run`.
+        let usual = unsafe {
+            player.client.SetEventHandle(event.0)?;
+            let mut period = 0;
+            player.client.GetDevicePeriod(Some(&mut period), None)?;
+            Duration::from_nanos(period as u64 * 100)
+        };
+        let whole = (usual.as_secs_f64() * RATE as f64).round() as usize;
+        let size = if player.alone { player.size } else { whole.min(player.size) };
+        let period = if player.alone {
+            Duration::from_secs_f64(size as f64 / RATE as f64)
+        } else {
+            usual
+        };
+        player.write(&vec![0.0; size])?;
+        Ok(Self { player, period, size })
+    }
+}
+
 /// One session, on its own thread. Ends without an error only when asked to.
 fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let _com = Com::new()?;
@@ -638,10 +769,14 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let plan = lock(&shared.plan).clone();
     let Some(plan) = plan else { return Ok(()) };
     let mut chain = Chain::new(&plan);
-    let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref())?;
+    let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref(), setup.raw)?;
     // SAFETY: plain call. The event is declared before the player and so goes after it.
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
-    let wire = Player::new(&setup.wire, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, false)?;
+    let Wire {
+        player: mut wire,
+        mut period,
+        mut size,
+    } = Wire::open(shared, setup, &event)?;
     let monitor = match &setup.monitor {
         Some(id) => {
             let p = Player::new(id, 0, true)?;
@@ -656,17 +791,8 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         monitor,
         new: 0,
     };
-    // SAFETY: all clients are initialised.
-    let period = unsafe {
-        wire.client.SetEventHandle(event.0)?;
-        let mut period = 0;
-        wire.client.GetDevicePeriod(Some(&mut period), None)?;
-        Duration::from_nanos(period as u64 * 100)
-    };
-    let size = ((period.as_secs_f64() * RATE as f64).round() as usize).min(wire.size);
     let mut piece = vec![0.0; size.max(LEAD)];
-    wire.write(&piece[..size])?;
-    // SAFETY: as above.
+    // SAFETY: the client is initialised.
     unsafe { capture.client.Start()? };
     if let Some((p, _)) = &out.monitor {
         p.start()?;
@@ -674,6 +800,8 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     wire.start()?;
     let mut margin = MARGIN;
     let mut dry = 0;
+    let mut gain = f32::from_bits(shared.gain.load(Relaxed));
+    let (mut before, mut missed, mut since) = (Instant::now(), 0, Instant::now());
     while !shared.reopen.load(Relaxed) {
         // SAFETY: the event is open. It comes when Windows has just taken a piece, so the next one is due in `period`.
         if unsafe { WaitForSingleObject(event.0, 500) } != WAIT_OBJECT_0 {
@@ -688,20 +816,46 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
                 }
             }
         }
+        out.new = 0;
         capture.cut_off = shared.recording.load(Relaxed).then_some(0);
         capture.read(&mut chain, |x| out.put(x))?;
-        let last = (woke + period).checked_sub(margin).unwrap_or(woke);
-        std::thread::sleep(last.checked_sub(CLOSE).unwrap_or(woke).saturating_duration_since(Instant::now()));
-        capture.read(&mut chain, |x| out.put(x))?;
-        std::thread::sleep(last.saturating_duration_since(Instant::now()));
-        out.new = 0;
-        capture.read(&mut chain, |x| out.put(x))?;
+        // Short pieces go at once: waiting would win half a millisecond, and on a busy PC a sleep ends milliseconds late.
+        if !wire.alone {
+            let last = (woke + period).checked_sub(margin).unwrap_or(woke);
+            std::thread::sleep(last.checked_sub(CLOSE).unwrap_or(woke).saturating_duration_since(Instant::now()));
+            capture.read(&mut chain, |x| out.put(x))?;
+            std::thread::sleep(last.saturating_duration_since(Instant::now()));
+            out.new = 0;
+            capture.read(&mut chain, |x| out.put(x))?;
+        }
         if let Some(n) = capture.cut_off.filter(|n| *n > 0) {
             shared.cut_off.fetch_add(n, Relaxed);
         }
         let free = size.saturating_sub(wire.queued()?);
         out.line.take(&mut piece[..free], out.new);
+        if wire.alone {
+            let to = f32::from_bits(shared.gain.load(Relaxed));
+            fade(&mut piece[..free], std::mem::replace(&mut gain, to), to);
+        }
         wire.write(&piece[..free])?;
+        // Two pieces are on the way at any time. So this one was too late when two have gone since the wake-up before.
+        if wire.alone && std::mem::replace(&mut before, woke).elapsed() > period * 2 {
+            if since.elapsed() > CALM {
+                (missed, since) = (0, woke);
+            }
+            missed += 1;
+            shared.gaps.fetch_add(1, Relaxed);
+            if missed == TOO_LATE && shared.pace.load(Relaxed) + 1 < PIECES.len() {
+                log!("microphone: this PC is too busy for pieces of {} ms", period.as_millis());
+                shared.pace.fetch_add(1, Relaxed);
+                drop(wire); // it can only be there once
+                Wire { player: wire, period, size } = Wire::open(shared, setup, &event)?;
+                wire.start()?;
+                piece.resize(size.max(LEAD), 0.0);
+                (before, missed) = (Instant::now(), 0);
+                continue;
+            }
+        }
         if woke.elapsed() + Duration::from_micros(300) > period {
             shared.late.fetch_add(1, Relaxed);
             margin = (margin + MARGIN / 5).min(MOST_MARGIN);
@@ -748,6 +902,19 @@ fn play(shared: &Shared) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_muted_microphone_is_silent() {
+        let mut piece = [1.0; 4];
+        fade(&mut piece, 1.0, 0.0);
+        assert_eq!(piece, [0.75, 0.5, 0.25, 0.0]);
+        piece = [1.0; 4];
+        fade(&mut piece, 0.0, 0.0);
+        assert_eq!(piece, [0.0; 4]);
+        piece = [1.0; 4];
+        fade(&mut piece, 0.5, 0.5);
+        assert_eq!(piece, [0.5; 4]);
+    }
 
     #[test]
     fn stays_open_for_an_app_that_starts_again_at_once() {

@@ -2,8 +2,10 @@
 //! Records both at the same time and compares when the same sound arrives. Only reads. The sound stays in memory and is
 //! never saved or played, only delays are printed.
 //!
-//! delay.exe <seconds> <part of the name of the real microphone> [off | gate | plain | ai | all | echo]
+//! delay.exe <seconds> <part of the name of the real microphone> [off | gate | plain | ai | all | echo] [raw] [slider]
 //! Without the last argument it measures what is there, for example Sonar. With it, our own path runs too. While Sonar
+//! `slider` also mutes the microphone after 2 s and turns it down to a half after 4 s, for a second each, and prints how
+//! loud it is for the app. While Sonar
 //! runs, both are heard and both delays are printed. Not possible while an app uses the virtual microphone.
 use realfft::{num_complex::Complex32, RealFftPlanner};
 use rustysteel_audio::{
@@ -119,12 +121,24 @@ fn main() -> windows::core::Result<()> {
         real.client.Start()?;
         app.client.Start()?;
         let mut mic = None;
+        let wire = device::list()?.into_iter().find(|d| d.name == mic::name()).map(|d| d.id);
+        let slider = wire.filter(|_| std::env::args().any(|a| a == "slider"));
+        let before = slider.as_ref().map(|id| device::volume(id)).transpose()?;
+        let mut step = 0;
         while start.elapsed().as_secs_f64() < seconds {
             // After the app, as in real life. The driver adds 25 ms more when its other end is already running.
             if let Some(plan) = ours.clone().filter(|_| mic.is_none() && start.elapsed().as_secs_f64() > 0.3) {
                 let m = Mic::start(plan, Default::default(), Default::default());
+                m.raw(std::env::args().any(|a| a == "raw"));
                 m.run_beside_sonar();
                 mic = Some(m);
+            }
+            if let (Some(id), Some((at, _, muted))) = (&slider, before) {
+                let now = (start.elapsed().as_secs_f64() as i32).min(5);
+                if now != std::mem::replace(&mut step, now) {
+                    device::set_mute(id, now == 2 || muted)?;
+                    device::set_volume(id, if now == 4 { 0.5 } else { at })?;
+                }
             }
             for t in [&mut *real, &mut *app] {
                 while t.packets.GetNextPacketSize()? > 0 {
@@ -138,6 +152,13 @@ fn main() -> windows::core::Result<()> {
                 }
             }
             std::thread::sleep(Duration::from_micros(500));
+        }
+        if slider.is_some() {
+            for (i, x) in app.sound.chunks(RATE / 4).enumerate() {
+                let power = x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32;
+                print!("{}: {:.0} dB  ", i as f32 / 4.0, 10.0 * power.log10());
+            }
+            println!();
         }
         compare(real, app);
         if let Some(m) = mic {
@@ -184,6 +205,15 @@ fn compare(real: &Track, app: &Track) {
             f
         };
         let (a, b) = (spectrum(&real.sound[from..from + size]), spectrum(&app.sound[from..from + size]));
+        let bands: Vec<String> = [63, 125, 250, 500, 1000, 2000, 4000, 8000, 14000]
+            .iter()
+            .map(|f| {
+                let r = f * 5 / 7 * N / RATE..f * 7 / 5 * N / RATE;
+                let p = |x: &[Complex32]| 10.0 * x[r.clone()].iter().map(|c| c.norm_sqr()).sum::<f32>().log10();
+                format!("{:.1}", p(&b) - p(&a))
+            })
+            .collect();
+        println!("louder by octave: {}", bands.join(" "));
         let mut f: Vec<Complex32> = a.iter().zip(&b).map(|(a, b)| b * a.conj()).map(|c| c / (c.norm() + 1e-20)).collect();
         // From 200 Hz to 7 kHz, where voices and most other sounds are
         for (i, c) in f.iter_mut().enumerate() {

@@ -275,6 +275,8 @@ pub struct Sound {
     pub mic: Channel,
     /// dB that the microphone is louder than Windows and its own knob make it, from 0 to 30
     pub mic_boost: f64,
+    /// Go past the effects that Windows and the maker put on the microphone
+    pub mic_raw: bool,
     pub voice: Voice,
     pub studio: Studio,
     /// Microphones by device id, best first, like `outputs`
@@ -340,6 +342,7 @@ impl Default for Sound {
             with_aux: false,
             mic: Channel::default(),
             mic_boost: 0.0,
+            mic_raw: false,
             voice: Voice::default(),
             studio: Studio::default(),
             inputs: vec![],

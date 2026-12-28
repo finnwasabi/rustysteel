@@ -715,6 +715,9 @@ impl Sound {
             }
             None => self.mic = Some(Mic::start(voice, inputs, outputs.clone())),
         }
+        if let Some(m) = &self.mic {
+            m.raw(config.mic_raw);
+        }
         match &self.engine {
             Some(e) => {
                 e.set(channels, outputs);
