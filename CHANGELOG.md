@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Changed
+- The microphone test and the soundboard stop checking for updates while the window is minimised, and refresh as soon as it comes back.
+
 ## [0.12.0] - 2026-12-28
 
 ### Changed
