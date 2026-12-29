@@ -79,6 +79,11 @@ const add = once(async () => {
     fill('');
     return [make('header', {}, make('h2', { textContent: 'Add a game' }), square('close', 'Close', () => close())), make('p', { textContent: 'Installed games, and programs that are open now.' }), search('Search games', fill), list];
   });
+  // Keep the new game's icon while its preset is being chosen.
+  for (const [exe, picture] of pictures) if (exe !== g?.exe && !profile(state.config, exe)) {
+    pictures.delete(exe);
+    picture.then(src => src && URL.revokeObjectURL(src));
+  }
   if (!g) return;
   const id = await pick(1, '', 'No preset');
   chosen = g.exe;
