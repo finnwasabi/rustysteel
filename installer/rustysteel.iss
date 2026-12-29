@@ -16,6 +16,11 @@ DefaultDirName={localappdata}\Programs\RustySteel
 PrivilegesRequired=lowest
 ; The sound of a single program can be recorded since this one.
 MinVersion=10.0.19041
+; A manual download has a visible welcome, install and finish flow. Silent updates use command-line switches.
+WizardStyle=modern
+DisableWelcomePage=no
+DisableReadyPage=no
+DisableFinishedPage=no
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 ArchitecturesAllowed=x64compatible
@@ -48,7 +53,7 @@ Type: files; Name: "{userprograms}\RustySteel GG.lnk"
 Type: files; Name: "{app}\rustysteel-speech.exe"
 
 [Icons]
-Name: "{userprograms}\RustySteel"; Filename: "{app}\rustysteel.exe"
+Name: "{userprograms}\RustySteel"; Filename: "{app}\rustysteel.exe"; Parameters: "--open"
 
 [Registry]
 ; Written by the app when the user turns it on. Listed here only so that uninstalling removes it.
@@ -56,7 +61,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueType: none; ValueName: "RustySteelGG"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
-Filename: "{app}\rustysteel.exe"; Description: "Start RustySteel"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\rustysteel.exe"; Parameters: "--open"; Description: "Start RustySteel"; Flags: nowait postinstall skipifsilent
 ; A silent update has no last page. Started by the shell, so that it does not inherit anything from the program that ran the installer.
 Filename: "{win}\explorer.exe"; Parameters: """{app}\rustysteel.exe"""; Flags: nowait; Check: SilentUpdate
 

@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
+## [Unreleased]
+
+### Fixed
+- The manual installer has an explicit welcome, install and finish wizard. Automatic updates stay silent.
+- Finishing a manual installation or opening RustySteel from the Start menu opens the window immediately, instead of only starting in the tray. Automatic starts remain quiet.
+
 ## [0.13.0] - 2026-12-29
 
 ### Changed
