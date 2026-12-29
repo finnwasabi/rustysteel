@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- The mixer lists running programs on Windows 10.
 - Games added by hand keep their profile after a version folder changes if only one profile matches. An exact path always wins.
 
 ## [0.12.0] - 2026-12-28

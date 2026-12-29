@@ -1,18 +1,21 @@
 //! Which device Windows gives to a program, the same setting as in the volume mixer of Windows.
 //!
-//! Windows does not document this interface. EarTrumpet and SoundSwitch use it too, and the layout below is the one that
-//! has been there since Windows 10 21H2. Windows keeps the choice for the program file, also after a restart. It refuses
-//! programs that have not used sound yet.
+//! Windows does not document this interface. EarTrumpet and SoundSwitch use it too, and the layout below is the same on
+//! Windows 10 and later. Older Windows uses another id for it. Windows keeps the choice for the program file, also
+//! after a restart. It refuses programs that have not used sound yet.
 use std::ffi::c_void;
 use windows::{
     core::{h, IInspectable_Vtbl, IUnknown, Interface, Result, GUID, HRESULT, HSTRING},
     Win32::{
+        Foundation::E_NOINTERFACE,
         Media::Audio::{eConsole, eMultimedia, eRender, EDataFlow, ERole},
         System::WinRT::{IActivationFactory, RoGetActivationFactory},
     },
 };
 
 const CONFIG: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
+/// Windows builds before 21390, including every Windows 10, use this id.
+const CONFIG_OLD: GUID = GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258);
 /// Around a device id, for devices that play
 const PREFIX: &str = r"\\?\SWD#MMDEVAPI#";
 const SUFFIX: &str = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
@@ -32,17 +35,22 @@ pub struct Router(IUnknown);
 impl Router {
     /// COM must be ready on this thread.
     pub fn new() -> Result<Self> {
-        // SAFETY: `query` hands over one reference, which `from_raw` takes.
+        // SAFETY: `query` hands over one reference for either id, which `from_raw` takes.
         unsafe {
             let f: IActivationFactory = RoGetActivationFactory(h!("Windows.Media.Internal.AudioPolicyConfig"))?;
             let mut p = std::ptr::null_mut();
-            f.query(&CONFIG, &mut p).ok()?;
+            let hr = f.query(&CONFIG, &mut p);
+            if hr == E_NOINTERFACE {
+                f.query(&CONFIG_OLD, &mut p).ok()?;
+            } else {
+                hr.ok()?;
+            }
             Ok(Self(IUnknown::from_raw(p)))
         }
     }
 
     fn table(&self) -> &ConfigVtbl {
-        // SAFETY: the interface was asked for by its id, and this is its layout.
+        // SAFETY: the interface was asked for by one of its two ids, and both have this layout.
         unsafe { &**(self.0.as_raw() as *const *const ConfigVtbl) }
     }
 
