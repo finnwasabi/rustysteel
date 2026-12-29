@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Changed
+- Volume keys no longer wait for the mixer to load preset lists and draw their previews.
 - Pages slide gently into view, mixer shortcuts fade in, and button presses and dialog backgrounds change more smoothly.
 
 ### Fixed
