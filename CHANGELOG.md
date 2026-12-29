@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Changed
+- Volume keys no longer wait for the mixer to load preset lists and draw their previews.
+
 ### Fixed
 - The mixer lists running programs on Windows 10.
 - A change made right after you switch presets now goes to the preset you see. Before, the settings of the preset you left could be saved into the new one, or the change was lost. A preset that could not be loaded is tried again a few times.

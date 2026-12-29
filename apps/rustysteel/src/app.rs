@@ -1331,7 +1331,10 @@ impl App {
                 }
                 Request::Board => lock(&self.sound).board(),
                 Request::Outputs => tell(crate::sound::outputs()),
-                Request::Presets { channel } => tell(lock(&self.sound).presets(channel)),
+                Request::Presets { channel } => {
+                    let dir = lock(&self.sound).preset_dir();
+                    tell(Sound::presets(&dir, channel))
+                }
                 Request::GetPreset { id } => tell(lock(&self.sound).preset(&id)),
                 Request::SavePreset { id, data } => tell(self.edit_preset(&id, |s| s.save_preset(&id, data))),
                 Request::ResetPreset { id } => tell(self.edit_preset(&id, |s| s.reset_preset(&id))),
