@@ -3,6 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
 ## [Unreleased]
+
 ### Fixed
 - The mixer lists running programs on Windows 10.
 
