@@ -49,12 +49,35 @@ fn new_version(a: &str, b: &str) -> bool {
     false
 }
 
+/// An exact path always wins. Only follow an update if it points to one profile.
+pub fn profile<'a>(games: &'a [Game], path: &str, foreground: bool) -> Option<&'a Game> {
+    let running = plain(path);
+    let mut fallback = None;
+    let mut ambiguous = false;
+    for game in games.iter().filter(|g| !g.exe.is_empty()) {
+        let saved = plain(&game.exe);
+        if saved == running {
+            return Some(game);
+        }
+        if !ambiguous && Game::same_exe(&saved, &running) {
+            ambiguous = fallback.replace(game).is_some();
+        }
+    }
+    if ambiguous {
+        return None;
+    }
+    if foreground && fallback.is_none() {
+        return games.iter().find(|g| g.in_folder(path));
+    }
+    fallback
+}
+
 impl Game {
     pub fn is_exe(&self, path: &str) -> bool {
-        if self.exe.is_empty() {
-            return false;
-        }
-        let (saved, running) = (plain(&self.exe), plain(path));
+        !self.exe.is_empty() && Self::same_exe(&plain(&self.exe), &plain(path))
+    }
+
+    fn same_exe(saved: &str, running: &str) -> bool {
         let (mut a, mut b) = (saved.split('\\'), running.split('\\'));
         if a.next_back() != b.next_back() {
             return false;
@@ -76,9 +99,12 @@ impl Game {
 
     /// For the program whose window is in front. Many games start one program and then play in another.
     pub fn owns(&self, path: &str) -> bool {
+        self.is_exe(path) || self.in_folder(path)
+    }
+
+    fn in_folder(&self, path: &str) -> bool {
         let folder = plain(&self.folder);
-        let inside = || !folder.is_empty() && plain(path).starts_with(&format!("{}\\", folder.trim_end_matches('\\')));
-        self.is_exe(path) || (inside() && !self.is_launcher(path))
+        !folder.is_empty() && plain(path).starts_with(&format!("{}\\", folder.trim_end_matches('\\'))) && !self.is_launcher(path)
     }
 }
 
@@ -91,6 +117,39 @@ mod tests {
             exe: exe.into(),
             ..Game::default()
         }
+    }
+
+    #[test]
+    fn exact_paths_win_in_either_order() {
+        let mut games = [game("c:/games/app-1.0/game.exe"), game("c:/games/app-2.0/game.exe")];
+        for foreground in [false, true] {
+            for _ in 0..2 {
+                let found = profile(&games, r"C:\Games\App-2.0\Game.exe", foreground);
+                assert_eq!(found.map(|g| g.exe.as_str()), Some("c:/games/app-2.0/game.exe"));
+                games.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn only_one_profile_can_follow_an_update() {
+        let games = [game("c:/games/app-1.0/game.exe"), game("c:/games/app-2.0/game.exe")];
+        let path = "c:/games/app-3.0/game.exe";
+        for foreground in [false, true] {
+            assert_eq!(profile(&games, path, foreground), None);
+            assert_eq!(profile(&games[..1], path, foreground), Some(&games[0]));
+        }
+    }
+
+    #[test]
+    fn a_folder_cannot_override_or_break_a_tie_between_executables() {
+        let mut folder = game("c:/games/other.exe");
+        folder.folder = "c:/games".into();
+        let games = [folder, game("c:/games/app-1.0/game.exe"), game("c:/games/app-2.0/game.exe")];
+        assert_eq!(profile(&games, &games[2].exe, true), Some(&games[2]));
+        assert_eq!(profile(&games, "c:/games/app-3.0/game.exe", true), None);
+        assert_eq!(profile(&games, "c:/games/helper.exe", true), Some(&games[0]));
+        assert_eq!(profile(&games, "c:/games/helper.exe", false), None);
     }
 
     #[test]

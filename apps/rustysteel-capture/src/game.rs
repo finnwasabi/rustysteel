@@ -1,7 +1,7 @@
 //! Decides which window is a game, from the folder of its executable. Only the path is read, never the game itself.
 use rustysteel_common::{
     config::Capture,
-    games::{plain, Game as Profile},
+    games::{plain, profile, Game as Profile},
 };
 use windows::{
     core::{BOOL, PWSTR},
@@ -112,7 +112,7 @@ fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> O
         window,
         pid,
         exe: file_name(&path).to_string(),
-        name: profiles.iter().find(|p| p.owns(&path)).map_or_else(|| title(&path), |p| p.name.clone()),
+        name: profile(profiles, &path, true).map_or_else(|| title(&path), |p| p.name.clone()),
     })
 }
 
