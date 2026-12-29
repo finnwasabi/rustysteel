@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
-## [Unreleased]
+## [0.13.0] - 2026-12-29
 
 ### Changed
 - Volume keys no longer wait for the mixer to load preset lists and draw their previews.
@@ -11,7 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Pages slide gently into view, mixer shortcuts fade in, and button presses and dialog backgrounds change more smoothly.
 
 ### Fixed
-- The mixer lists running programs on Windows 10.
+- The mixer tries the older Windows 10 audio policy interface when the newer one is unavailable. The interface fallback is verified on Windows 10 19045; actual playback and routing on LTSC 19044 still need confirmation.
 - When the list of programs in the mixer cannot be loaded, the error is shown once instead of coming back every two seconds.
 - The window uses less memory after you close Add a game.
 - The mixer no longer uses more memory each time its channels change.
@@ -19,6 +19,8 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Long game, preset and clip names stay inside their boxes instead of wrapping out of the title bar or pushing controls off the page.
 - Games added by hand keep their profile after a version folder changes if only one profile matches. An exact path always wins.
 - A change made right after you switch presets now goes to the preset you see. Before, the settings of the preset you left could be saved into the new one, or the change was lost. A preset that could not be loaded is tried again a few times.
+
+Thanks to [kspinfps](https://github.com/kspinfps) for the compatibility, performance, preset, and interface improvements in this release.
 
 ## [0.12.0] - 2026-12-28
 
