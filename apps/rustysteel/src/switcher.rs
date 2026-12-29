@@ -1,6 +1,9 @@
 //! Notices which game is running, so that its preset can be used.
 use crate::programs;
-use rustysteel_common::{games::Game, processes};
+use rustysteel_common::{
+    games::{profile, Game},
+    processes,
+};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, TRUE},
     UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible},
@@ -24,12 +27,12 @@ pub fn look(games: &[Game], before: Option<&Seen>, search: bool) -> Option<Seen>
     // SAFETY: no preconditions.
     let pid = process(unsafe { GetForegroundWindow() });
     if let Some(path) = programs::path(pid) {
-        if let Some(g) = games.iter().find(|g| g.owns(&path)) {
+        if let Some(g) = profile(games, &path, true) {
             let game = g.exe.clone();
             return Some(Seen { game, pid, path });
         }
     }
-    let runs = |s: &&Seen| games.iter().any(|g| g.exe == s.game) && programs::path(s.pid).as_ref() == Some(&s.path);
+    let runs = |s: &&Seen| profile(games, &s.path, true).is_some_and(|g| g.exe == s.game) && programs::path(s.pid).as_ref() == Some(&s.path);
     before.filter(runs).cloned().or_else(|| search.then(|| running(games)).flatten())
 }
 
@@ -64,7 +67,7 @@ fn running(games: &[Game]) -> Option<Seen> {
     processes::each(|name, pid| {
         if names.contains(&squeezed(name)) {
             found = programs::path(pid).and_then(|path| {
-                let game = games.iter().find(|g| g.is_exe(&path))?.exe.clone();
+                let game = profile(games, &path, false)?.exe.clone();
                 Some(Seen { game, pid, path })
             });
         }

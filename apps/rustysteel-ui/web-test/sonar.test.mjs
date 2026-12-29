@@ -1,0 +1,343 @@
+// How the channel page loads presets, with the real sonar.js and a stubbed main process.
+// Run it with: node --test apps/rustysteel-ui/web-test/sonar.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import module from 'node:module';
+import * as hooks from './hooks.mjs';
+
+if (module.registerHooks) module.registerHooks(hooks);
+else module.register('./hooks.mjs', import.meta.url);
+const { T, restart, state } = await import('./host.mjs');
+
+const TRIES = 3; // as in sonar.js
+let fresh = 0;
+/// A new copy of sonar.js, so that no test sees what an earlier one left
+async function page() {
+  restart();
+  return import(`${new URL('../web/sonar.js', import.meta.url).href}?${++fresh}`);
+}
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
+/// What the window does every 2 seconds: the settings are read, and everything that listens hears of it
+const refresh = async (times = 1) => { for (let i = 0; i < times; i++) { for (const f of T.refreshers) f(); await flush(); } };
+const settings = marker => ({
+  marker,
+  parametricEQ: { enabled: true, ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`filter${i + 1}`, { enabled: true, frequency: 100 * (i + 1), gain: 0, qFactor: 1, type: 'peakingEQ' }])) },
+  bassBoostState: { enabled: true, value: 0 }, voiceClarityState: { enabled: true, value: 0 }, trebleBoostState: { enabled: true, value: 0 },
+  virtualSurroundState: false, formFactor: 'headphones', reverbGainDB: -6,
+  virtualSurroundChannels: Object.fromEntries(['center', 'frontLeft', 'frontRight', 'sideLeft', 'sideRight', 'rearLeft', 'rearRight'].map(k => [k, { position: 0, gain: 0 }])),
+  smartVolume: { enabled: false, volumeLevel: 0.5, loudness: 'balanced' }, generalGain: 0,
+});
+const last = id => T.gets.findLast(g => g.id === id);
+const answer = id => { const data = settings(id); last(id).resolve({ data, curve: [0, 0], changed: false, original: structuredClone(data) }); };
+const asked = id => T.gets.filter(g => g.id === id).length;
+/// Moves the Gain slider that is on the page now, and answers where the change went
+async function edit(v) {
+  const before = T.saves.length;
+  T.sliders.findLast(s => s.label === 'Gain').oninput(v);
+  await flush();
+  const s = T.saves.at(-1);
+  return T.saves.length > before ? `${s.id} with the settings of ${s.data.marker}` : 'not saved';
+}
+/// The Game page, with A on it
+async function game() {
+  const sonar = await page();
+  sonar.open(1);
+  await flush();
+  answer('A');
+  await flush();
+  return sonar;
+}
+/// B is chosen on the Game page.
+async function choose(sonar, id) {
+  T.config.sound.game.preset = id;
+  sonar.show();
+  await flush();
+}
+
+/// Clicks a preset button in the favourites bar, as the user does on the channel page
+async function pick(name) {
+  T.buttons.findLast(b => b.title === name).onclick();
+  await flush();
+}
+
+test('a preset that fails once is shown after the next refreshes', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  last('B').reject('Busy');
+  await flush();
+  assert.equal(await edit(3), 'A with the settings of A');
+  await refresh(2);
+  assert.equal(asked('B'), 2, 'the refresh did not try B again');
+  answer('B');
+  await flush();
+  assert.equal(await edit(3), 'B with the settings of B');
+  await refresh(2);
+  assert.equal(asked('B'), 2, 'a refresh asked for B again after it was shown');
+  assert.equal(T.toasts.length, 1);
+});
+
+test('a list that fails once is read again by the next refreshes', async () => {
+  const sonar = await game();
+  T.listFails = 1;
+  await choose(sonar, 'B');
+  assert.equal(asked('B'), 0);
+  await refresh(2);
+  assert.equal(asked('B'), 1, 'the refresh did not read the list again');
+  answer('B');
+  await flush();
+  assert.equal(await edit(3), 'B with the settings of B');
+  assert.equal(T.toasts.length, 1);
+});
+
+test('a preset that always fails is asked a few times, with one error', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  for (let i = 0; i < 10; i++) {
+    last('B').reject('Damaged');
+    await refresh();
+  }
+  assert.equal(asked('B'), TRIES);
+  assert.equal(T.toasts.length, 1);
+  assert.equal(await edit(3), 'A with the settings of A', 'the preset that is shown can still be changed');
+  await choose(sonar, 'B');
+  assert.equal(asked('B'), TRIES + 1, 'choosing B again did not start anew');
+  last('B').reject('Damaged');
+  await flush();
+  await refresh();
+  assert.equal(asked('B'), TRIES + 2, 'refreshes did not try B again after it was chosen anew');
+  assert.equal(T.toasts.length, 2, 'the error was not shown again after B was chosen anew');
+});
+
+test('an older answer that comes late changes nothing', async () => {
+  const sonar = await page();
+  sonar.open(1);
+  await flush();
+  await choose(sonar, 'B');
+  answer('B');
+  await flush();
+  answer('A');
+  await flush();
+  assert.equal(await edit(3), 'B with the settings of B');
+});
+
+test('a change while the next preset loads goes to the one that is shown', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  await refresh(2);
+  assert.equal(asked('B'), 1, 'a refresh started the load again while it was on its way');
+  assert.equal(await edit(3), 'A with the settings of A');
+  answer('B');
+  await flush();
+  assert.equal(await edit(4), 'B with the settings of B');
+});
+
+test('a list that always fails is read a few times, with one error', async () => {
+  const sonar = await game();
+  const before = T.lists.read;
+  T.listFails = Infinity;
+  await choose(sonar, 'B');
+  await refresh(10);
+  assert.equal(T.lists.read - before, TRIES);
+  assert.equal(T.toasts.length, 1);
+  assert.equal(await edit(3), 'A with the settings of A');
+});
+
+test('clicking a preset asks for it once and recovers after one failure', async () => {
+  await game();
+  await pick('B');
+  assert.equal(asked('B'), 1, 'clicking B asked for it more than once');
+  last('B').reject('Busy');
+  await flush();
+  assert.equal(T.toasts.length, 1);
+  assert.equal(await edit(3), 'A with the settings of A');
+  await refresh(2);
+  assert.equal(asked('B'), 2);
+  answer('B');
+  await flush();
+  assert.equal(await edit(4), 'B with the settings of B');
+  assert.equal(T.toasts.length, 1);
+});
+
+test('clicking a preset again after TRIES catches a failure and starts anew', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  for (let i = 0; i < 6; i++) {
+    last('B').reject('Busy');
+    await flush();
+    await refresh();
+  }
+  assert.equal(asked('B'), TRIES);
+  await pick('B');
+  assert.equal(asked('B'), TRIES + 1);
+  last('B').reject('Still busy');
+  await flush();
+  assert.equal(T.toasts.length, 2);
+  await refresh();
+  assert.equal(asked('B'), TRIES + 2);
+  answer('B');
+  await flush();
+  assert.equal(await edit(4), 'B with the settings of B');
+});
+
+test('a refresh loads a preset that changed in the settings and resets failure count for the new preset', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  for (let i = 0; i < 4; i++) {
+    last('B').reject('Damaged');
+    await flush();
+    await refresh();
+  }
+  assert.equal(asked('B'), TRIES);
+  assert.equal(T.toasts.length, 1);
+  T.config.sound.game.preset = 'A';
+  await refresh();
+  assert.equal(asked('A'), 2);
+  last('A').reject('Busy');
+  await flush();
+  assert.equal(T.toasts.length, 2, 'the new preset did not get its own error');
+  await refresh();
+  assert.equal(asked('A'), 3, 'the new preset did not get its own retries');
+  answer('A');
+  await flush();
+  assert.equal(await edit(3), 'A with the settings of A');
+});
+
+test('an older failure does not break or show an error for the newer load', async () => {
+  const sonar = await page();
+  sonar.open(1);
+  await flush();
+  await choose(sonar, 'B');
+  last('A').reject('Old');
+  await flush();
+  assert.equal(T.toasts.length, 0, 'the older failure showed an error');
+  await refresh(2);
+  assert.equal(asked('B'), 1, 'the older failure made refreshes start B again while it was loading');
+  last('B').reject('Busy');
+  await flush();
+  assert.equal(T.toasts.length, 1, 'the newer load did not show its error');
+  await refresh();
+  assert.equal(asked('B'), 2);
+  answer('B');
+  await flush();
+  assert.equal(await edit(3), 'B with the settings of B');
+});
+
+test('a presets event during a retry starts anew and recovers', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  last('B').reject('Busy');
+  await flush();
+  await refresh();
+  assert.equal(asked('B'), 2);
+  const retry = last('B');
+  dispatchEvent(new Event('presets'));
+  await flush();
+  assert.equal(asked('B'), 3);
+  retry.reject('Stale retry');
+  await flush();
+  assert.equal(T.toasts.length, 1);
+  answer('B');
+  await flush();
+  assert.equal(await edit(3), 'B with the settings of B');
+});
+
+test('a change on another channel before it loads is not saved, and leaving stops a pending load', async () => {
+  const sonar = await game();
+  sonar.open(3);
+  await flush();
+  assert.equal(await edit(3), 'not saved');
+  sonar.open(0);
+  answer('C');
+  await flush();
+  sonar.open(1);
+  await flush();
+  assert.equal(await edit(4), 'A with the settings of A', 'the pending Chat load overwrote Game while on the mixer');
+  answer('A');
+  await flush();
+  assert.equal(await edit(5), 'A with the settings of A');
+});
+
+test('hidden page does not burn retries, and showing it again recovers', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  last('B').reject('Busy');
+  await flush();
+  T.elements.get('sonar').hidden = true;
+  await refresh(5);
+  assert.equal(asked('B'), 1, 'a hidden page retried in the background');
+  T.elements.get('sonar').hidden = false;
+  sonar.show();
+  await flush();
+  assert.equal(asked('B'), 2);
+  answer('B');
+  await flush();
+  assert.equal(await edit(3), 'B with the settings of B');
+});
+
+test('switching A, B, A quickly ignores a late B and an older A', async () => {
+  const sonar = await page();
+  sonar.open(1);
+  await flush();
+  const firstA = last('A');
+  await choose(sonar, 'B');
+  const firstB = last('B');
+  await choose(sonar, 'A');
+  const secondA = last('A');
+  firstB.resolve({ data: settings('B'), curve: [0, 0], changed: false, original: settings('B') });
+  firstA.resolve({ data: settings('old-A'), curve: [0, 0], changed: false, original: settings('old-A') });
+  await flush();
+  secondA.resolve({ data: settings('new-A'), curve: [0, 0], changed: false, original: settings('new-A') });
+  await flush();
+  assert.equal(await edit(3), 'A with the settings of new-A');
+});
+
+test('a list that no longer has the wanted preset does not ask for it or retry', async () => {
+  const sonar = await game();
+  T.lists[1] = [{ id: 'A', name: 'A', favourite: true }];
+  await choose(sonar, 'B');
+  await refresh(3);
+  assert.equal(asked('B'), 0);
+  assert.equal(T.toasts.length, 0);
+});
+
+test('a failed refresh inside load does not throw, and the next refresh loads the channel', async () => {
+  const sonar = await page();
+  state.config = undefined;
+  sonar.open(1);
+  await flush();
+  assert.equal(T.toasts.length, 0);
+  state.config = T.config;
+  await refresh();
+  assert.equal(asked('A'), 1, 'the next refresh did not load A after refresh failed inside load');
+  answer('A');
+  await flush();
+  assert.equal(await edit(3), 'A with the settings of A');
+});
+
+test('an older load waiting on refresh does not clobber a newer load', async () => {
+  const sonar = await page();
+  state.config = undefined;
+  let resume;
+  T.onRefreshCall = () => new Promise(r => { resume = r; });
+  sonar.open(1);
+  await flush();
+  state.config = T.config;
+  sonar.open(3);
+  await flush();
+  last('C').reject('Busy');
+  await flush();
+  const reads = T.lists.read;
+  resume();
+  await flush();
+  assert.equal(T.lists.read, reads, 'the older load kept running after a newer one started');
+  await refresh();
+  assert.equal(asked('C'), 2, 'the older load clobbered the newer channel and stopped retries');
+  last('C').reject('Busy');
+  await flush();
+  assert.equal(T.toasts.length, 1, 'the older load reset the failure count of the newer channel');
+  await refresh();
+  assert.equal(asked('C'), 3);
+  answer('C');
+  await flush();
+  assert.equal(await edit(3), 'C with the settings of C');
+});
