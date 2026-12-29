@@ -67,7 +67,7 @@ output, .number { font-variant-numeric: tabular-nums; }
 
 /* Controls */
 button, select, input { font: inherit; color: inherit; }
-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); font-weight: 500; white-space: nowrap; transition: background var(--quick), border-color var(--quick), color var(--quick); }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); font-weight: 500; white-space: nowrap; transition: background var(--quick), border-color var(--quick), color var(--quick), transform var(--quick); }
 button:hover { background: var(--hover); }
 button:active { transform: translateY(1px); }
 button:disabled { color: var(--dim); opacity: .55; pointer-events: none; }
@@ -120,7 +120,8 @@ input:is([type=range], [type=checkbox]):disabled { opacity: .4; }
 .segments button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
 
 /* Popups */
-[popover], dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--pop); color: var(--ink); box-shadow: var(--shadow); opacity: 0; transition-property: opacity, translate, display, overlay; transition-duration: 160ms; transition-timing-function: cubic-bezier(.2, .8, .2, 1); transition-behavior: allow-discrete; }
+[popover], dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--pop); color: var(--ink); box-shadow: var(--shadow); }
+[popover], dialog, dialog::backdrop { opacity: 0; transition-property: opacity, translate, display, overlay; transition-duration: 160ms; transition-timing-function: cubic-bezier(.2, .8, .2, 1); transition-behavior: allow-discrete; }
 [popover]:popover-open, dialog[open] { opacity: 1; translate: 0 0; @starting-style { opacity: 0; translate: 0 -6px; } }
 .pop { position: fixed; inset: auto; margin: 6px 0; padding: 6px; min-width: 208px; position-area: block-end span-inline-start; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
 .pop.wide { width: 344px; padding: 20px; display: none; }
@@ -148,6 +149,9 @@ dialog.welcome, dialog.choice { width: 640px; }
 .ways li { text-wrap: pretty; }
 dialog .row :is(p, .segments) { margin: 0; }
 dialog::backdrop { background: light-dark(#0006, #000a); }
+dialog[open]::backdrop { opacity: 1; }
+@starting-style { dialog[open]::backdrop { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) { body:has(> dialog:not([open])) > main { pointer-events: none; } }
 dialog p { margin-top: 8px; color: var(--dim); text-wrap: pretty; }
 dialog input[type=text] { width: 100%; margin-top: 16px; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
@@ -182,7 +186,7 @@ dialog .buttons .first { margin-right: auto; margin-left: -14px; }
 #theme { margin-top: auto; }
 main { overflow: hidden; position: relative; }
 /* Every page but the library is one column in the middle, as wide as its content needs. */
-main > section { --wide: 100%; height: 100%; overflow: hidden auto; padding: 24px max(32px, (100% - var(--wide)) / 2) 32px; scrollbar-gutter: stable; }
+main > section { --wide: 100%; height: 100%; overflow: hidden auto; padding: 24px max(32px, (100% - var(--wide)) / 2) 32px; scrollbar-gutter: stable; transition: opacity var(--quick), translate var(--quick); @starting-style { opacity: 0; translate: 0 -6px; } }
 section .head { display: flex; align-items: center; gap: 12px; }
 .notice { display: flex; align-items: center; gap: 24px; margin-bottom: 16px; padding: 12px 12px 12px 20px; border: 1px solid var(--edge); border-radius: 8px; }
 .notice p { flex: 1; color: var(--dim); text-wrap: pretty; }
@@ -262,7 +266,7 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .chip.on::before { background: var(--c); box-shadow: none; }
 .chip.ghost { position: fixed; z-index: 5; left: 0; top: 0; max-width: 200px; pointer-events: none; box-shadow: var(--shadow); }
 .strip.turned { grid-template-rows: 56px 1fr; }
-.shortcuts { display: grid; gap: 16px; align-content: start; padding: 20px 16px; }
+.shortcuts { display: grid; gap: 16px; align-content: start; padding: 20px 16px; transition: opacity var(--quick); @starting-style { opacity: .7; } }
 .shortcuts label { display: grid; gap: 6px; font-size: 13px; color: var(--dim); }
 .shortcuts input { width: 100%; color: var(--ink); }
 #chatmix { grid-column: 2 / span 2; grid-row: 2; display: grid; grid-template-columns: 20px 1fr 20px; align-items: center; gap: 14px; margin: 0 1px 0 0; padding: 12px 20px; background: var(--panel); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; }

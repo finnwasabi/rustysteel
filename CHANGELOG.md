@@ -8,6 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Volume keys no longer wait for the mixer to load preset lists and draw their previews.
 - The Clips page opens faster when you have many clips.
 - The microphone test and the soundboard stop checking for updates while the window is minimised, and refresh as soon as it comes back.
+- Pages slide gently into view, mixer shortcuts fade in, and button presses and dialog backgrounds change more smoothly.
 
 ### Fixed
 - The mixer lists running programs on Windows 10.
