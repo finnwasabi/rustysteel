@@ -96,8 +96,8 @@ onRefresh(() => {
   const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg && !state.status.source.own ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels();
-  // A game has brought another preset along, and changes must not go to the old one.
-  else if (!$('sonar').hidden && coming !== undefined && coming !== s[key(page)].preset) load().catch(fail('Preset not loaded'));
+  // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
+  else if (!$('sonar').hidden && coming !== undefined && (coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail('Preset not loaded'));
 });
 
 // Mixer
@@ -332,21 +332,37 @@ const panel = (title, on, keys, ...children) => {
 };
 
 let loads = 0; // counts the loads, so that an older one that answers late changes nothing
-let coming; // the preset of the newest load, so that a refresh does not start it again while it is on its way or after it failed
+const TRIES = 3; // loads of one preset that the refreshes make, before it waits to be chosen again
+let coming; // the preset of the newest load
+let trying = false; // the newest load is on its way, so a refresh does not start it again
+let failed = 0; // how often the load of `coming` has failed in a row
 let held; // the page whose settings are in `data`
-async function load(fresh = false) {
+/// `again` is a refresh that tries once more, and only it keeps the count of failures.
+async function load(fresh = false, again = false) {
   const number = page, mine = ++loads;
   const gone = () => page !== number || mine !== loads;
-  // The error of an older load is not about what is shown now.
-  const newest = e => { if (!gone()) throw e; };
   if (fresh) forget();
   if (!state.config) await refresh();
-  const all = await presets(number, fresh).catch(newest);
+  const want = state.config.sound[key(number)].preset;
+  if (!again || want !== coming) failed = 0;
+  coming = want;
+  trying = true;
+  let all, r;
+  try {
+    all = await presets(number, fresh);
+    if (gone()) return;
+    // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
+    if (all.some(p => p.id === want)) r = await ask({ type: 'get_preset', id: want });
+  } catch (e) {
+    // The error of an older load is not about what is shown now, and the same error is told once.
+    if (gone()) return;
+    trying = false;
+    if (!failed++) throw e;
+    return;
+  }
   if (gone()) return;
-  const want = coming = state.config.sound[key(number)].preset;
-  // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
-  const r = all.some(p => p.id === want) ? await ask({ type: 'get_preset', id: want }).catch(newest) : undefined;
-  if (gone()) return;
+  trying = false;
+  failed = 0;
   list = all;
   id = want;
   held = number;

@@ -1,0 +1,81 @@
+// Everything sonar.js imports, without a window: the answers of the main process come when a test says so.
+
+/// An element that takes any property and any call
+export function fake() {
+  const store = new Map();
+  return new Proxy(function () {}, {
+    get(_, k) {
+      if (store.has(k)) return store.get(k);
+      if (k === Symbol.iterator) return function* () {};
+      if (k === Symbol.toPrimitive) return () => '';
+      if (k === 'then') return undefined;
+      if (k === 'hidden' || k === 'isConnected') return false;
+      const v = fake();
+      store.set(k, v);
+      return v;
+    },
+    set(_, k, v) { store.set(k, v); return true; },
+    apply: () => fake(),
+  });
+}
+
+export const T = {};
+export function restart() {
+  Object.assign(T, {
+    config: { sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
+    lists: { read: 0, 1: [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }], 3: [{ id: 'C', name: 'C' }] },
+    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], refreshers: [], elements: new Map(),
+  });
+  state.config = T.config;
+  state.status = { source: {} };
+}
+
+globalThis.document = fake();
+globalThis.localStorage = {};
+const events = new EventTarget();
+globalThis.addEventListener = events.addEventListener.bind(events);
+globalThis.dispatchEvent = events.dispatchEvent.bind(events);
+
+// ui.js
+export const state = {};
+export const $ = id => { if (!T.elements.has(id)) T.elements.set(id, fake()); return T.elements.get(id); };
+export function ask(request) {
+  if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
+  if (request.type === 'save_preset') {
+    T.saves.push({ id: request.id, data: request.data });
+    return Promise.resolve({ curve: [0, 0], changed: true, original: request.data });
+  }
+  return Promise.resolve({});
+}
+export const make = (tag, { icon, data, css, ...props } = {}) => { const e = fake(); Object.assign(e, props); return e; };
+export const fail = what => e => { T.toasts.push(`${what}: ${e}`); };
+export const onRefresh = f => { T.refreshers.push(f); };
+export const refresh = async () => {};
+export const change = async edit => { edit(state.config); return true; };
+export const slider = options => { const s = fake(); s.out = fake(); T.sliders.push(options); return s; };
+export const latest = send => value => send(value);
+export const square = (name, label, onclick) => make('button', { onclick });
+export const decibels = v => `${v} dB`;
+export const unseen = () => false;
+export const question = async () => true;
+export const invoke = async () => {};
+export const redraw = () => {}, menu = () => {}, toast = () => {};
+export const boost = fake, empty = fake, hotkey = fake, keycaps = fake, search = fake, segments = fake, text = fake, toggle = fake;
+
+// presets.js
+export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 'media'], [5, 'Aux', 'aux'], [2, 'Mic', 'mic']];
+export const channel = number => CHANNELS.find(c => c[0] === number);
+export async function presets(number) {
+  T.lists.read++;
+  if (T.listFails > 0) { T.listFails--; throw 'The list could not be read'; }
+  return T.lists[number];
+}
+export const forget = () => {}, origin = () => 'My preset', svg = fake, tile = fake;
+export const use = async () => {}, copy = async () => {}, fromFile = async () => {}, pick = async () => {}, remove = async () => {}, rename = async () => {}, reset = async () => {}, star = async () => {}, toFile = async () => {};
+
+// settings.js, setup.js, fit.js, voice.js, changer.js, meter.js and icons.js
+export const devices = async () => [], importSonar = () => {}, ordered = () => [], prefer = () => {}, sound = () => {};
+export const missing = () => ({}), startup = () => {};
+export const find = () => {}, HEAD = '';
+export const check = fake, voice = () => [];
+export const changer = fake, studio = fake, meter = fake, icon = fake;
