@@ -1,5 +1,5 @@
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
-import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
+import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, readable, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
@@ -39,7 +39,7 @@ export function open(n) {
   browsing = false;
   if (n) { $('channel').dataset.channel = key(n); $('channel').setAttribute('aria-labelledby', `tab${n}`); load().catch(fail('Preset not loaded')); }
 }
-export function show() { forget(); page ? load().catch(fail('Preset not loaded')) : labels(); }
+export function show() { forget(); page ? load().catch(fail('Preset not loaded')) : labels().catch(mixerFailed); }
 
 const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
@@ -95,16 +95,17 @@ onRefresh(() => {
   if (none?.label) { $('restore').textContent = none.label; $('restore').className = none.main ? 'main' : ''; }
   const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg && !state.status.source.own ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
-  if (!page) labels();
-  // A game has brought another preset along, and changes must not go to the old one.
-  else if (!$('sonar').hidden && id !== undefined && id !== s[key(page)].preset) load().catch(fail('Preset not loaded'));
+  if (!page) labels().catch(mixerFailed);
+  // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
+  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail('Preset not loaded'));
 });
 
 // Mixer
 
 const strips = new Map();
+let mixerBoost;
 /// What records from the microphone, with its boost above that
-const louder = apps => { const b = boost(); return make('div', { className: 'apps' }, make('h3', { textContent: 'Boost' }), make('div', { className: 'boost' }, b, b.out), apps); };
+const louder = apps => { const b = mixerBoost ??= boost(); return make('div', { className: 'apps' }, make('h3', { textContent: 'Boost' }), make('div', { className: 'boost' }, b, b.out), apps); };
 function strip(number) {
   const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
   const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
@@ -163,7 +164,14 @@ async function input(anchor) {
 
 let names = [], hidden = [];
 const lookup = () => Promise.all([devices(), ask({ type: 'inputs' })]).then(([d, i]) => { names = [...d.outputs, ...i.inputs]; hidden = d.hidden; }).catch(() => {});
-let looked = lookup(), when = Date.now();
+let looked = lookup(), when = Date.now(), labelError;
+const mixerFailed = e => {
+  const detail = readable(e);
+  if (detail === labelError) return;
+  labelError = detail;
+  fail('Mixer not loaded')(e);
+};
+addEventListener('lost', () => { labelError = undefined; });
 async function labels() {
   if ($('sonar').hidden || !strips.size) return;
   await looked;
@@ -182,6 +190,7 @@ async function labels() {
     x.device.parentElement.classList.toggle('same', !own && n !== 2);
   }
   chips((await ask({ type: 'apps' })).apps);
+  labelError = undefined;
 }
 
 // Programs, as chips that can be dragged to another channel or moved with a menu
@@ -271,7 +280,7 @@ function mixer(all) {
     shown = undefined;
     $('mixer').replaceChildren(...boxes, ...all.length > 2 ? [chatmix] : []);
     for (const [n] of CHANNELS) $(`tab${n}`).hidden = !strips.has(n);
-    labels().catch(fail('Mixer not loaded'));
+    labels().catch(mixerFailed);
   }
   if (document.activeElement !== mix && mix.valueAsNumber !== state.config.sound.chat_mix) mix.set(state.config.sound.chat_mix);
   for (const a of all) {
@@ -315,7 +324,7 @@ let list = [], id, data, curve = [], changed = false, band = 1;
 let original; // the settings as they came, while the preset is changed
 let resets = []; // the button of each panel that shows only then
 
-addEventListener('presets', () => { if (page) load().catch(fail('Preset not loaded')); else labels(); });
+addEventListener('presets', () => { if (page) load().catch(fail('Preset not loaded')); else labels().catch(mixerFailed); });
 
 /// `keys` are the settings in the preset that the panel is for.
 const panel = (title, on, keys, ...children) => {
@@ -331,24 +340,54 @@ const panel = (title, on, keys, ...children) => {
   return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: title }), back, on), make('div', { className: 'body' }, ...children));
 };
 
-async function load(fresh = false) {
-  const number = page;
+let loads = 0; // counts the loads, so that an older one that answers late changes nothing
+const TRIES = 3; // loads of one preset that the refreshes make, before it waits to be chosen again
+let coming; // the preset of the newest load
+let trying = false; // the newest load is on its way, so a refresh does not start it again
+let failed = 0; // how often the load of `coming` has failed in a row
+let held; // the page whose settings are in `data`
+/// `again` is a refresh that tries once more, and only it keeps the count of failures.
+async function load(fresh = false, again = false) {
+  const number = page, mine = ++loads;
+  const gone = () => page !== number || mine !== loads;
   if (fresh) forget();
-  if (!state.config) await refresh();
-  const all = await presets(number, fresh);
-  if (page !== number) return;
-  list = all;
-  id = state.config.sound[key(number)].preset;
-  data = undefined;
-  if (list.some(p => p.id === id)) {
-    const r = await ask({ type: 'get_preset', id });
-    if (page !== number) return;
-    ({ data, curve, changed, original } = r);
+  if (!again) failed = 0;
+  trying = true;
+  let want, all, r;
+  try {
+    if (!state.config) await refresh();
+    if (gone()) return;
+    if (!state.config) { trying = false; return; }
+    want = state.config.sound[key(number)].preset;
+    if (want !== coming) failed = 0;
+    coming = want;
+    all = await presets(number, fresh);
+    if (gone()) return;
+    // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
+    if (all.some(p => p.id === want)) r = await ask({ type: 'get_preset', id: want });
+  } catch (e) {
+    // The error of an older load is not about what is shown now, and the same error is told once.
+    if (gone()) return;
+    trying = false;
+    if (!failed++) throw e;
+    return;
   }
+  if (gone()) return;
+  trying = false;
+  failed = 0;
+  list = all;
+  id = want;
+  held = number;
+  data = undefined;
+  if (r) ({ data, curve, changed, original } = r);
   draw();
 }
 const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail('Not changed'));
-const choose = p => use(page, p.id).then(() => load());
+const choose = async p => {
+  const number = page, before = loads;
+  if (await use(number, p.id) === false || page !== number) return;
+  if (loads === before) load().catch(fail('Preset not loaded'));
+};
 const create = async p => { const made = await copy(p); if (!made) return; await use(page, made); browsing = false; load(true); };
 const bringFile = async () => { const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
 const more = (anchor, p) => menu(anchor, [
@@ -440,7 +479,8 @@ const save = latest(async ([to, value]) => {
   current.tile.replaceWith(fresh);
   current.tile = fresh;
 });
-const edited = () => save([id, structuredClone(data)]);
+// After a switch of the page, the controls of the channel before can stay for a moment. A change there is not saved.
+const edited = () => held === page && save([id, structuredClone(data)]);
 
 let eq = {};
 const TONES = [['Bass', 'bassBoostState'], ['Voice', 'voiceClarityState'], ['Treble', 'trebleBoostState']];

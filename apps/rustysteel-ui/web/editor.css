@@ -56,8 +56,8 @@ textarea::placeholder { color: var(--dim); }
 .timeline.marked .names, .timeline.marked .lanes { grid-template-rows: 24px 24px 40px; }
 .timeline .name { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 0 10px; border-radius: 6px; background: var(--raised); font-size: 13px; line-height: 18px; }
 .timeline .name.sound { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; padding: 0 10px 0 6px; }
-.timeline .name.sound > .icon, .timeline .name.sound > .cut { color: var(--c); }
-.timeline .name.sound > .cut { flex: 0 0 48px; font-weight: 600; }
+.timeline .name.sound > .icon { color: var(--c); }
+.timeline .name.sound > .cut { flex: 0 0 48px; font-weight: 600; color: color-mix(in oklab, var(--c) 85%, var(--ink)); }
 .timeline .name.sound output { flex: 0 0 40px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
 .timeline .name.sound button { flex: none; width: 32px; height: 32px; }
 .timeline .name.sound button[aria-pressed=true] { background: var(--ink); color: var(--paper); }

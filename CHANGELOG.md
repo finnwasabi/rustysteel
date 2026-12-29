@@ -5,7 +5,21 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Changed
+- Volume keys no longer wait for the mixer to load preset lists and draw their previews.
+- The Clips page opens faster when you have many clips.
+- The microphone test and the soundboard stop checking for updates while the window is minimised, and refresh as soon as it comes back.
+- Pages slide gently into view, mixer shortcuts fade in, and button presses and dialog backgrounds change more smoothly.
 - Game presets now switch as soon as you bring a game to the front.
+
+### Fixed
+- The mixer lists running programs on Windows 10.
+- When the list of programs in the mixer cannot be loaded, the error is shown once instead of coming back every two seconds.
+- The window uses less memory after you close Add a game.
+- The mixer no longer uses more memory each time its channels change.
+- Active speaker buttons in the surround ring, hovered delete items, and clip timeline channel names are easier to read.
+- Long game, preset and clip names stay inside their boxes instead of wrapping out of the title bar or pushing controls off the page.
+- Games added by hand keep their profile after a version folder changes if only one profile matches. An exact path always wins.
+- A change made right after you switch presets now goes to the preset you see. Before, the settings of the preset you left could be saved into the new one, or the change was lost. A preset that could not be loaded is tried again a few times.
 
 ## [0.12.0] - 2026-12-28
 

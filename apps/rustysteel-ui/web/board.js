@@ -143,12 +143,20 @@ function paint() {
   halt.disabled = !playing.length;
   news.textContent = !state.status?.sound ? 'Switch the channels on in Audio, so that others hear this' : used ? 'Your microphone is in use, others hear this' : 'No program records your microphone now, so only you hear this';
 }
-let timer;
+let timer, run = 0;
 /// Follows what plays: often while something does, and now and then for the keys.
 async function look() {
   clearTimeout(timer);
-  if (page.hidden) return;
-  if (!unseen()) try { ({ playing, used } = await ask({ type: 'board' })); paint(); } catch { /* the page says so already */ }
-  clearTimeout(timer);
+  const mine = ++run;
+  if (page.hidden || unseen()) return;
+  try {
+    const r = await ask({ type: 'board' });
+    if (mine !== run) return;
+    ({ playing, used } = r);
+    if (!page.hidden) paint();
+  } catch { /* the page says so already */ }
+  if (mine !== run || page.hidden || unseen()) return;
   timer = setTimeout(look, playing.length ? 50 : 500);
 }
+addEventListener('away', look);
+document.addEventListener('visibilitychange', look);
