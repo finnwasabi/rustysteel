@@ -19,12 +19,14 @@ export function fake() {
   });
 }
 
+let events = new EventTarget();
 export const T = {};
 export function restart() {
+  events = new EventTarget();
   Object.assign(T, {
     config: { sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
-    lists: { read: 0, 1: [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }], 3: [{ id: 'C', name: 'C' }] },
-    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], refreshers: [], elements: new Map(),
+    lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
+    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
   });
   state.config = T.config;
   state.status = { source: {} };
@@ -32,9 +34,9 @@ export function restart() {
 
 globalThis.document = fake();
 globalThis.localStorage = {};
-const events = new EventTarget();
-globalThis.addEventListener = events.addEventListener.bind(events);
-globalThis.dispatchEvent = events.dispatchEvent.bind(events);
+globalThis.window = { __TAURI__: { core: { Channel: function () {} } } };
+globalThis.addEventListener = (...a) => events.addEventListener(...a);
+globalThis.dispatchEvent = (...a) => events.dispatchEvent(...a);
 
 // ui.js
 export const state = {};
@@ -47,11 +49,11 @@ export function ask(request) {
   }
   return Promise.resolve({});
 }
-export const make = (tag, { icon, data, css, ...props } = {}) => { const e = fake(); Object.assign(e, props); return e; };
+export const make = (tag, { icon, data, css, ...props } = {}) => { const e = fake(); Object.assign(e, props); if (tag === 'button') T.buttons.push(e); return e; };
 export const fail = what => e => { T.toasts.push(`${what}: ${e}`); };
 export const onRefresh = f => { T.refreshers.push(f); };
-export const refresh = async () => {};
-export const change = async edit => { edit(state.config); return true; };
+export const refresh = async () => T.onRefreshCall?.();
+export const change = async edit => { edit(state.config); for (const f of T.refreshers) f(); return true; };
 export const slider = options => { const s = fake(); s.out = fake(); T.sliders.push(options); return s; };
 export const latest = send => value => send(value);
 export const square = (name, label, onclick) => make('button', { onclick });
@@ -72,7 +74,7 @@ export async function presets(number) {
   return T.lists[number];
 }
 export const forget = () => {}, origin = () => 'My preset', svg = fake, tile = fake;
-export const use = async () => {}, copy = async () => {}, fromFile = async () => {}, pick = async () => {}, remove = async () => {}, rename = async () => {}, reset = async () => {}, star = async () => {}, toFile = async () => {};
+export const use = (number, id) => change(c => { c.sound[channel(number)[2]].preset = id; }), copy = async () => {}, fromFile = async () => {}, pick = async () => {}, remove = async () => {}, rename = async () => {}, reset = async () => {}, star = async () => {}, toFile = async () => {};
 
 // settings.js, setup.js, fit.js, voice.js, changer.js, meter.js and icons.js
 export const devices = async () => [], importSonar = () => {}, ordered = () => [], prefer = () => {}, sound = () => {};

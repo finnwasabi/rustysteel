@@ -97,7 +97,7 @@ onRefresh(() => {
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels().catch(mixerFailed);
   // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
-  else if (!$('sonar').hidden && coming !== undefined && (coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail('Preset not loaded'));
+  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail('Preset not loaded'));
 });
 
 // Mixer
@@ -351,13 +351,16 @@ async function load(fresh = false, again = false) {
   const number = page, mine = ++loads;
   const gone = () => page !== number || mine !== loads;
   if (fresh) forget();
-  if (!state.config) await refresh();
-  const want = state.config.sound[key(number)].preset;
-  if (!again || want !== coming) failed = 0;
-  coming = want;
+  if (!again) failed = 0;
   trying = true;
-  let all, r;
+  let want, all, r;
   try {
+    if (!state.config) await refresh();
+    if (gone()) return;
+    if (!state.config) { trying = false; return; }
+    want = state.config.sound[key(number)].preset;
+    if (want !== coming) failed = 0;
+    coming = want;
     all = await presets(number, fresh);
     if (gone()) return;
     // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
@@ -380,7 +383,11 @@ async function load(fresh = false, again = false) {
   draw();
 }
 const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail('Not changed'));
-const choose = p => use(page, p.id).then(() => load());
+const choose = async p => {
+  const number = page, before = loads;
+  if (await use(number, p.id) === false || page !== number) return;
+  if (loads === before) load().catch(fail('Preset not loaded'));
+};
 const create = async p => { const made = await copy(p); if (!made) return; await use(page, made); browsing = false; load(true); };
 const bringFile = async () => { const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
 const more = (anchor, p) => menu(anchor, [
