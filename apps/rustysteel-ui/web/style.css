@@ -149,7 +149,7 @@ dialog .row :is(p, .segments) { margin: 0; }
 dialog::backdrop { background: light-dark(#0006, #000a); }
 dialog[open]::backdrop { opacity: 1; }
 @starting-style { dialog[open]::backdrop { opacity: 0; } }
-@media (prefers-reduced-motion: no-preference) { body:has(> dialog:not([open])) > :not(dialog) { pointer-events: none; } }
+@media (prefers-reduced-motion: no-preference) { body:has(> dialog:not([open])) > main { pointer-events: none; } }
 dialog p { margin-top: 8px; color: var(--dim); text-wrap: pretty; }
 dialog input[type=text] { width: 100%; margin-top: 16px; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
