@@ -385,6 +385,16 @@ fn sound_path_with_the_presets_of_this_machine() {
     assert!(status(&mut c).sound.is_none());
 }
 
+/// The mixer asks for this list even when no program is playing.
+#[test]
+#[ignore = "needs Windows Audio and the audio policy service"]
+fn the_mixer_can_request_programs() {
+    let run = Run::new("mixer");
+    let mut c = run.connect();
+    let response = c.ask(&Request::Apps).unwrap();
+    assert!(matches!(response, Response::Apps { .. }), "{response:?}");
+}
+
 /// Moves this test program from channel to channel, and takes its setting back whatever happens.
 #[test]
 #[ignore = "needs Sonar on this machine"]
