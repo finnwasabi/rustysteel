@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Changed
+- Volume keys no longer wait for the mixer to load preset lists and draw their previews.
+
 ### Fixed
 - The mixer lists running programs on Windows 10.
 - Long game, preset and clip names stay inside their boxes instead of wrapping out of the title bar or pushing controls off the page.
