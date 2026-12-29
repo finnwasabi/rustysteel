@@ -1045,7 +1045,11 @@ impl Sound {
         Ok(Response::Mixer { strips })
     }
 
-    pub fn presets(&self, channel: u32) -> io::Result<Response> {
+    pub fn preset_dir(&self) -> PathBuf {
+        self.presets.clone()
+    }
+
+    pub fn presets(dir: &Path, channel: u32) -> io::Result<Response> {
         let entry = |(id, s): (String, presets::Stored)| PresetEntry {
             id,
             name: s.name,
@@ -1060,7 +1064,7 @@ impl Sound {
                 .collect(),
         };
         Ok(Response::Presets {
-            presets: presets::list(&self.presets, channel)?.into_iter().map(entry).collect(),
+            presets: presets::list(dir, channel)?.into_iter().map(entry).collect(),
         })
     }
 
