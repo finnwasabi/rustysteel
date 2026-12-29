@@ -56,6 +56,7 @@ export const slider = options => { const s = fake(); s.out = fake(); T.sliders.p
 export const latest = send => value => send(value);
 export const square = (name, label, onclick) => make('button', { onclick });
 export const decibels = v => `${v} dB`;
+export const readable = e => String(e?.message ?? e);
 export const unseen = () => false;
 export const question = async () => true;
 export const invoke = async () => {};

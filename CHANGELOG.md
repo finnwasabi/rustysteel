@@ -6,9 +6,11 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Changed
 - Volume keys no longer wait for the mixer to load preset lists and draw their previews.
+- The Clips page opens faster when you have many clips.
 
 ### Fixed
 - The mixer lists running programs on Windows 10.
+- When the list of programs in the mixer cannot be loaded, the error is shown once instead of coming back every two seconds.
 - A change made right after you switch presets now goes to the preset you see. Before, the settings of the preset you left could be saved into the new one, or the change was lost. A preset that could not be loaded is tried again a few times.
 
 ## [0.12.0] - 2026-12-28
