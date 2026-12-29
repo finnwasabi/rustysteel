@@ -130,7 +130,8 @@ input:is([type=range], [type=checkbox]):disabled { opacity: .4; }
 .pop.right { position-area: inline-end span-block-start; margin: 0 6px; position-try-fallbacks: flip-inline; }
 .pop > button { display: flex; width: 100%; justify-content: flex-start; gap: 12px; height: 36px; padding: 0 10px; border: 0; background: none; font-weight: 400; }
 .pop > button:hover, .pop > button:focus-visible { background: var(--hover); outline: none; }
-.pop > button.bad { color: var(--bad); }
+.pop button.bad { color: var(--bad); }
+.pop button.bad:is(:hover, :focus-visible) { color: color-mix(in oklab, var(--bad) 85%, var(--ink)); }
 .pop > button .icon:last-child:not(:first-child) { margin-left: auto; }
 .pop > hr { margin: 6px 4px; border: 0; border-top: 1px solid var(--line); }
 dialog { width: 440px; padding: 24px; margin: auto; }
@@ -206,6 +207,7 @@ section .head { display: flex; align-items: center; gap: 12px; }
 #mixer > .last { border-radius: 0 10px 10px 0; }
 .strip > * { min-width: 0; }
 .strip.target { background: color-mix(in srgb, var(--c) 10%, var(--panel)); box-shadow: inset 0 0 0 2px var(--c); }
+.strip.target header h2 { color: color-mix(in oklab, var(--c) 85%, var(--ink)); }
 .strip:not([data-channel]) .apps { grid-row: span 2; }
 #mixer.more { grid-template-columns: 1.2fr repeat(var(--n, 3), 1fr) 88px; }
 #addaux { height: auto; flex-direction: column; padding: 0 12px; border: 1px dashed var(--edge); border-left: 0; background: none; color: var(--dim); white-space: normal; font-size: 13px; line-height: 18px; }
@@ -344,8 +346,8 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .ring { position: relative; width: 236px; height: 236px; border-radius: 50%; border: 1px solid var(--line); background: radial-gradient(closest-side, var(--well) 38%, transparent 38.5% 70%, transparent 0), var(--raised); }
 .ring > svg { position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; fill: var(--ink); }
 .ring button { position: absolute; width: 34px; height: 28px; margin: -14px -17px; padding: 0; border-radius: 14px; border: 1.5px solid var(--c); background: var(--panel); font-size: 12px; font-weight: 600; touch-action: none; transition: none; }
-.ring button.heard { background: var(--c); color: var(--paper); }
 .ring button:hover { background: var(--hover); }
+.ring button.heard { background: var(--c); color: var(--paper); }
 .ring button:active { transform: none; }
 .space p { max-width: 68ch; margin: 4px 0 20px; color: var(--dim); text-wrap: pretty; }
 .spacebar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -579,7 +581,6 @@ li.noise > button.square { position: absolute; top: 8px; right: 8px; width: 28px
 li.noise:is(:hover, :focus-within) > button.square, li.noise > button[aria-expanded=true] { opacity: 1; }
 .pop.noise .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pop.noise input[type=text] { width: 100%; }
-.pop.noise button.bad { color: var(--bad); }
 dialog.fit { width: 740px; }
 dialog.fit[open] { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 32px; }
 /* The heading stays at the top and the buttons at the bottom, whatever is between them. */
