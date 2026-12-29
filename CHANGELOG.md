@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Changed
+- Volume keys no longer wait for the mixer to load preset lists and draw their previews.
 - The microphone test and the soundboard stop checking for updates while the window is minimised, and refresh as soon as it comes back.
 
 ### Fixed
