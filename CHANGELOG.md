@@ -14,6 +14,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - When the list of programs in the mixer cannot be loaded, the error is shown once instead of coming back every two seconds.
 - The window uses less memory after you close Add a game.
 - The mixer no longer uses more memory each time its channels change.
+- Active speaker buttons in the surround ring, hovered delete items, and clip timeline channel names are easier to read.
 
 ## [0.12.0] - 2026-12-28
 
