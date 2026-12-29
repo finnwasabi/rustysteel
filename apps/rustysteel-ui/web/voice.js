@@ -1,5 +1,5 @@
 // What Sonar calls ClearCast and its neighbours, for Mic and Chat, and the microphone test.
-import { ask, change, choose, decibels, fail, make, redraw, slider, state, text, toggle } from './ui.js';
+import { ask, change, choose, decibels, fail, make, redraw, slider, state, text, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 
 const percent = v => `${Math.round(v * 100)}%`;
@@ -89,14 +89,26 @@ export function check() {
     news.textContent = off ? 'Works when the sound goes through RustySteel' : m.problem ? `Not working: ${m.problem}` : m.recording ? `${m.recorded.toFixed(1)} of 10 s` : m.recorded ? `${m.recorded.toFixed(1)} s, kept only until the next one` : 'Say something and hear how others hear you';
     news.title = news.textContent;
   }
-  // After the caller has put it on the page
-  setTimeout(async function loop() {
-    const seen = box.checkVisibility();
-    if (seen) list();
-    try { if (seen) await tell(); } catch { /* the settings poll tells of a lost connection */ }
+  let timer, run = 0;
+  async function loop() {
+    clearTimeout(timer);
+    const mine = ++run, shown = box.checkVisibility();
+    if (shown && !unseen()) {
+      list();
+      try { await tell(); } catch { /* the settings poll tells of a lost connection */ }
+    }
+    if (mine !== run) return;
     // Nobody should hear themselves without seeing why.
-    if (!seen && listen.checked) { listen.checked = false; act('deafen'); }
-    if (box.isConnected) setTimeout(loop, seen ? 250 : 1000);
+    if (!shown && listen.checked) { listen.checked = false; act('deafen'); }
+    if (!box.isConnected) { removeEventListener('away', loop); document.removeEventListener('visibilitychange', loop); return; }
+    if (!unseen()) timer = setTimeout(loop, shown ? 250 : 1000);
+  }
+  // After the caller has put it on the page
+  timer = setTimeout(() => {
+    if (!box.isConnected) return;
+    addEventListener('away', loop);
+    document.addEventListener('visibilitychange', loop);
+    loop();
   });
   return box;
 }
