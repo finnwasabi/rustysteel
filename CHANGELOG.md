@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- The mixer lists running programs on Windows 10.
 - The window uses less memory after you close Add a game.
 
 ## [0.12.0] - 2026-12-28
