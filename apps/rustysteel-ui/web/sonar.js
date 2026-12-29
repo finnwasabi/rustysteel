@@ -103,8 +103,9 @@ onRefresh(() => {
 // Mixer
 
 const strips = new Map();
+let mixerBoost;
 /// What records from the microphone, with its boost above that
-const louder = apps => { const b = boost(); return make('div', { className: 'apps' }, make('h3', { textContent: 'Boost' }), make('div', { className: 'boost' }, b, b.out), apps); };
+const louder = apps => { const b = mixerBoost ??= boost(); return make('div', { className: 'apps' }, make('h3', { textContent: 'Boost' }), make('div', { className: 'boost' }, b, b.out), apps); };
 function strip(number) {
   const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
   const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
