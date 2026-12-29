@@ -1,8 +1,8 @@
 //! Which device Windows gives to a program, the same setting as in the volume mixer of Windows.
 //!
-//! Windows does not document this interface. EarTrumpet and SoundSwitch use it too, and the layout below is the same on
-//! Windows 10 and later. Older Windows uses another id for it. Windows keeps the choice for the program file, also
-//! after a restart. It refuses programs that have not used sound yet.
+//! Windows does not document this interface. EarTrumpet's IAudioPolicyConfigFactoryVariantFor21H2 and
+//! IAudioPolicyConfigFactoryVariantForDownlevel both put Set and Get after the same 19 methods on IInspectable.
+//! Windows remembers the choice for the program file and refuses programs that have not used sound yet.
 use std::ffi::c_void;
 use windows::{
     core::{h, IInspectable_Vtbl, IUnknown, Interface, Result, GUID, HRESULT, HSTRING},
@@ -14,7 +14,7 @@ use windows::{
 };
 
 const CONFIG: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
-/// Windows builds before 21390, including every Windows 10, use this id.
+/// Older builds, including Windows 10 build 19045, expose this interface instead.
 const CONFIG_OLD: GUID = GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258);
 /// Around a device id, for devices that play
 const PREFIX: &str = r"\\?\SWD#MMDEVAPI#";
@@ -32,6 +32,15 @@ struct ConfigVtbl {
 
 pub struct Router(IUnknown);
 
+fn query_config(mut query: impl FnMut(&GUID) -> HRESULT) -> HRESULT {
+    let hr = query(&CONFIG);
+    if hr == E_NOINTERFACE {
+        query(&CONFIG_OLD)
+    } else {
+        hr
+    }
+}
+
 impl Router {
     /// COM must be ready on this thread.
     pub fn new() -> Result<Self> {
@@ -39,12 +48,7 @@ impl Router {
         unsafe {
             let f: IActivationFactory = RoGetActivationFactory(h!("Windows.Media.Internal.AudioPolicyConfig"))?;
             let mut p = std::ptr::null_mut();
-            let hr = f.query(&CONFIG, &mut p);
-            if hr == E_NOINTERFACE {
-                f.query(&CONFIG_OLD, &mut p).ok()?;
-            } else {
-                hr.ok()?;
-            }
+            query_config(|iid| f.query(iid, &mut p)).ok()?;
             Ok(Self(IUnknown::from_raw(p)))
         }
     }
@@ -79,6 +83,46 @@ impl Router {
 mod tests {
     use super::*;
     use crate::device::{self, Com};
+    use windows::Win32::Foundation::E_FAIL;
+
+    #[test]
+    fn the_current_interface_is_enough() {
+        let mut calls = vec![];
+        let hr = query_config(|iid| {
+            calls.push(*iid);
+            HRESULT(0)
+        });
+        assert_eq!(hr, HRESULT(0));
+        assert_eq!(calls, [CONFIG]);
+    }
+
+    #[test]
+    fn a_missing_interface_tries_the_older_one_once_and_returns_its_result() {
+        for result in [HRESULT(0), E_NOINTERFACE, E_FAIL] {
+            let mut calls = vec![];
+            let hr = query_config(|iid| {
+                calls.push(*iid);
+                if *iid == CONFIG {
+                    E_NOINTERFACE
+                } else {
+                    result
+                }
+            });
+            assert_eq!(hr, result);
+            assert_eq!(calls, [CONFIG, CONFIG_OLD]);
+        }
+    }
+
+    #[test]
+    fn other_errors_do_not_try_another_interface() {
+        let mut calls = vec![];
+        let hr = query_config(|iid| {
+            calls.push(*iid);
+            E_FAIL
+        });
+        assert_eq!(hr, E_FAIL);
+        assert_eq!(calls, [CONFIG]);
+    }
 
     /// Only this test program is moved, and its setting is taken back.
     #[test]
