@@ -17,6 +17,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Active speaker buttons in the surround ring, hovered delete items, and clip timeline channel names are easier to read.
 - Long game, preset and clip names stay inside their boxes instead of wrapping out of the title bar or pushing controls off the page.
 - Games added by hand keep their profile after a version folder changes if only one profile matches. An exact path always wins.
+- A change made right after you switch presets now goes to the preset you see. Before, the settings of the preset you left could be saved into the new one, or the change was lost. A preset that could not be loaded is tried again a few times.
 
 ## [0.12.0] - 2026-12-28
 

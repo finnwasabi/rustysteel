@@ -96,8 +96,8 @@ onRefresh(() => {
   const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg && !state.status.source.own ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels().catch(mixerFailed);
-  // A game has brought another preset along, and changes must not go to the old one.
-  else if (!$('sonar').hidden && id !== undefined && id !== s[key(page)].preset) load().catch(fail('Preset not loaded'));
+  // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
+  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail('Preset not loaded'));
 });
 
 // Mixer
@@ -340,24 +340,54 @@ const panel = (title, on, keys, ...children) => {
   return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: title }), back, on), make('div', { className: 'body' }, ...children));
 };
 
-async function load(fresh = false) {
-  const number = page;
+let loads = 0; // counts the loads, so that an older one that answers late changes nothing
+const TRIES = 3; // loads of one preset that the refreshes make, before it waits to be chosen again
+let coming; // the preset of the newest load
+let trying = false; // the newest load is on its way, so a refresh does not start it again
+let failed = 0; // how often the load of `coming` has failed in a row
+let held; // the page whose settings are in `data`
+/// `again` is a refresh that tries once more, and only it keeps the count of failures.
+async function load(fresh = false, again = false) {
+  const number = page, mine = ++loads;
+  const gone = () => page !== number || mine !== loads;
   if (fresh) forget();
-  if (!state.config) await refresh();
-  const all = await presets(number, fresh);
-  if (page !== number) return;
-  list = all;
-  id = state.config.sound[key(number)].preset;
-  data = undefined;
-  if (list.some(p => p.id === id)) {
-    const r = await ask({ type: 'get_preset', id });
-    if (page !== number) return;
-    ({ data, curve, changed, original } = r);
+  if (!again) failed = 0;
+  trying = true;
+  let want, all, r;
+  try {
+    if (!state.config) await refresh();
+    if (gone()) return;
+    if (!state.config) { trying = false; return; }
+    want = state.config.sound[key(number)].preset;
+    if (want !== coming) failed = 0;
+    coming = want;
+    all = await presets(number, fresh);
+    if (gone()) return;
+    // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
+    if (all.some(p => p.id === want)) r = await ask({ type: 'get_preset', id: want });
+  } catch (e) {
+    // The error of an older load is not about what is shown now, and the same error is told once.
+    if (gone()) return;
+    trying = false;
+    if (!failed++) throw e;
+    return;
   }
+  if (gone()) return;
+  trying = false;
+  failed = 0;
+  list = all;
+  id = want;
+  held = number;
+  data = undefined;
+  if (r) ({ data, curve, changed, original } = r);
   draw();
 }
 const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail('Not changed'));
-const choose = p => use(page, p.id).then(() => load());
+const choose = async p => {
+  const number = page, before = loads;
+  if (await use(number, p.id) === false || page !== number) return;
+  if (loads === before) load().catch(fail('Preset not loaded'));
+};
 const create = async p => { const made = await copy(p); if (!made) return; await use(page, made); browsing = false; load(true); };
 const bringFile = async () => { const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
 const more = (anchor, p) => menu(anchor, [
@@ -449,7 +479,8 @@ const save = latest(async ([to, value]) => {
   current.tile.replaceWith(fresh);
   current.tile = fresh;
 });
-const edited = () => save([id, structuredClone(data)]);
+// After a switch of the page, the controls of the channel before can stay for a moment. A change there is not saved.
+const edited = () => held === page && save([id, structuredClone(data)]);
 
 let eq = {};
 const TONES = [['Bass', 'bassBoostState'], ['Voice', 'voiceClarityState'], ['Treble', 'trebleBoostState']];
