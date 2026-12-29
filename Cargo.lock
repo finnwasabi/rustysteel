@@ -2389,7 +2389,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustysteel"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "minisign-verify",
  "rusqlite",
@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "rustysteel-audio"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "realfft",
  "rusqlite",
@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "rustysteel-capture"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "rustysteel-audio",
  "rustysteel-common",
@@ -2432,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "rustysteel-common"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "rustysteel-dsp"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "realfft",
  "serde",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "rustysteel-media"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "rustysteel-dsp",
  "serde",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "rustysteel-ui"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "rustysteel-common",
  "rustysteel-media",

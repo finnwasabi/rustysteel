@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
-## [Unreleased]
+## [0.13.1] - 2026-12-29
 
 ### Fixed
 - The manual installer has an explicit welcome, install and finish wizard. Automatic updates stay silent.
