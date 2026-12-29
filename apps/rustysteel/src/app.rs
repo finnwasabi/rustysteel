@@ -29,6 +29,7 @@ use std::{
             AtomicBool, AtomicU32, AtomicU64,
             Ordering::{Relaxed, SeqCst},
         },
+        mpsc::{Receiver, RecvTimeoutError},
         Arc, Mutex, MutexGuard, OnceLock,
     },
     thread::{JoinHandle, Thread},
@@ -172,6 +173,22 @@ enum GameCheck {
     Foreground,
     Poll,
     Search,
+}
+
+fn foreground_changed(changes: &Receiver<()>, delay: Duration, settling: bool) -> bool {
+    // During a burst, leave one wake queued instead of waking for every window.
+    if settling {
+        std::thread::sleep(delay);
+        return changes.try_recv().is_ok();
+    }
+    match changes.recv_timeout(delay) {
+        Ok(()) => true,
+        Err(RecvTimeoutError::Timeout) => false,
+        Err(RecvTimeoutError::Disconnected) => {
+            std::thread::sleep(delay);
+            false
+        }
+    }
 }
 
 fn game_check(now: Instant, poll: Instant, settled: Option<Instant>, round: u32) -> GameCheck {
@@ -700,7 +717,9 @@ impl App {
 
     /// Looks for games for as long as this process runs.
     pub fn follow_games(self: Arc<Self>) {
-        let changes = tray::foreground_changes();
+        let Some(changes) = tray::foreground_changes() else {
+            return; // already following games
+        };
         named("games", move || {
             // Starting up counts as coming back to the desktop: the last run may have ended during a game.
             let mut first = true;
@@ -713,27 +732,31 @@ impl App {
                 let now = Instant::now();
                 let check = game_check(now, poll, settled, round);
                 if let GameCheck::Wait(delay) = check {
-                    if changes.recv_timeout(delay).is_ok() {
-                        let p = &lock(&self.config).sound.profiles;
-                        if p.enabled && !p.games.is_empty() {
-                            settled = Some(Instant::now() + SETTLE);
-                        }
+                    if foreground_changed(&changes, delay, settled.is_some()) {
+                        settled = Some(Instant::now() + SETTLE);
                     }
                     continue;
                 }
                 settled = None;
-                let config = self.config().sound;
                 // Windows keeps the choice too, this is only for programs that an update has moved. So there is no hurry.
                 let rarely = check == GameCheck::Search;
                 if com.is_ok() && rarely {
-                    let output = if config.routes.values().any(|c| *c == routes::DIRECT) {
+                    let routes = lock(&self.config).sound.routes.clone();
+                    let output = if routes.values().any(|c| *c == routes::DIRECT) {
                         self.direct_device()
                     } else {
                         None
                     };
-                    keeper.look(&config.routes, output);
+                    keeper.look(&routes, output);
                 }
-                let p = config.profiles;
+                let p = {
+                    let config = lock(&self.config);
+                    let profiles = &config.sound.profiles;
+                    if check == GameCheck::Foreground && (!profiles.enabled || profiles.games.is_empty()) {
+                        continue;
+                    }
+                    profiles.clone()
+                };
                 if p.enabled {
                     let before = lock(&self.playing).clone();
                     let now = switcher::look(&p.games, before.as_ref(), rarely);
@@ -1565,6 +1588,20 @@ impl App {
 mod tests {
     use super::*;
     use config::Capture;
+
+    #[test]
+    fn a_change_queued_during_a_lookup_or_while_settling_is_seen_once() {
+        let (send, changes) = std::sync::mpsc::sync_channel(1);
+        for settling in [false, true] {
+            send.try_send(()).unwrap();
+            assert!(foreground_changed(&changes, Duration::ZERO, settling));
+            assert!(!foreground_changed(&changes, Duration::ZERO, settling));
+        }
+        drop(send);
+        let start = Instant::now();
+        assert!(!foreground_changed(&changes, SETTLE, false));
+        assert!(start.elapsed() >= SETTLE);
+    }
 
     #[test]
     fn foreground_changes_do_not_count_as_polls() {

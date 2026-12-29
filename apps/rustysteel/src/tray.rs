@@ -72,11 +72,11 @@ const TAKEN: u32 = 5;
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static GAMES: OnceLock<SyncSender<()>> = OnceLock::new();
 
-pub fn foreground_changes() -> Receiver<()> {
+pub fn foreground_changes() -> Option<Receiver<()>> {
     // One pending wake is enough. The worker looks at the current window.
     let (send, receive) = sync_channel(1);
-    GAMES.set(send).expect("only one games worker");
-    receive
+    GAMES.set(send).ok()?;
+    Some(receive)
 }
 
 extern "system" fn foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
