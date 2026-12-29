@@ -13,7 +13,8 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst},
-        Arc,
+        mpsc::{sync_channel, Receiver, SyncSender},
+        Arc, OnceLock,
     },
 };
 use windows::{
@@ -25,6 +26,7 @@ use windows::{
             RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION},
         },
         UI::{
+            Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
             Shell::{
                 Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT,
@@ -68,6 +70,21 @@ const CHORES: u32 = 1000;
 const TAKEN: u32 = 5;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static GAMES: OnceLock<SyncSender<()>> = OnceLock::new();
+
+pub fn foreground_changes() -> Receiver<()> {
+    // One pending wake is enough. The worker looks at the current window.
+    let (send, receive) = sync_channel(1);
+    GAMES.set(send).expect("only one games worker");
+    receive
+}
+
+extern "system" fn foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if let Some(games) = GAMES.get() {
+        let _ = games.try_send(());
+    }
+}
+
 /// Somebody asked to quit, maybe before there was a window
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -217,10 +234,19 @@ pub fn run(app: &Arc<App>) -> Result<()> {
         }
         SetTimer(Some(hwnd), 1, CHORES, None);
         hotkeys(hwnd);
+        // SAFETY: Windows calls this static function on this message thread. We remove the hook on the same thread.
+        let event = EVENT_SYSTEM_FOREGROUND;
+        let hook = SetWinEventHook(event, event, None, Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+        if hook.is_invalid() {
+            log!("cannot watch the foreground window, checking once a second");
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
+        }
+        if !hook.is_invalid() {
+            let _ = UnhookWinEvent(hook);
         }
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon);
     }

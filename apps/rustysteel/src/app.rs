@@ -163,6 +163,31 @@ impl Both {
     }
 }
 
+// Let short visits to other windows during Alt+Tab pass before choosing a game.
+const SETTLE: Duration = Duration::from_millis(50);
+
+#[derive(Debug, PartialEq)]
+enum GameCheck {
+    Wait(Duration),
+    Foreground,
+    Poll,
+    Search,
+}
+
+fn game_check(now: Instant, poll: Instant, settled: Option<Instant>, round: u32) -> GameCheck {
+    // Even a steady stream of events can delay a poll by at most one settling time.
+    let due = settled.map_or(poll, |t| t.min(poll + SETTLE));
+    if now < due {
+        GameCheck::Wait(due - now)
+    } else if now < poll {
+        GameCheck::Foreground
+    } else if round == 0 {
+        GameCheck::Search
+    } else {
+        GameCheck::Poll
+    }
+}
+
 impl App {
     pub fn new(dir: PathBuf, config: Config, problem: Option<String>) -> Self {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
@@ -675,16 +700,31 @@ impl App {
 
     /// Looks for games for as long as this process runs.
     pub fn follow_games(self: Arc<Self>) {
+        let changes = tray::foreground_changes();
         named("games", move || {
             // Starting up counts as coming back to the desktop: the last run may have ended during a game.
             let mut first = true;
             let com = Com::new();
             let mut keeper = routes::Keeper::default();
             let mut round = 0;
+            let mut poll = Instant::now();
+            let mut settled = None;
             while !self.stopping.load(SeqCst) {
+                let now = Instant::now();
+                let check = game_check(now, poll, settled, round);
+                if let GameCheck::Wait(delay) = check {
+                    if changes.recv_timeout(delay).is_ok() {
+                        let p = &lock(&self.config).sound.profiles;
+                        if p.enabled && !p.games.is_empty() {
+                            settled = Some(Instant::now() + SETTLE);
+                        }
+                    }
+                    continue;
+                }
+                settled = None;
                 let config = self.config().sound;
                 // Windows keeps the choice too, this is only for programs that an update has moved. So there is no hurry.
-                let rarely = round % 5 == 0;
+                let rarely = check == GameCheck::Search;
                 if com.is_ok() && rarely {
                     let output = if config.routes.values().any(|c| *c == routes::DIRECT) {
                         self.direct_device()
@@ -693,11 +733,14 @@ impl App {
                     };
                     keeper.look(&config.routes, output);
                 }
-                round += 1;
                 let p = config.profiles;
                 if p.enabled {
                     let before = lock(&self.playing).clone();
                     let now = switcher::look(&p.games, before.as_ref(), rarely);
+                    // A new window may not have a readable process yet. Leave desktop changes to the poll.
+                    if check == GameCheck::Foreground && now.is_none() {
+                        continue;
+                    }
                     let game = |s: &Option<Seen>| s.as_ref().map(|s| s.game.clone());
                     let new = game(&now) != game(&before);
                     *lock(&self.playing) = now.clone();
@@ -712,7 +755,10 @@ impl App {
                     *lock(&self.playing) = None;
                     first = true; // the game may be over when this is switched on again, and its preset still be in use
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                if check != GameCheck::Foreground {
+                    poll = Instant::now() + Duration::from_secs(1);
+                    round = (round + 1) % 5;
+                }
             }
         });
     }
@@ -1516,6 +1562,32 @@ impl App {
 mod tests {
     use super::*;
     use config::Capture;
+
+    #[test]
+    fn foreground_changes_do_not_count_as_polls() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        assert_eq!(game_check(start, start, None, 0), GameCheck::Search);
+        for round in 1..=5 {
+            let poll = start + second * round;
+            let event = poll - second / 2;
+            let settled = Some(event + SETTLE);
+            assert_eq!(game_check(event, poll, settled, round % 5), GameCheck::Wait(SETTLE));
+            assert_eq!(game_check(event + SETTLE, poll, settled, round % 5), GameCheck::Foreground);
+            assert_eq!(
+                game_check(poll, poll, None, round % 5),
+                if round == 5 { GameCheck::Search } else { GameCheck::Poll }
+            );
+        }
+    }
+
+    #[test]
+    fn a_burst_across_a_poll_settles_once_without_starving_the_search() {
+        let poll = Instant::now();
+        let settled = Some(poll + SETTLE / 2);
+        assert_eq!(game_check(poll, poll, settled, 0), GameCheck::Wait(SETTLE / 2));
+        assert_eq!(game_check(poll + SETTLE, poll, Some(poll + SETTLE * 2), 0), GameCheck::Search);
+    }
 
     #[test]
     fn two_programs_are_news_only_once() {
