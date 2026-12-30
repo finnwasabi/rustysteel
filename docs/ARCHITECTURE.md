@@ -18,6 +18,13 @@ They talk over a named pipe, one JSON object per line (`crates/common/src/ipc.rs
 | `crates/dsp` | everything that calculates sound: equaliser, virtual surround, limiter, noise removal, echo removal, voice changer. No Windows in it, so it is easy to test |
 | `crates/audio` | devices, reading and playing sound, the channels, presets, the driver |
 | `crates/media` | encoders, MP4 files, decoding, the graphics card |
+| `crates/headset` | SteelSeries Arctis Nova Pro Wireless base station over USB HID: battery, status and settings |
+
+## Headset
+
+The main process waits for Windows HID notifications on a worker thread. If registration fails, the worker checks for a base station every five seconds. The window reads the last known state from `Status` and sends one setting at a time with `SetHeadset`. The worker checks for GG and Engine before writing and reads the setting back before scheduling a flash save.
+
+To inspect a firmware version, close RustySteel and GG and run `cargo run -p rustysteel-headset --example read`. It prints the raw firmware, screen and status replies alongside the decoded values without changing settings.
 
 ## The way of the sound
 

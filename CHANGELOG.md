@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
+## [Unreleased]
+
+### Added
+- **Headset page.** Connect an Arctis Nova Pro Wireless base station to see the headset and spare battery levels, check the wireless link and firmware, and change eight settings. Close SteelSeries GG and Engine to use the page.
+
 ## [0.13.4] - 2026-12-31
 
 ### Fixed

@@ -41,6 +41,14 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Arctis Nova Pro Wireless protocol (`crates/headset`)
+
+The USB HID reports and offsets for the SteelSeries Arctis Nova Pro Wireless base station (`crates/headset/src/protocol.rs`) follow the documented protocols of:
+
+- [BaseDeck](https://github.com/OverbuiltWorks/BaseDeck) (MIT License)
+- [NovaPanel](https://github.com/thibautgnt/NovaPanel) (MIT License)
+- [HeadsetControl](https://github.com/Sapd/HeadsetControl) (GPL-3.0)
+
 ## Rust crates
 
 The licences of the crates in the programs are in [THIRD_PARTY_CRATES.md](THIRD_PARTY_CRATES.md).

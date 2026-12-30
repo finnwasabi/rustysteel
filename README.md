@@ -66,7 +66,7 @@ Both programs measured on one PC (Ryzen 7 5700X3D, RX 7800 XT, Windows 11) with 
 
 Recording was compared once, on 24 December 2026, in the lobby of VALORANT at 1080p60 with RustySteel 0.3: GG took 27.70% and 30.79% of a core and 1353.83 to 1359.25 MB, RustySteel 5.40% and 5.01% and 305.95 MB.
 
-GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for people who only use Sonar and Moments.
+GG does more than RustySteel (lights, mice, keyboards, and most headsets), so this is mainly for people who use Sonar and Moments.
 
 ## Install
 
@@ -123,7 +123,7 @@ RustySteel uses the hardware encoder through Media Foundation of Windows. The au
 <details>
 <summary><b>Is it finished with SteelSeries GG after this?</b></summary>
 
-For the sound and the clips, yes. If you have a SteelSeries mouse, keyboard or headset, GG is still what sets their lights and buttons. Both can be installed together, only one of them should do the sound at a time.
+For the sound and the clips, yes. For the Arctis Nova Pro Wireless, plug in the USB base station and quit GG to see battery levels and change eight settings on the Headset page. You still need GG for mouse and keyboard settings. Both can be installed together, only one of them should do the sound at a time.
 </details>
 
 <details>
@@ -135,7 +135,7 @@ Clips are in `Videos\RustySteel`, which you can change in Settings. Settings and
 <details>
 <summary><b>What is missing?</b></summary>
 
-There is no Streamer mode, no control of lights or SteelSeries hardware, and no HDR recording. The window is in English only.
+There is no Streamer mode, no control of RGB lighting, mice or keyboards (only the Arctis Nova Pro Wireless base station is supported), and no HDR recording. The window is in English only.
 </details>
 
 ## Contribute
@@ -206,7 +206,7 @@ Mình đo cả hai app trên cùng một máy (Ryzen 7 5700X3D, RX 7800 XT, Wind
 
 Phần quay video mình mới so được một lần, ngày 24/12/2026, ở sảnh VALORANT 1080p60, hồi RustySteel còn bản 0.3. GG ăn 27,70% và 30,79% một nhân, RAM 1353,83 tới 1359,25 MB. RustySteel ăn 5,40% và 5,01%, RAM 305,95 MB.
 
-Nói cho công bằng: GG còn lo đèn, chuột, bàn phím, tai nghe, những thứ RustySteel không làm. Bảng này dành cho ai chỉ dùng Sonar và Moments.
+Nói cho công bằng: GG còn lo đèn, chuột, bàn phím và hầu hết tai nghe. Bảng này chủ yếu dành cho ai dùng Sonar và Moments.
 
 ## Cài đặt
 
@@ -265,7 +265,7 @@ App quay bằng bộ mã hoá có sẵn trên card, qua Media Foundation của W
 <details>
 <summary><b>Có app này rồi thì gỡ luôn SteelSeries GG được chưa?</b></summary>
 
-Nếu chỉ cần phần tiếng và clip thì được. Còn nếu bạn xài chuột, phím hay tai nghe SteelSeries thì vẫn cần GG để chỉnh đèn và nút. Hai app cài chung máy không sao, chỉ cần nhớ mỗi lúc để một app lo phần tiếng.
+Nếu chỉ cần phần tiếng và clip thì được. Nếu dùng Arctis Nova Pro Wireless, bạn cắm hộp phát qua USB rồi thoát GG để xem mức pin và chỉnh tám mục trong trang Headset. Bạn vẫn cần GG để chỉnh chuột và bàn phím. Hai app cài chung máy không sao, chỉ cần nhớ mỗi lúc để một app lo phần tiếng.
 </details>
 
 <details>
@@ -277,7 +277,7 @@ Clip nằm trong `Videos\RustySteel`, đổi chỗ khác được trong Settings
 <details>
 <summary><b>App còn thiếu gì?</b></summary>
 
-Không có Streamer mode, không chỉnh được đèn hay đồ SteelSeries, chưa quay được HDR. Giao diện hiện chỉ có tiếng Anh.
+Không có Streamer mode, không chỉnh được đèn RGB, chuột hay bàn phím (hiện mới hỗ trợ hộp phát của Arctis Nova Pro Wireless), chưa quay được HDR. Giao diện hiện chỉ có tiếng Anh.
 </details>
 
 ## Góp một tay
