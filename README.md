@@ -69,6 +69,20 @@ Recording was compared once, on 24 December 2026, in the lobby of VALORANT at 10
 
 GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for people who only use Sonar and Moments.
 
+### Recent capture regression check (31 December 2026)
+
+An isolated synthetic Direct3D scene on the same Ryzen 7 5700X3D / RX 7800 XT PC, using the exact optimized v0.13.4 and v0.13.5 sources, AMD hardware H.264 at 1080p60, 20 Mbps, and a 60-second rolling buffer. Three alternating 60-second samples per version after warm-up. Numbers below are medians; measurements cover the recorder process only, not all RustySteel processes or Windows Audio.
+
+| | 0.13.4 | 0.13.5 |
+|---|---:|---:|
+| Recorder CPU (one core, cycle-based) | 3.218% | 3.248% |
+| Recorder private memory (end of sample) | 212.21 MB | 211.16 MB |
+| Recorder GPU 3D engine | 1.203% | 1.131% |
+| Recorder dedicated GPU memory | 74.01 MB | 74.01 MB |
+| Saved clip frame rate | 60.000 FPS | 60.000 FPS |
+
+All six clips passed H.264/1080p60 validation with no consecutive duplicate synthetic frame IDs. Unpaced synthetic present-submission throughput: 5,118/s without recording, 5,063/s with 0.13.4 and 5,041/s with 0.13.5 (about 0.45% lower between versions; repeat ranges overlap). This is not actual game or monitor-displayed FPS. The Video Encode engine counter was unavailable. No material capture regression was observed in this fixture; real-game FPS, desktop switching and whole-app idle/audio resource use need separate measurements. This test does not update the historical GG comparison.
+
 ## Install
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
@@ -209,6 +223,20 @@ Số đo tham khảo của các bản cũ, không phải kết quả của các 
 Phần quay video mình mới so được một lần, ngày 24/12/2026, ở sảnh VALORANT 1080p60, hồi RustySteel còn bản 0.3. GG ăn 27,70% và 30,79% một nhân, RAM 1353,83 tới 1359,25 MB. RustySteel ăn 5,40% và 5,01%, RAM 305,95 MB.
 
 Nói cho công bằng: GG còn lo đèn, chuột, bàn phím, tai nghe, những thứ RustySteel không làm. Bảng này dành cho ai chỉ dùng Sonar và Moments.
+
+### Kiểm tra hiệu năng ghi hình gần đây (31/12/2026)
+
+Mình đo trên cùng máy Ryzen 7 5700X3D / RX 7800 XT, dùng một cảnh Direct3D mô phỏng độc lập và mã nguồn tối ưu đúng phiên bản 0.13.4, 0.13.5. Cả hai ghi H.264 bằng phần cứng AMD ở 1080p60, 20 Mbps, bộ đệm 60 giây. Mỗi bản đo ba lượt xen kẽ, mỗi lượt 60 giây sau khi làm nóng. Bảng là trung vị, chỉ tính tiến trình ghi hình, không tính toàn bộ RustySteel hay Windows Audio.
+
+| | 0.13.4 | 0.13.5 |
+|---|---:|---:|
+| CPU ghi hình (một nhân, tính theo chu kỳ) | 3,218% | 3,248% |
+| Bộ nhớ riêng của tiến trình (cuối lượt đo) | 212,21 MB | 211,16 MB |
+| GPU 3D của tiến trình ghi hình | 1,203% | 1,131% |
+| VRAM riêng của tiến trình | 74,01 MB | 74,01 MB |
+| Tốc độ khung hình clip đã lưu | 60,000 FPS | 60,000 FPS |
+
+Cả sáu clip đều đúng H.264/1080p60, không có hai khung hình mô phỏng liên tiếp trùng mã. Tốc độ gửi khung hình của cảnh mô phỏng chạy không giới hạn: 5.118 lần/giây khi không ghi, 5.063 với 0.13.4 và 5.041 với 0.13.5 (chênh khoảng 0,45% giữa hai bản; khoảng dao động các lượt đo có phần giao nhau). Đây không phải FPS trong game hay FPS hiển thị trên màn hình. Không đọc được chỉ số Video Encode. Chưa thấy mức giảm hiệu năng ghi hình đáng kể trong phép thử này; FPS game thật, chuyển qua lại desktop và mức sử dụng tài nguyên của toàn app cần được đo riêng. Kết quả này không thay thế bảng so sánh GG cũ.
 
 ## Cài đặt
 
