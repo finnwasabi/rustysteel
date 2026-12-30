@@ -14,6 +14,7 @@ mod pack;
 mod places;
 mod rhythm;
 mod ring;
+mod save_key;
 mod source;
 mod unfinished;
 mod valorant;
@@ -42,6 +43,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
+    Foundation::HWND,
     Media::MediaFoundation::{MFStartup, MFSTARTUP_FULL, MF_VERSION},
     System::{
         Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED},
@@ -255,6 +257,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut keys_left = all_keys();
     register(&mut keys_left);
     // A message on the screen takes the place of the one before, so that of the start gives way to warnings.
+    let mut save_key = save_key::SaveKey::new(&cfg.save_hotkey);
+    let mut keys_free = false;
+    save_key.registered(!keys_left.iter().any(|(id, _)| *id == SAVE));
     let mut warned = !keys_left.is_empty();
     main.ask(&Request::Recording { game: Some(name.clone()) })?;
     for (id, text) in &keys_left {
@@ -296,7 +301,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut announced = 0;
     let mut foreground_excluded = false;
     let ended = loop {
-        let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK });
+        let window = game.as_ref().or(screen_game.as_ref()).filter(|_| over.is_none()).map(|g| g.window);
+        let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK }, &mut save_key, window);
         let mut stopped = false;
         let mut plans: Vec<Option<Plan>> = vec![];
         if keys.contains(&SAVE) {
@@ -327,8 +333,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             }
             Ok(Response::Keys { free }) => {
                 release();
+                keys_free = free;
                 keys_left = if free { vec![] } else { all_keys() };
                 register(&mut keys_left);
+                save_key.registered(!keys_free && !keys_left.iter().any(|(id, _)| *id == SAVE));
             }
             Ok(_) => {}
             Err(e) => break Err(e),
@@ -478,6 +486,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         if looked.elapsed() > Duration::from_secs(1) {
             looked = Instant::now();
             register(&mut keys_left);
+            save_key.registered(!keys_free && !keys_left.iter().any(|(id, _)| *id == SAVE));
             // Closing an actual game can still offer its clips for review; only
             // Alt+Tab leaves its window alive and the screen buffer running.
             let mut i = 0;
@@ -616,19 +625,34 @@ fn report(main: &mut Conn, result: Result<String, String>, title: Option<String>
 }
 
 /// Waits for a hotkey, but no longer than this many milliseconds.
-fn wait_for_keys(longest: u32) -> Vec<usize> {
+fn wait_for_keys(longest: u32, save: &mut save_key::SaveKey, game: Option<HWND>) -> Vec<usize> {
+    let until = Instant::now() + Duration::from_millis(longest as u64);
     let mut m = MSG::default();
     let mut hit = vec![];
-    // SAFETY: waits for and reads this thread's own queue.
-    unsafe {
-        MsgWaitForMultipleObjects(None, false, longest, QS_ALLINPUT);
-        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-            if m.message == WM_HOTKEY {
-                hit.push(m.wParam.0);
+    loop {
+        // SAFETY: reads this thread's own queue; no messages are sent to the game.
+        unsafe {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                if m.message == WM_HOTKEY && (m.wParam.0 != SAVE || save.message(m.time)) {
+                    hit.push(m.wParam.0);
+                }
             }
         }
+        let checking = save.focused(game);
+        if checking && save.sample() {
+            hit.push(SAVE);
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if !hit.is_empty() || remaining.is_zero() {
+            return hit;
+        }
+        // Only a focused recording game needs short waits. Keep the existing
+        // 200 ms IPC/recording tick: this loop does not increase that cadence.
+        let ms = remaining.as_millis().max(1) as u32;
+        let ms = if checking { ms.min(save_key::CHECK_MS) } else { ms };
+        // SAFETY: waits for this thread's own message queue.
+        unsafe { MsgWaitForMultipleObjects(None, false, ms, QS_ALLINPUT) };
     }
-    hit
 }
 
 fn lock(r: &Mutex<Ring>) -> std::sync::MutexGuard<'_, Ring> {
