@@ -988,7 +988,7 @@ impl Sound {
         }
         if !linked {
             self.set_volume(channel, volume)?;
-            forget_lowered(capped, channel, volume, master);
+            remember_playback(capped, channel, volume, master);
             return Ok(());
         }
         let _com = Com::new()?;
@@ -999,7 +999,7 @@ impl Sound {
         for ((n, before, id), to) in now.iter().zip(together(&now, channel, volume, master)) {
             if *before != to {
                 device::set_volume(id, to)?;
-                forget_lowered(capped, *n, to, master);
+                remember_playback(capped, *n, to, master);
             }
         }
         Ok(())
@@ -1160,17 +1160,27 @@ impl Sound {
 
 /// New endpoint level and the level to restore. Allow for Windows rounding the slider.
 fn limited(saved: f32, now: f32, from: f32, to: f32) -> (f32, f32) {
-    let wanted = if saved > from && (from - now).abs() < 0.006 {
+    let at_limit = (from - now).abs() < 0.006;
+    let wanted = if at_limit && saved > 0.0 && saved >= from {
+        // Keep a known independent target, even while Master is exactly at that level.
         saved.min(1.0)
+    } else if at_limit && now > 0.0 && from > 0.0 {
+        // A full fader with no saved target follows Master all the way up.
+        1.0
     } else {
         now
     };
-    (wanted.min(to), if wanted > to { wanted } else { 0.0 })
+    (wanted.min(to), if wanted > 0.0 && wanted >= to { wanted } else { 0.0 })
 }
 
-fn forget_lowered(capped: &mut [f32; 4], channel: u32, volume: f32, master: f32) {
-    if let Some(i) = PARTS.iter().position(|p| p.1 == channel).filter(|_| volume < master) {
-        capped[i] = 0.0;
+fn remember_playback(capped: &mut [f32; 4], channel: u32, volume: f32, master: f32) {
+    if let Some(i) = PARTS.iter().position(|p| p.1 == channel) {
+        if volume < master {
+            capped[i] = 0.0;
+        } else if master > 0.0 {
+            // Explicitly moving a fader to full means it should follow Master.
+            capped[i] = 1.0;
+        }
     }
 }
 
@@ -1326,15 +1336,42 @@ mod tests {
     }
 
     #[test]
+    fn full_channels_follow_master_after_upgrade_or_manual_cap() {
+        let mut levels = [(0.52, 0.0), (0.52, 0.0), (0.52, 0.0), (0.52, 0.0)];
+        let mut from = 0.52;
+        for to in [0.8, 0.67, 0.0, 0.52, 1.0] {
+            levels = levels.map(|(now, saved)| limited(saved, now, from, to));
+            assert_eq!(levels.map(|l| l.0), [to; 4]);
+            from = to;
+        }
+        assert_eq!(limited(0.0, 0.3, 0.52, 0.8), (0.3, 0.0));
+        assert_eq!(limited(0.0, 0.0, 0.0, 0.8), (0.0, 0.0));
+    }
+
+    #[test]
+    fn independent_channel_stops_at_its_target_even_if_master_lands_on_it() {
+        let (level, saved) = limited(0.0, 0.8, 1.0, 0.5);
+        assert_eq!((level, saved), (0.5, 0.8));
+        let (level, saved) = limited(saved, level, 0.5, 0.8);
+        assert_eq!((level, saved), (0.8, 0.8));
+        assert_eq!(limited(saved, level, 0.8, 1.0), (0.8, 0.0));
+        let (level, saved) = limited(0.0, 0.8, 1.0, 0.8);
+        assert_eq!(limited(saved, level, 0.8, 1.0), (0.8, 0.0));
+    }
+
+    #[test]
     fn manual_levels_replace_the_old_target_but_rounding_does_not() {
         assert_eq!(limited(0.8, 0.499, 0.5, 1.0), (0.8, 0.0));
         assert_eq!(limited(0.8, 0.35, 0.5, 1.0), (0.35, 0.0));
         let mut saved = [0.8; 4];
-        forget_lowered(&mut saved, presets::GAME, 0.35, 0.5);
-        forget_lowered(&mut saved, presets::CHAT, 0.5, 0.5);
-        forget_lowered(&mut saved, presets::MIC, 0.2, 0.5);
-        assert_eq!(saved, [0.0, 0.8, 0.8, 0.8]);
-        assert_eq!(limited(saved[0], 0.5, 0.5, 1.0), (0.5, 0.0));
+        remember_playback(&mut saved, presets::GAME, 0.35, 0.5);
+        remember_playback(&mut saved, presets::CHAT, 0.5, 0.5);
+        remember_playback(&mut saved, presets::MIC, 0.2, 0.5);
+        assert_eq!(saved, [0.0, 1.0, 0.8, 0.8]);
+        assert_eq!(limited(saved[0], 0.35, 0.5, 1.0), (0.35, 0.0));
+        assert_eq!(limited(saved[1], 0.5, 0.5, 1.0), (1.0, 1.0));
+        remember_playback(&mut saved, presets::GAME, 0.0, 0.0);
+        assert_eq!(saved[0], 0.0);
     }
 
     #[test]

@@ -56,6 +56,8 @@ const AGAIN: Duration = Duration::from_secs(60);
 /// Between two looks for a new version, and after one that failed or was put off
 const DAY: Duration = Duration::from_secs(24 * 3600);
 const LATER: Duration = Duration::from_secs(1800);
+/// Reopening the window is not a reason to ask GitHub again right after a look.
+const UPDATE_OPEN_COOLDOWN: Duration = Duration::from_secs(60);
 /// Time for the installer of GG, which the user goes through
 const SETUP: Duration = Duration::from_secs(3600);
 /// Time for the window to save what was changed, when nobody can be asked. It takes at most 1.5 s.
@@ -115,6 +117,8 @@ pub struct App {
     ready: Mutex<Option<update::Ready>>,
     /// The user wants to know now whether there is a new version.
     look_now: AtomicBool,
+    /// The window was opened, without overriding the automatic update preference.
+    look_on_open: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -176,6 +180,54 @@ impl Both {
     }
 }
 
+/// One schedule for daily, on-open and explicit update requests.
+struct UpdateSchedule {
+    next: Instant,
+    last: Option<Instant>,
+    pending_open: bool,
+}
+
+impl UpdateSchedule {
+    fn new(now: Instant) -> Self {
+        // Signing in is busy enough. An explicit opening need not wait.
+        Self {
+            next: now + Duration::from_secs(90),
+            last: None,
+            pending_open: false,
+        }
+    }
+
+    fn due(&mut self, now: Instant, asked: bool, opened: bool, automatic: bool, plays: impl FnOnce() -> bool) -> bool {
+        if !automatic {
+            self.pending_open = false;
+        } else if opened && self.last.is_none_or(|t| now.saturating_duration_since(t) >= UPDATE_OPEN_COOLDOWN) {
+            self.pending_open = true;
+        }
+        if asked {
+            self.pending_open = false;
+            return true;
+        }
+        if !automatic || (!self.pending_open && now < self.next) {
+            return false;
+        }
+        if plays() {
+            // Keep a request from opening the window until the game ends. Daily
+            // background checks still back off when somebody plays.
+            if !self.pending_open {
+                self.next = now + LATER;
+            }
+            return false;
+        }
+        self.pending_open = false;
+        true
+    }
+
+    fn finished(&mut self, now: Instant, known: bool) {
+        self.last = Some(now);
+        self.next = now + if known { DAY } else { LATER };
+    }
+}
+
 impl App {
     pub fn new(dir: PathBuf, config: Config, problem: Option<String>) -> Self {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
@@ -195,6 +247,7 @@ impl App {
             update: Mutex::default(),
             ready: Mutex::default(),
             look_now: AtomicBool::new(false),
+            look_on_open: AtomicBool::new(false),
             dir,
             config: Mutex::new(config),
             job,
@@ -942,6 +995,9 @@ impl App {
         if ui.as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None))) {
             *ui = Some(child);
         }
+        // The tray and a second Start menu launch both come through here, even
+        // when the UI is already running and the second child only restores it.
+        self.look_on_open.store(true, SeqCst);
         Ok(())
     }
 
@@ -1071,15 +1127,14 @@ impl App {
         lock(&self.playing).is_some() || lock(&self.game).as_deref().is_some_and(|g| g != "Desktop")
     }
 
-    /// Looks for a new version once a day, and when the user asks.
+    /// Looks for a new version daily, when opening the window, and when the user asks.
     pub fn follow_updates(self: Arc<Self>) {
         let test = !rustysteel_common::instance().is_empty() && std::env::var_os("RUSTYSTEEL_FEED").is_none();
         named("updates", move || {
             gg::tidy();
             let mut copied = Instant::now();
             let mut both = Both::default();
-            // Signing in is busy enough.
-            let mut next = Instant::now() + Duration::from_secs(90);
+            let mut schedule = UpdateSchedule::new(Instant::now());
             while !self.stopping.load(SeqCst) {
                 std::thread::sleep(Duration::from_millis(500));
                 // Somebody can install GG at any time without us.
@@ -1100,12 +1155,11 @@ impl App {
                     }
                 }
                 let asked = self.look_now.swap(false, SeqCst);
-                if !asked && (test || Instant::now() < next || !lock(&self.config).general.updates) {
-                    continue;
-                }
-                next = Instant::now() + LATER;
-                if (asked || !self.plays()) && self.look_for_update(asked) {
-                    next = Instant::now() + DAY;
+                let opened = self.look_on_open.swap(false, SeqCst);
+                let automatic = !test && lock(&self.config).general.updates;
+                if schedule.due(Instant::now(), asked, opened, automatic, || self.plays()) {
+                    let known = self.look_for_update(asked);
+                    schedule.finished(Instant::now(), known);
                 }
             }
         });
@@ -1553,6 +1607,55 @@ impl App {
 mod tests {
     use super::*;
     use config::Capture;
+
+    #[test]
+    fn opening_the_window_checks_between_daily_looks_but_not_repeatedly() {
+        let start = Instant::now();
+        let mut s = UpdateSchedule::new(start);
+        assert!(!s.due(start, false, false, true, || false)); // background startup
+        assert!(s.due(start, false, true, true, || false)); // first opening
+        s.finished(start, true);
+        assert!(!s.due(start + Duration::from_secs(1), false, true, true, || false));
+        assert!(!s.due(start + UPDATE_OPEN_COOLDOWN, false, false, true, || false));
+        assert!(s.due(start + UPDATE_OPEN_COOLDOWN, false, true, true, || false));
+        s.finished(start + UPDATE_OPEN_COOLDOWN, true);
+        assert!(!s.due(start + Duration::from_secs(90), false, false, true, || false));
+        assert!(s.due(start + UPDATE_OPEN_COOLDOWN + DAY, false, false, true, || false));
+    }
+
+    #[test]
+    fn opening_while_playing_waits_until_idle_without_forcing_a_download() {
+        let start = Instant::now();
+        let mut s = UpdateSchedule::new(start);
+        assert!(!s.due(start, false, true, true, || true));
+        assert!(!s.due(start + Duration::from_secs(5), false, false, true, || true));
+        assert!(s.due(start + Duration::from_secs(6), false, false, true, || false));
+        s.finished(start + Duration::from_secs(7), true);
+        assert!(!s.due(start + Duration::from_secs(8), false, true, true, || false));
+
+        // A regular background check still backs off when a game is running.
+        let daily = start + Duration::from_secs(7) + DAY;
+        assert!(!s.due(daily, false, false, true, || true));
+        assert!(!s.due(daily + Duration::from_secs(1), false, false, true, || false));
+        assert!(s.due(daily + LATER, false, false, true, || false));
+    }
+
+    #[test]
+    fn auto_update_preference_and_manual_check_still_work_on_open() {
+        let start = Instant::now();
+        let mut s = UpdateSchedule::new(start);
+        assert!(!s.due(start, false, true, false, || panic!("disabled")));
+        assert!(!s.due(start, false, false, true, || false)); // discarded, not pending
+        assert!(!s.due(start, false, true, true, || true)); // pending while playing
+        assert!(!s.due(start, false, false, false, || panic!("disabled")));
+        assert!(!s.due(start, false, false, true, || false));
+        assert!(s.due(start, true, false, false, || panic!("manual checks may download while playing")));
+        s.finished(start, false);
+        assert!(!s.due(start, false, true, true, || false)); // failure also gets a cooldown
+        assert!(s.due(start, true, false, false, || panic!("manual ignores the cooldown")));
+        s.finished(start, false);
+        assert!(s.due(start + LATER, false, false, true, || false));
+    }
 
     #[test]
     fn blocked_or_missing_recorder_waits_for_manual_restart() {

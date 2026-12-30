@@ -132,7 +132,7 @@ export function updates() {
   if (u.ready) return [`RustySteel ${u.version} is ready to install.`, 'Install', update];
   if (u.version) return [`Downloading RustySteel ${u.version}, ${Math.floor(u.done * 100)}%`];
   if (u.looking) return ['Looking for a new version'];
-  return [u.problem ? `Could not look for updates: ${u.problem}.` : u.looked ? 'You have the newest version.' : 'Looks once a day, and downloads while no game runs. You decide when to install.', 'Check now', look];
+  return [u.problem ? `Could not look for updates: ${u.problem}.` : u.looked ? 'You have the newest version.' : 'Looks when opened and once a day, and downloads while no game runs. You decide when to install.', 'Check now', look];
 }
 
 $('update').onclick = update;
