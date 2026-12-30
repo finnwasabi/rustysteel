@@ -47,6 +47,19 @@ pub struct Ready {
     signature: String,
 }
 
+/// Keeps the previously verified installer available when checking yields no newer version
+/// or fails. This is also the status sent to the window, not only the cached file.
+pub fn ready_status(ready: Option<&Ready>, problem: Option<String>, looked: bool) -> Update {
+    Update {
+        version: ready.map_or_else(String::new, |r| r.version.clone()),
+        done: if ready.is_some() { 1.0 } else { 0.0 },
+        ready: ready.is_some(),
+        looked,
+        problem,
+        ..Default::default()
+    }
+}
+
 fn number(version: &str) -> Option<[u32; 3]> {
     let mut parts = version.split('.').map(|p| p.parse().ok());
     let v = [parts.next()??, parts.next()??, parts.next()??];
@@ -87,14 +100,22 @@ fn key() -> String {
 }
 
 /// Gets a newer version when there is one. `go_on` is asked all the time, and ends the download with false.
-pub fn look(dir: &Path, now: &str, go_on: impl Fn() -> bool, progress: impl Fn(Update)) -> io::Result<Option<Ready>> {
-    look_at(&feed(), &key(), dir, now, go_on, progress)
+pub fn look(dir: &Path, now: &str, prepared: Option<&str>, go_on: impl Fn() -> bool, progress: impl Fn(Update)) -> io::Result<Option<Ready>> {
+    look_at(&feed(), &key(), dir, now, prepared, go_on, progress)
 }
 
-fn look_at(feed: &str, key: &str, dir: &Path, now: &str, go_on: impl Fn() -> bool, progress: impl Fn(Update)) -> io::Result<Option<Ready>> {
+fn look_at(
+    feed: &str,
+    key: &str,
+    dir: &Path,
+    now: &str,
+    prepared: Option<&str>,
+    go_on: impl Fn() -> bool,
+    progress: impl Fn(Update),
+) -> io::Result<Option<Ready>> {
     let release: Release = serde_json::from_slice(&web::get(feed, 4 << 20)?)?;
     let version = release.tag_name.trim_start_matches('v').to_string();
-    if release.draft || release.prerelease || !newer(&version, now) {
+    if release.draft || release.prerelease || !newer(&version, now) || prepared.is_some_and(|v| newer(v, &version)) {
         return Ok(None);
     }
     let name = setup(&version);
@@ -131,11 +152,19 @@ fn look_at(feed: &str, key: &str, dir: &Path, now: &str, go_on: impl Fn() -> boo
         let _ = fs::remove_file(&part);
         return Err(e);
     }
-    // Older ones are of no use any more.
-    for f in fs::read_dir(&folder)?.flatten().filter(|f| f.path() != part) {
-        let _ = fs::remove_file(f.path());
+    // Publish the new verified file first. Never discard the currently ready
+    // version if a write, rename or verification fails. A same-version cache
+    // is replaced by rename itself, never unlinked first.
+    if let Err(e) = fs::rename(&part, &file) {
+        let _ = fs::remove_file(&part);
+        return Err(e);
     }
-    fs::rename(&part, &file)?;
+    // Cleanup is best effort, and must not turn a successful publication into a failure.
+    if let Ok(files) = fs::read_dir(&folder) {
+        for f in files.flatten().filter(|f| f.path() != file && f.file_name() != NOTE) {
+            let _ = fs::remove_file(f.path());
+        }
+    }
     Ok(Some(ready))
 }
 
@@ -219,17 +248,86 @@ mod tests {
             let r = serde_json::json!({ "tag_name": tag, "body": "New things", "assets": assets });
             serve(vec![("/latest", r.to_string().into_bytes())], 1) + "/latest"
         };
-        let look = |feed: &str, now: &str| look_at(feed, TEST_KEY, &dir, now, || true, |_| {});
+        let look = |feed: &str, now: &str| look_at(feed, TEST_KEY, &dir, now, None, || true, |_| {});
+
+        // A prepared A must remain usable if fetching C fails. The old bytes are
+        // a sentinel; the C fixture is a genuine signature from the test key.
+        let folder = dir.join(FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        let old = Ready {
+            version: "9.9.7".into(),
+            notes: String::new(),
+            file: folder.join(setup("9.9.7")),
+            signature: String::new(),
+        };
+        fs::write(&old.file, b"prepared A").unwrap();
+        let bad_feed = feed(&files(b"virus"), "v9.9.9");
+        assert!(look_at(&bad_feed, TEST_KEY, &dir, "0.7.0", Some(&old.version), || true, |_| {}).is_err());
+        assert_eq!(fs::read(&old.file).unwrap(), b"prepared A");
+        assert!(!folder.join(NOTE).exists(), "checking never starts the installer");
+        let state = ready_status(Some(&old), Some("bad signature".into()), false);
+        assert!(state.ready && !state.looking && state.done == 1.0);
+        assert_eq!(state.version, old.version);
+        assert_eq!(state.problem.as_deref(), Some("bad signature"));
+        let no_new = feed("x", "v9.9.6");
+        assert!(look_at(&no_new, TEST_KEY, &dir, "0.7.0", Some(&old.version), || true, |_| {})
+            .unwrap()
+            .is_none());
+        assert_eq!(ready_status(Some(&old), None, true).version, old.version);
+        assert!(look_at(
+            &feed("http://127.0.0.1:0", "v9.9.9"),
+            TEST_KEY,
+            &dir,
+            "0.7.0",
+            Some(&old.version),
+            || true,
+            |_| {}
+        )
+        .is_err());
+        assert_eq!(fs::read(&old.file).unwrap(), b"prepared A");
+
+        // Even a valid signed C cannot displace A until the final rename succeeds.
+        let blocked = folder.join(setup("9.9.9"));
+        fs::create_dir(&blocked).unwrap();
+        assert!(look_at(
+            &feed(&files(b"hello"), "v9.9.9"),
+            TEST_KEY,
+            &dir,
+            "0.7.0",
+            Some(&old.version),
+            || true,
+            |_| {}
+        )
+        .is_err());
+        assert_eq!(fs::read(&old.file).unwrap(), b"prepared A");
+        fs::remove_dir(&blocked).unwrap();
+        assert!(!folder.join("part").exists());
+        assert!(!folder.join(NOTE).exists());
 
         assert_eq!(look(&feed("x", "v9.9.9"), "9.9.9").unwrap(), None);
         assert!(look(&feed(&files(b"virus"), "v9.9.9"), "0.7.0")
             .unwrap_err()
             .to_string()
             .contains("not genuine"));
-        assert_eq!(fs::read_dir(dir.join(FOLDER)).unwrap().count(), 0);
-        let r = look(&feed(&files(b"hello"), "v9.9.9"), "0.7.0").unwrap().unwrap();
+        assert_eq!(fs::read_dir(dir.join(FOLDER)).unwrap().count(), 1);
+        let r = look_at(
+            &feed(&files(b"hello"), "v9.9.9"),
+            TEST_KEY,
+            &dir,
+            "0.7.0",
+            Some(&old.version),
+            || true,
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!((r.version.as_str(), r.notes.as_str()), ("9.9.9", "New things"));
         assert_eq!(fs::read(&r.file).unwrap(), b"hello");
+        assert!(!old.file.exists(), "A is deleted only after C is verified and published");
+        assert!(!folder.join(NOTE).exists(), "C is prepared, not installed");
+        let state = ready_status(Some(&r), None, true);
+        assert_eq!(state.version, "9.9.9");
+        assert!(state.ready && state.looked);
 
         let note = |v: &str| fs::write(dir.join(FOLDER).join(NOTE), format!(r#"{{"version":"{v}","window":true}}"#)).unwrap();
         note("9.9.9");

@@ -472,3 +472,28 @@ test('an older load waiting on refresh does not clobber a newer load', async () 
   await flush();
   assert.equal(await edit(3), 'C with the settings of C');
 });
+
+
+test('a ready update offers an accessible fresh check, never installation', async () => {
+  restart();
+  const setup = await import('../web/setup.js');
+  state.status.update = { version: '0.13.5', ready: true, looking: false };
+  const [message, label, action] = setup.updates();
+  assert.match(message, /0\.13\.5 is ready/);
+  assert.equal(label, 'Install');
+  setup.updateButtons(label, action);
+  const refetch = T.buttons.find(b => b.ariaLabel === 'Check for a newer version');
+  assert.ok(refetch);
+  assert.equal(refetch.title, 'Check for a newer version');
+  await refetch.onclick();
+  assert.deepEqual(T.requests, [{ type: 'check_update' }]);
+  state.status.update.looking = true;
+  assert.deepEqual(setup.updates(), ['Looking for a new version']);
+  state.status.update = { version: '0.13.7', done: .42, looking: true, ready: false };
+  assert.deepEqual(setup.updates(), ['Downloading RustySteel 0.13.7, 42%']);
+  state.status.update = { version: '0.13.5', ready: true, problem: 'offline' };
+  assert.match(setup.updates()[0], /0\.13\.5 is ready.*offline/);
+  state.status.update = { version: '0.13.7', ready: true, looked: true };
+  assert.match(setup.updates()[0], /0\.13\.7 is ready/);
+  assert.equal(T.requests.length, 1);
+});

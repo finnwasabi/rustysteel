@@ -125,21 +125,27 @@ export const update = once(async () => {
     make('p', { textContent: `RustySteel closes and starts again, which takes a few seconds. ${game ? 'A game is being recorded, and the moments in memory would be lost.' : 'Your sound pauses for that time.'}` }),
     make('div', { className: 'buttons' }, make('button', { className: 'plain first', textContent: 'What is new', onclick: news }), make('button', { textContent: 'Later', onclick: () => close() }),
       make('button', { className: 'main', textContent: 'Install', autofocus: true, onclick: () => close(true) }))]);
-  if (yes) await ask({ type: 'install_update' }).then(() => toast('Installing the update', 'RustySteel closes in a moment and comes back by itself.'), fail('Not installed'));
+  if (yes) await ask({ type: 'install_update', version }).then(() => toast('Installing the update', 'RustySteel closes in a moment and comes back by itself.'), fail('Not installed'));
 });
-export const look = () => tell('check_update', 'Could not look for updates');
+export const look = once(() => tell('check_update', 'Could not look for updates'));
+export function updateButtons(label, act) {
+  if (!label) return '';
+  const { ready } = state.status.update;
+  const button = make('button', { className: ready ? 'main' : '', textContent: label, onclick: act });
+  return ready ? make('div', { className: 'side' }, button, make('button', { className: 'square plain', icon: 'reset', title: 'Check for a newer version', ariaLabel: 'Check for a newer version', onclick: look })) : button;
+}
 /// What Settings say about it
 export function updates() {
   const u = state.status.update;
-  if (u.ready) return [`RustySteel ${u.version} is ready to install.`, 'Install', update];
-  if (u.version) return [`Downloading RustySteel ${u.version}, ${Math.floor(u.done * 100)}%`];
+  if (u.looking && u.version && !u.ready) return [`Downloading RustySteel ${u.version}, ${Math.floor(u.done * 100)}%`];
   if (u.looking) return ['Looking for a new version'];
+  if (u.ready) return [`RustySteel ${u.version} is ready to install.${u.problem ? ` Could not look for a newer version: ${u.problem}.` : ''}`, 'Install', update];
   return [u.problem ? `Could not look for updates: ${u.problem}.` : u.looked ? 'You have the newest version.' : 'Looks when opened and once a day, and downloads while no game runs. You decide when to install.', 'Check now', look];
 }
 
 $('update').onclick = update;
 onRefresh(() => {
-  const { ready, version } = state.status.update;
-  $('update').hidden = !ready;
+  const { ready, version, looking } = state.status.update;
+  $('update').hidden = !ready || looking;
   $('update').textContent = `Update to ${version}`;
 });

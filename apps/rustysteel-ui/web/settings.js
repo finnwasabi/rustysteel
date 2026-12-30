@@ -4,7 +4,7 @@ import { setRecordingEnabled } from './capture-controls.js';
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 import { pick as fits } from './fit.js';
-import { apps, farewell, missing, own, restoreSonar, unmake, updates, ways, WHY } from './setup.js';
+import { apps, farewell, missing, own, restoreSonar, unmake, updateButtons, updates, ways, WHY } from './setup.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
 export async function show() {
@@ -182,7 +182,7 @@ function draw() {
       ...(source.gg || source.presets) && capture.show_gg_clips ? [row('Folder of SteelSeries Moments', '', ggFolder)] : [],
       row('Clip folder', '', folder)),
     group('Updates',
-      row('New versions', news, label ? make('button', { className: state.status.update.ready ? 'main' : '', textContent: label, onclick: act }) : ''),
+      row('New versions', news, updateButtons(label, act)),
       row('Look for new versions by itself', 'Asks github.com when the window opens and once a day. Nothing about you is sent.', toggle('Look for new versions by itself', general.updates, set('general', 'updates')))),
     group('About', row(`RustySteel ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : state.status.capture_problem || 'The recording process is not running', make('button', { textContent: 'Restart recording', disabled: !recordingActive(capture, manual), icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording restart requested'), fail('Not restarted')) })),
       row('Diagnostics', 'View the logs for recording, sound and setup on this PC.', make('button', { textContent: 'Open logs', onclick: () => invoke('open_logs').catch(fail('Logs not opened')) })),

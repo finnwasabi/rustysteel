@@ -503,11 +503,12 @@ fn open(app: &App) {
 fn menu(hwnd: HWND, app: &Arc<App>) {
     let auto = app.config().general.start_with_windows;
     // SAFETY: the menu is created, shown and destroyed here, on the window's own thread.
+    let offered = app.new_version();
     let picked = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(m, MF_STRING, OPEN, w!("Open RustySteel"));
         let _ = SetMenuDefaultItem(m, OPEN as u32, 0);
-        if let Some(v) = app.new_version() {
+        if let Some(v) = &offered {
             let _ = AppendMenuW(m, MF_STRING, UPDATE, &HSTRING::from(format!("Install RustySteel {v}")));
         }
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
@@ -530,7 +531,7 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
             // Away from the message loop: the whole file is read once more.
             let app = app.clone();
             named("install", move || {
-                if let Err(e) = app.install_update() {
+                if let Err(e) = app.install_update(offered.as_deref()) {
                     log!("update: {e}");
                 }
             });

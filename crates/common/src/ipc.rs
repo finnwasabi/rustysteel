@@ -212,7 +212,10 @@ pub enum Request {
     /// Looks for a new version now, whatever the settings say. The answer comes with the status.
     CheckUpdate,
     /// Installs the version that was downloaded. This program ends and starts again.
-    InstallUpdate,
+    InstallUpdate {
+        #[serde(default)]
+        version: Option<String>,
+    },
     /// Downloads SteelSeries GG from SteelSeries, checks who made it, and starts its installer. The driver of the channels comes with it.
     GetGg,
     /// Ends that download.
@@ -620,6 +623,17 @@ mod tests {
         assert_eq!(old["manual_desktop_capture"], true);
         old.as_object_mut().unwrap().remove("manual_desktop_capture");
         assert!(!serde_json::from_value::<Status>(old).unwrap().manual_desktop_capture);
+    }
+
+    #[test]
+    fn install_update_can_bind_to_the_confirmed_version_and_read_old_requests() {
+        let old: Request = serde_json::from_str(r#"{"type":"install_update"}"#).unwrap();
+        assert_eq!(old, Request::InstallUpdate { version: None });
+        let chosen = Request::InstallUpdate {
+            version: Some("1.2.3".into()),
+        };
+        let json = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), chosen);
     }
 
     #[test]
