@@ -36,6 +36,10 @@ test('restore is explicit even with Steam installed, and replacement requires co
   state.status.source = { copy: true, steam: true, own: false };
   const offer = setup.missing();
   assert.equal(offer.label, 'Restore Sonar');
+  T.confirm = false;
+  await offer.action();
+  assert.equal(T.requests.length, 0);
+  T.confirm = true;
   await offer.action();
   assert.deepEqual(T.requests.pop(), { type: 'restore_sonar', replace_own: false });
   await offer.instead();
@@ -59,6 +63,52 @@ async function page() {
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
 /// What the window does every 2 seconds: the settings are read, and everything that listens hears of it
 const refresh = async (times = 1) => { for (let i = 0; i < times; i++) { for (const f of T.refreshers) f(); await flush(); } };
+test('missing Sonar offers restoration even when a physical speaker is selected', async () => {
+  await page();
+  const setup = await import('../web/setup.js');
+  state.config.sound.enabled = true;
+  state.status.source = { copy: true, gg: false, channels: false, steam: false };
+  state.status.sound = { output: 'Headphones' };
+  T.missing = setup.missing();
+  await refresh();
+  assert.equal(T.elements.get('offer').hidden, false);
+  assert.equal(T.elements.get('restore').hidden, false);
+  assert.equal(T.elements.get('restore').textContent, 'Restore Sonar');
+  const settings = structuredClone(state.config);
+  T.requestError = 'Windows did not restore all endpoints';
+  await T.missing.action();
+  await refresh(3);
+  assert.equal(T.requests.filter(r => r.type === 'restore_sonar').length, 1);
+  assert.ok(T.toasts.some(t => t.includes('Sonar not restored')));
+  assert.deepEqual(state.config, settings);
+  assert.equal(T.elements.get('restore').hidden, false);
+  state.status.source.channels = true;
+  await refresh();
+  assert.equal(T.elements.get('offer').hidden, true);
+});
+
+test('a first-time Master-only mixer remains usable without an intrusive restore prompt', async () => {
+  await page();
+  state.config.sound.enabled = true;
+  state.status.source = { copy: false, gg: false, channels: false, steam: false };
+  state.status.sound = { output: 'Headphones' };
+  await refresh();
+  assert.equal(T.elements.get('offer').hidden, true);
+  assert.equal(T.requests.filter(r => r.type === 'restore_sonar').length, 0);
+});
+
+test('without a saved driver there is no restore request and GG recovery is explained', async () => {
+  restart();
+  const setup = await import('../web/setup.js');
+  state.status.source = { copy: false, gg: false, channels: false, presets: true, steam: false };
+  assert.match(setup.missing().detail, /Reinstall SteelSeries GG/);
+  state.status.source.presets = false;
+  localStorage.sonarDriverExpected = '1';
+  assert.match(setup.missing().detail, /Reinstall SteelSeries GG/);
+  await setup.restoreSonar();
+  assert.equal(T.requests.length, 0);
+});
+
 const settings = marker => ({
   marker,
   parametricEQ: { enabled: true, ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`filter${i + 1}`, { enabled: true, frequency: 100 * (i + 1), gain: 0, qFactor: 1, type: 'peakingEQ' }])) },

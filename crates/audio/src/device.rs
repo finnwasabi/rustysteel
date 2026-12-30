@@ -73,6 +73,23 @@ pub fn sonar_ready() -> Result<bool> {
     Ok(sonar_pair(&outputs, &inputs).is_some_and(|n| has_outputs(&outputs, n)))
 }
 
+/// A physical output or incomplete Sonar adapter is not a working mixer layout.
+pub fn channels_ready() -> Result<bool> {
+    let (outputs, inputs) = everything()?;
+    Ok(layout_ready(&outputs, &inputs))
+}
+
+fn layout_ready(outputs: &[Device], inputs: &[Device]) -> bool {
+    let own = |d: &Device| d.is_virtual() && d.name.starts_with(OURS);
+    if outputs.iter().chain(inputs).any(own) {
+        return ["Game", "Chat", "Media"]
+            .iter()
+            .all(|part| outputs.iter().any(|d| own(d) && d.name == format!("{OURS}{part}")))
+            && inputs.iter().any(|d| own(d) && d.name == format!("{OURS}Microphone"));
+    }
+    sonar_pair(outputs, inputs).is_some_and(|n| has_outputs(outputs, n))
+}
+
 /// Looks which channels this PC has. Our own ones go before those of Sonar, because the user has asked for them. Returns true
 /// when it is another kind than before.
 pub fn settle() -> Result<bool> {
@@ -859,6 +876,33 @@ mod tests {
         assert!(!has_outputs(&all, 0));
         assert!(sonar_number(&format!("Virtual- {SONAR}")).is_none());
         assert!(sonar_number(&format!("2- {SONAR} extra")).is_none());
+    }
+
+    #[test]
+    fn removed_or_partial_sonar_is_not_a_ready_layout() {
+        let d = |name: &str, adapter: &str| Device {
+            id: String::new(),
+            name: name.into(),
+            adapter: adapter.into(),
+        };
+        let speaker = d("Speakers", "Realtek");
+        let mic = d("SteelSeries Sonar - Microphone", SONAR);
+        let mut outputs = vec![
+            speaker,
+            mic.clone(),
+            d("SteelSeries Sonar - Gaming", SONAR),
+            d("SteelSeries Sonar - Chat", SONAR),
+        ];
+        assert!(!layout_ready(&outputs, std::slice::from_ref(&mic)));
+        outputs.push(d("SteelSeries Sonar - Media", SONAR));
+        assert!(!layout_ready(&outputs[..1], &[]));
+        assert!(!layout_ready(&outputs, &[]));
+        assert!(layout_ready(&outputs, std::slice::from_ref(&mic)));
+        outputs.push(d("RustySteel - Game", "Steam Streaming Speakers"));
+        assert!(!layout_ready(&outputs, std::slice::from_ref(&mic)));
+        outputs.push(d("RustySteel - Chat", "Steam Streaming Speakers"));
+        outputs.push(d("RustySteel - Media", "Steam Streaming Speakers"));
+        assert!(layout_ready(&outputs, &[d("RustySteel - Microphone", "Steam Streaming Microphone")]));
     }
 
     #[test]

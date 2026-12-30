@@ -28,8 +28,9 @@ const swap = async (type, words, fields = {}) => {
 };
 /// Makes the channels, and takes the sound over when nobody else has it.
 const setup = once(async (restore, replace = false) => {
-  if (replace && !await question({ title: 'Switch to Sonar?', action: 'Restore Sonar',
-    detail: 'RustySteel checks the Sonar channels before removing its own virtual devices. Audio pauses briefly. In apps with a fixed input, select SteelSeries Sonar - Microphone again.' })) return;
+  if (restore && !state.status.source.copy) { toast('Saved driver not found', 'Reinstall SteelSeries GG and wait for RustySteel to copy its driver before uninstalling GG.'); return; }
+  if (restore && !await question({ title: replace ? 'Switch to Sonar?' : 'Restore Sonar?', action: 'Restore Sonar',
+    detail: (replace ? 'RustySteel checks the Sonar channels before removing its own virtual devices. ' : '') + 'Windows asks for permission, and audio pauses briefly. Your presets and settings stay. In apps with a fixed input, select SteelSeries Sonar - Microphone again.' })) return;
   const changed = restore ? await swap('restore_sonar', 'Sonar not restored', { replace_own: replace }) : await swap('install_channels', 'Channels not set up');
   if (!changed) return;
   if (!state.config.sound.enabled && !state.status.sonar) {
@@ -75,7 +76,7 @@ export async function farewell() {
     make('div', { className: 'ways' },
       make('section', {}, make('h3', { textContent: 'Keep it' }), make('ul', {}, ...['For your SteelSeries mouse, keyboard or lights.', starts ? 'It starts with Windows now. Switch it off in the list that opens, or it takes the sound back after a restart.' : 'It does not start with Windows, so there is nothing to do.'].map(textContent => make('li', { textContent }))),
         make('button', { textContent: starts ? 'Open startup apps' : 'Keep it', onclick: () => { close(); if (starts) startup(); } })),
-      make('section', {}, make('h3', { textContent: 'Uninstall it' }), make('ul', {}, ...(copy ? ['When you do not use it for anything else.', 'Its uninstaller takes the sound channels along. Then open the Audio page here: one button brings them back.'] : ['Not yet. Without GG there would be no sound channels.']).map(textContent => make('li', { textContent }))),
+      make('section', {}, make('h3', { textContent: 'Uninstall it' }), make('ul', {}, ...(copy ? ['When you do not use it for anything else.', 'GG removes its virtual channels when uninstalled. After uninstalling, return to Audio, click Restore Sonar and approve the Windows prompt. Steam is not needed.'] : ['Not yet. Wait for RustySteel to finish saving the driver.']).map(textContent => make('li', { textContent }))),
         make('button', { textContent: 'Open installed apps', disabled: !copy, onclick: () => { close(); apps(); } }))),
     make('div', { className: 'buttons' }, make('button', { textContent: 'Later', onclick: () => close() }))]);
 }
@@ -89,10 +90,11 @@ export function missing() {
   const failed = s.problem && `SteelSeries GG was not installed. ${s.problem}.`;
   // Who has GG, or had it, is not asked to choose.
   const open = !s.gg && !s.copy;
-  if (s.copy && !s.gg) return { title: 'Restore your Sonar channels.', detail: 'RustySteel saved the driver on this PC. Your presets and settings stay in place.',
+  if (s.copy && !s.gg) return { title: 'Restore your Sonar channels.', detail: 'GG may remove its sound channels when uninstalled. Restore them from the saved driver on this PC (no Steam needed). Your presets and settings stay in place.',
     label: 'Restore Sonar', action: restoreSonar, main: true, other: s.steam ? 'Use Steam' : undefined, instead: install };
   if (failed && open) return { title: failed, detail: 'Download GG in your browser or choose another option.',
     label: 'Open GG website', action: ggSite, main: true, other: 'Choose', instead: choose, open };
+  if (open && (s.presets || localStorage.sonarDriverExpected)) return { title: 'The saved Sonar driver is missing.', detail: 'Reinstall SteelSeries GG, enable Sonar and wait for RustySteel to save the driver before uninstalling GG again.', label: 'Download GG', action: getGg, main: true, other: 'Choose', instead: choose, open };
   if (s.gg) return { title: 'SteelSeries GG has no channels yet.', detail: 'Open GG, switch Sonar on there, and come back. The channels then appear here by themselves.',
     label: s.steam ? 'Use Steam' : undefined, action: install };
   return { title: failed || 'The sound channels need a driver.', detail: `${WHAT} Take it from SteelSeries GG or from Steam.`, label: 'Choose', action: choose, main: true, open };

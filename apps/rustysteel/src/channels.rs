@@ -61,17 +61,24 @@ pub fn install(dir: &Path) -> io::Result<()> {
     restore(dir)
 }
 
+pub fn missing_backup() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        "The saved Sonar driver is missing. Reinstall SteelSeries GG, enable Sonar and wait for RustySteel to save its driver.",
+    )
+}
+
 pub fn restore(dir: &Path) -> io::Result<()> {
     if !driver::kept(dir) {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "The saved Sonar driver is missing. Install SteelSeries GG or set up channels with Steam.",
-        ));
+        return Err(missing_backup());
     }
     run_as_administrator(INSTALL, dir)
 }
 
 pub fn switch_to_sonar(dir: &Path) -> io::Result<()> {
+    if !driver::kept(dir) {
+        return Err(missing_backup());
+    }
     run_as_administrator(SWITCH, dir)
 }
 
