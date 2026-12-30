@@ -67,6 +67,9 @@ const MIC: usize = 2;
 const STUCK_ALONE: u32 = 3;
 /// Looks, one a second, that must find another game in front before that one is recorded
 const SETTLED: u32 = 5;
+/// Ignore short focus losses to overlays while following a game. A desktop
+/// source, on the other hand, must stop as soon as a game takes focus.
+const FOCUS_SETTLE: Duration = Duration::from_millis(400);
 /// Whoever sees the game close and presses the hotkey then still gets a clip.
 const LINGER: Duration = Duration::from_millis(500);
 /// Longest time to write a clip, for as long as its events are kept
@@ -128,11 +131,10 @@ fn run() -> io::Result<()> {
             Response::Rules { auto, review } => (cfg.auto, cfg.review) = (auto, review),
             _ => {}
         }
-        if let Some(g) = game::find(&cfg, &profiles) {
-            return record(&mut main, &cfg, &profiles, Some(g));
-        }
-        if cfg.desktop {
-            return record(&mut main, &cfg, &profiles, None);
+        match game::select(&cfg, &profiles) {
+            game::Selection::Game(g) => return record(&mut main, &cfg, &profiles, Some(g)),
+            game::Selection::Desktop => return record(&mut main, &cfg, &profiles, None),
+            game::Selection::Wait => {}
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -144,7 +146,7 @@ fn played(exe: &str) -> String {
     std::env::var("RUSTYSTEEL_PLAYS").ok().filter(|_| test).unwrap_or_else(|| exe.into())
 }
 
-/// Records a game, or the screen until a game starts.
+/// Records a game or the screen until the selected source changes.
 fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<game::Game>) -> io::Result<()> {
     let name = game.as_ref().map_or("Desktop", |g| &g.name).to_string();
     log!("recording {name}, pid {}", game.as_ref().map_or(0, |g| g.pid));
@@ -252,6 +254,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut other = 0;
     let (mut last_beat, mut silent) = (0, 0);
     let mut over: Option<Instant> = None;
+    let mut switching = false;
+    let mut focus_loss = None;
     let ended = loop {
         let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK });
         let mut stopped = false;
@@ -310,6 +314,30 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             }
             over = Some(Instant::now());
         }
+        // A screen capture must not keep recording a game after it takes focus
+        // when only desktop recording is selected, or keep accepting saves for
+        // the previous source after Alt+Tab. Already queued saves can finish.
+        if cfg.desktop && !switching {
+            if game::source_changed(cfg, game.as_ref(), profiles) {
+                if focus_has_settled(&mut focus_loss, Instant::now(), game.is_some(), true) {
+                    log!("recording source changed with the foreground");
+                    switching = true;
+                    stop.store(true, Relaxed);
+                    over = Some(Instant::now());
+                }
+            } else {
+                focus_has_settled(&mut focus_loss, Instant::now(), game.is_some(), false);
+            }
+        }
+        if (switching || focus_loss.is_some()) && !plans.is_empty() {
+            plans.clear();
+            report(
+                main,
+                Err("the recording source is changing; wait for the new recording".into()),
+                None,
+                vec![],
+            )?;
+        }
         if let Some((d, recent)) = &mut watching {
             for e in happened.try_iter() {
                 plans.extend(d.add(&e, &auto).map(Some));
@@ -340,7 +368,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             finish(main, saves.swap_remove(i), &watching)?;
         }
         if let Some(since) = over {
-            if saves.is_empty() && (stopped || since.elapsed() > LINGER) {
+            if saves.is_empty() && (switching || stopped || since.elapsed() > LINGER) {
                 break Ok(());
             }
             continue;
@@ -348,20 +376,13 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         if looked.elapsed() > Duration::from_secs(1) {
             looked = Instant::now();
             register(&mut keys_left);
-            match &game {
-                None if game::find(cfg, profiles).is_some() => {
-                    log!("a game has started");
-                    break Ok(());
-                }
-                None => {}
-                // The first one may only be hidden, or still be open behind this one. Its window alone would never tell.
-                Some(g) => {
-                    let another = game::in_front(cfg, profiles).filter(|o| o.pid != g.pid);
-                    other = if another.is_some() { other + 1 } else { 0 };
-                    if let Some(o) = another.filter(|_| other >= SETTLED && saves.is_empty()) {
-                        log!("{} is played now", o.name);
-                        over = Some(Instant::now()); // what has just happened still gets its clip
-                    }
+            // Game-only recording retains the existing settled background-game behaviour.
+            if let Some(g) = game.as_ref().filter(|_| !cfg.desktop) {
+                let another = game::in_front(cfg, profiles).filter(|o| o.pid != g.pid);
+                other = if another.is_some() { other + 1 } else { 0 };
+                if let Some(o) = another.filter(|_| other >= SETTLED && saves.is_empty()) {
+                    log!("{} is played now", o.name);
+                    over = Some(Instant::now()); // what has just happened still gets its clip
                 }
             }
         }
@@ -411,6 +432,15 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         let _ = unsafe { TerminateProcess(GetCurrentProcess(), result.is_err() as u32) };
     }
     result
+}
+
+fn focus_has_settled(loss: &mut Option<Instant>, now: Instant, recording_game: bool, changed: bool) -> bool {
+    if !changed {
+        *loss = None;
+        return false;
+    }
+    let since = *loss.get_or_insert(now);
+    !recording_game || now.saturating_duration_since(since) >= FOCUS_SETTLE
 }
 
 /// Takes the hotkeys that are free, and leaves the others in the list.
@@ -592,6 +622,21 @@ fn clip_folder(cfg: &Capture) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_overlay_focus_does_not_restart_a_game_recording() {
+        let mut loss = None;
+        let start = Instant::now();
+        let tick = Duration::from_millis(200);
+        assert!(!focus_has_settled(&mut loss, start, true, true));
+        assert!(!focus_has_settled(&mut loss, start + tick, true, false));
+        assert!(loss.is_none());
+        assert!(!focus_has_settled(&mut loss, start + tick * 2, true, true));
+        assert!(!focus_has_settled(&mut loss, start + tick * 3, true, true));
+        assert!(focus_has_settled(&mut loss, start + tick * 4, true, true));
+        // A desktop recording must not keep going while a known game has focus.
+        assert!(focus_has_settled(&mut None, start, false, true));
+    }
 
     #[test]
     fn two_clips_of_the_same_second_get_two_names() {

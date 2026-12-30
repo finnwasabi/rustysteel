@@ -7,6 +7,12 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Changed
 - Game presets now switch as soon as you bring a game to the front.
 
+## [0.13.4] - 2026-12-31
+
+### Fixed
+- Game recording and desktop recording are independent, with a shared pause switch. When both are enabled, switching out of a game follows the foreground to the desktop; switching back returns to game capture. Each source starts a fresh clip buffer. Game-only recording does not capture the desktop.
+- Restore Sonar is offered when uninstalling SteelSeries GG removes the virtual channels, even if Master still plays on a physical device. RustySteel keeps a complete driver backup, warns if it is missing, and restores through an explicit Windows permission prompt without requiring Steam.
+
 ## [0.13.3] - 2026-12-31
 
 ### Fixed

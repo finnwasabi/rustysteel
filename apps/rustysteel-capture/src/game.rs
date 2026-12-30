@@ -93,22 +93,56 @@ pub fn process_path(pid: u32) -> Option<String> {
     }
 }
 
-fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
+#[derive(Debug, PartialEq, Eq)]
+enum Focus<T> {
+    Game(T),
+    Other,
+    Excluded,
+}
+
+impl<T> Focus<T> {
+    fn game(self) -> Option<T> {
+        match self {
+            Self::Game(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Focus<U> {
+        match self {
+            Self::Game(g) => Focus::Game(f(g)),
+            Self::Other => Focus::Other,
+            Self::Excluded => Focus::Excluded,
+        }
+    }
+}
+
+fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> Focus<Game> {
     let mut r = RECT::default();
     let mut pid = 0;
     // SAFETY: a stale window handle only makes these calls fail.
     unsafe {
         if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetClientRect(window, &mut r).is_err() {
-            return None;
+            return Focus::Other;
         }
         GetWindowThreadProcessId(window, Some(&mut pid));
     }
-    // Smaller windows are launchers and splash screens.
-    if r.right < 640 || r.bottom < 360 || pid == 0 {
-        return None;
+    let Some(path) = process_path(pid).filter(|_| pid != 0) else {
+        return Focus::Other;
+    };
+    // An explicit exclusion must not become a desktop recording by accident.
+    if listed(&cfg.ignored_games, file_name(&path)) {
+        return Focus::Excluded;
     }
-    let path = process_path(pid)?;
-    is_game(&path, in_front, cfg, profiles).then(|| Game {
+    if !is_game(&path, in_front, cfg, profiles) {
+        return Focus::Other;
+    }
+    // Smaller windows are not suitable game capture targets. Do not start a
+    // screen recording of a recognised game just because its window is small.
+    if r.right < 640 || r.bottom < 360 {
+        return Focus::Excluded;
+    }
+    Focus::Game(Game {
         window,
         pid,
         exe: file_name(&path).to_string(),
@@ -116,16 +150,17 @@ fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> O
     })
 }
 
-/// The game in the window that the user looks at
-pub fn in_front(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
+fn foreground(cfg: &Capture, profiles: &[Profile]) -> Focus<Game> {
     // SAFETY: no preconditions.
     check(unsafe { GetForegroundWindow() }, true, cfg, profiles)
 }
 
-pub fn find(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
-    if let Some(g) = in_front(cfg, profiles) {
-        return Some(g);
-    }
+/// The game in the window that the user looks at
+pub fn in_front(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
+    foreground(cfg, profiles).game()
+}
+
+fn background(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
     if cfg.extra_games.is_empty() {
         return None;
     }
@@ -137,7 +172,54 @@ pub fn find(cfg: &Capture, profiles: &[Profile]) -> Option<Game> {
     let mut all: Vec<HWND> = vec![];
     // SAFETY: the callback only runs during this call.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
-    all.into_iter().find_map(|h| check(h, false, cfg, profiles))
+    all.into_iter().find_map(|h| check(h, false, cfg, profiles).game())
+}
+
+/// Only game-only recording may follow a background program. With desktop
+/// recording enabled, the foreground decides which source is allowed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Selection<T> {
+    Game(T),
+    Desktop,
+    Wait,
+}
+
+fn choose<T>(cfg: &Capture, foreground: Focus<T>, background: impl FnOnce() -> Option<T>) -> Selection<T> {
+    if !cfg.active() {
+        return Selection::Wait;
+    }
+    if let Focus::Game(g) = foreground {
+        return if cfg.games { Selection::Game(g) } else { Selection::Wait };
+    }
+    if cfg.desktop {
+        return if matches!(foreground, Focus::Excluded) {
+            Selection::Wait
+        } else {
+            Selection::Desktop
+        };
+    }
+    background().map_or(Selection::Wait, Selection::Game)
+}
+
+pub fn select(cfg: &Capture, profiles: &[Profile]) -> Selection<Game> {
+    choose(cfg, foreground(cfg, profiles), || background(cfg, profiles))
+}
+
+/// The desktop source follows focus changes rather than the lifetime of a game.
+/// A different window of the same game process doesn't require a restart.
+fn focus_changed<T: PartialEq>(cfg: &Capture, recorded: Option<T>, foreground: Focus<T>) -> bool {
+    if !cfg.desktop {
+        return false;
+    }
+    match (recorded, choose(cfg, foreground, || None)) {
+        (Some(current), Selection::Game(next)) => current != next,
+        (None, Selection::Desktop) => false,
+        _ => true,
+    }
+}
+
+pub fn source_changed(cfg: &Capture, current: Option<&Game>, profiles: &[Profile]) -> bool {
+    focus_changed(cfg, current.map(|g| g.pid), foreground(cfg, profiles).map(|g| g.pid))
 }
 
 /// The screen with this name, else the main one
@@ -221,6 +303,76 @@ mod tests {
         };
         assert!(is_game(r"D:\Games\Mine\play.exe", true, &c, &[mine]));
         assert!(!is_game(r"D:\steamapps\common\cs\cs2.exe", true, &c, &[]));
+    }
+
+    #[test]
+    fn source_selection_respects_both_toggles_and_master_pause() {
+        for enabled in [false, true] {
+            for games in [false, true] {
+                for desktop in [false, true] {
+                    let cfg = Capture {
+                        enabled,
+                        games,
+                        desktop,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        choose(&cfg, Focus::Game(1), || panic!("foreground game has priority")),
+                        if enabled && games { Selection::Game(1) } else { Selection::Wait }
+                    );
+                    assert_eq!(
+                        choose(&cfg, Focus::Other, || Some(2)),
+                        if !enabled {
+                            Selection::Wait
+                        } else if desktop {
+                            Selection::Desktop
+                        } else if games {
+                            Selection::Game(2)
+                        } else {
+                            Selection::Wait
+                        }
+                    );
+                    assert_eq!(
+                        choose::<u32>(&cfg, Focus::Other, || None),
+                        if enabled && desktop { Selection::Desktop } else { Selection::Wait }
+                    );
+                    assert_eq!(
+                        choose(&cfg, Focus::Excluded, || Some(2)),
+                        if enabled && games && !desktop {
+                            Selection::Game(2)
+                        } else {
+                            Selection::Wait
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alt_tab_and_return_follow_the_foreground_only_with_desktop_enabled() {
+        let cfg = Capture {
+            desktop: true,
+            ..Default::default()
+        };
+        // Valorant can remain running and be manually listed. The desktop still wins on Alt+Tab.
+        assert!(focus_changed(&cfg, Some(1), Focus::Other));
+        assert_eq!(choose(&cfg, Focus::Other, || Some(1)), Selection::Desktop);
+        assert!(!focus_changed::<u32>(&cfg, None, Focus::Other));
+        assert!(focus_changed(&cfg, None, Focus::Game(1)));
+        assert_eq!(choose(&cfg, Focus::Game(1), || None), Selection::Game(1));
+        assert!(!focus_changed(&cfg, Some(1), Focus::Game(1)));
+        assert!(focus_changed(&cfg, Some(1), Focus::Game(2)));
+        // Desktop-only must stop when a recognised game takes focus.
+        let desktop_only = Capture { games: false, ..cfg.clone() };
+        assert!(focus_changed(&desktop_only, None, Focus::Game(1)));
+        assert_eq!(choose(&desktop_only, Focus::Game(1), || None), Selection::Wait);
+        assert!(focus_changed::<u32>(&desktop_only, None, Focus::Excluded));
+        assert_eq!(choose::<u32>(&desktop_only, Focus::Excluded, || None), Selection::Wait);
+        // Game-only keeps the existing window capture on Alt+Tab, never the desktop.
+        let game_only = Capture { desktop: false, ..cfg };
+        assert!(!focus_changed(&game_only, Some(1), Focus::Other));
+        assert_eq!(choose(&game_only, Focus::Other, || None::<u32>), Selection::Wait);
     }
 
     #[test]

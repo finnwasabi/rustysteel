@@ -24,11 +24,12 @@ export const T = {};
 export function restart() {
   events = new EventTarget();
   Object.assign(T, {
-    config: { sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
+    config: { general: {}, sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
-    requests: [], commands: [], confirm: true, faders: new Map(),
+    requests: [], commands: [], confirm: true, requestError: null, missing: {}, faders: new Map(),
   });
+  globalThis.localStorage = {};
   state.config = T.config;
   state.status = { source: {}, update: {} };
 }
@@ -44,6 +45,7 @@ export const state = {};
 export const $ = id => { if (!T.elements.has(id)) T.elements.set(id, fake()); return T.elements.get(id); };
 export function ask(request) {
   T.requests.push(request);
+  if (request.type === 'restore_sonar' && T.requestError) return Promise.reject(T.requestError);
   if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
   if (request.type === 'save_preset') {
     T.saves.push({ id: request.id, data: request.data });
@@ -88,7 +90,7 @@ export const use = (number, id) => change(c => { c.sound[channel(number)[2]].pre
 
 // settings.js, setup.js, fit.js, voice.js, changer.js, meter.js and icons.js
 export const devices = async () => [], importSonar = () => {}, ordered = () => [], prefer = () => {}, sound = () => {};
-export const missing = () => ({}), startup = () => {};
+export const missing = () => T.missing, startup = () => {};
 export const find = () => {}, HEAD = '';
 export const check = fake, voice = () => [];
 export const changer = fake, studio = fake, meter = fake, icon = fake;

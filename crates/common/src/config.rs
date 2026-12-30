@@ -56,7 +56,10 @@ impl Default for General {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Capture {
+    /// Master pause for every recording source, including the recording hotkey.
     pub enabled: bool,
+    /// Record recognised games. Independent of the desktop source.
+    pub games: bool,
     pub clip_seconds: u32,
     pub height: u32,
     pub fps: u32,
@@ -83,7 +86,7 @@ pub struct Capture {
     pub codec: String,
     /// Show the mouse pointer in clips
     pub cursor: bool,
-    /// Record the screen while no game runs
+    /// Record the screen while no recognised game is in the foreground
     pub desktop: bool,
     /// Turns `desktop` on and off
     pub desktop_hotkey: String,
@@ -378,6 +381,10 @@ pub struct Channel {
 }
 
 impl Capture {
+    pub fn active(&self) -> bool {
+        self.enabled && (self.games || self.desktop)
+    }
+
     /// Values the encoder can work with, whatever the file says.
     pub fn checked(mut self) -> Self {
         self.height = self.height.clamp(360, 2160) & !1;
@@ -431,6 +438,7 @@ impl Default for Capture {
     fn default() -> Self {
         Self {
             enabled: true,
+            games: true,
             clip_seconds: 60,
             height: 1080,
             fps: 60,
@@ -610,6 +618,26 @@ mod tests {
         fs::write(d.join(FILE), "[capture]\nfps = 30\n").unwrap();
         let (c, w) = Config::load(&d);
         assert_eq!((c.capture.fps, c.capture.clip_seconds, w), (30, 60, None));
+    }
+
+    #[test]
+    fn recording_sources_keep_the_old_master_pause_on_upgrade() {
+        let d = dir("capture-sources");
+        for (enabled, desktop) in [(false, false), (false, true), (true, false), (true, true)] {
+            fs::write(d.join(FILE), format!("[capture]\nenabled = {enabled}\ndesktop = {desktop}\n")).unwrap();
+            let (c, w) = Config::load(&d);
+            assert_eq!(w, None);
+            assert!(c.capture.games);
+            assert_eq!(c.capture.desktop, desktop);
+            assert_eq!(c.capture.active(), enabled);
+        }
+        let c = Capture {
+            games: false,
+            desktop: true,
+            ..Default::default()
+        };
+        assert!(c.active());
+        assert!(!Capture { desktop: false, ..c }.active());
     }
 
     #[test]
