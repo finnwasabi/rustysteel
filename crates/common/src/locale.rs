@@ -60,6 +60,7 @@ fn windows_language() -> &'static str {
         return "en";
     }
     let mut buffer = vec![0u16; len as usize];
+    // SAFETY: buffer is writable for len UTF-16 code units; count and len are valid out parameters.
     if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(PWSTR(buffer.as_mut_ptr())), &mut len) }.is_err() {
         return "en";
     }
