@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
+## [Unreleased]
+
+### Changed
+- Game presets now switch as soon as you bring a game to the front.
+
 ## [0.13.1] - 2026-12-29
 
 ### Fixed
@@ -15,7 +20,6 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - The Clips page opens faster when you have many clips.
 - The microphone test and the soundboard stop checking for updates while the window is minimised, and refresh as soon as it comes back.
 - Pages slide gently into view, mixer shortcuts fade in, and button presses and dialog backgrounds change more smoothly.
-- Game presets now switch as soon as you bring a game to the front.
 
 ### Fixed
 - The mixer tries the older Windows 10 audio policy interface when the newer one is unavailable. The interface fallback is verified on Windows 10 19045; actual playback and routing on LTSC 19044 still need confirmation.
