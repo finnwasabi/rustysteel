@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
+## [0.13.3] - 2026-12-31
+
+### Fixed
+- Playback faders already at the Master limit now follow it up and down, including after an upgrade. Independently set channel levels are restored without overshooting, and the microphone stays independent.
+- RustySteel checks for updates when its window is opened, including from the tray or Start menu. Rapid reopens share a cooldown, automatic checks wait until gameplay ends, and installation still requires confirmation.
+
 ## [0.13.2] - 2026-12-30
 
 ### Fixed
