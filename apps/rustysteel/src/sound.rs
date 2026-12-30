@@ -568,8 +568,6 @@ pub struct Sound {
     untuned: Option<String>,
     /// How loud the user wants the soundboard, before Master
     own: f32,
-    /// How loud each channel is next to Master: its number, that part, and the volume it was given
-    shares: Vec<(u32, f32, f32)>,
     /// Outputs and microphones that Windows used before the channels
     usual: (Vec<String>, Vec<String>),
 }
@@ -589,7 +587,6 @@ impl Sound {
             tuning: false,
             untuned: None,
             own: 0.0,
-            shares: vec![],
             usual: Default::default(),
         }
     }
@@ -748,6 +745,9 @@ impl Sound {
             None => {
                 self.engine = Some(Engine::start(channels, outputs, master(&config)));
             }
+        }
+        if let Some(e) = &self.engine {
+            e.set_ceiling(if config.take_over { config.master } else { 1.0 });
         }
     }
 
@@ -916,6 +916,7 @@ impl Sound {
         self.board.set_gain(self.own * heard(config));
         if let Some(e) = &self.engine {
             e.set_master(master(config));
+            e.set_ceiling(if config.take_over { config.master } else { 1.0 });
         }
     }
 
@@ -927,19 +928,32 @@ impl Sound {
         Ok(device::set_volume(&endpoint(channel)?, volume)?)
     }
 
-    /// Moves all channels but the microphone along with Master, so that each stays as loud next to the others.
-    pub fn follow_master(&mut self, from: f32, to: f32) -> io::Result<()> {
+    /// Keep quieter endpoints unchanged. Only restore a level that Master itself lowered.
+    pub fn follow_master(&self, from: f32, to: f32, capped: &mut [f32; 4]) -> io::Result<()> {
         if self.hands_off() {
             return Ok(());
         }
         let _com = Com::new()?;
-        for d in device::list()?.into_iter().filter(|d| number(d) != 0) {
-            let (n, now) = (number(&d), device::volume(&d.id)?.0);
-            let old = self.shares.iter().position(|s| s.0 == n).map(|i| self.shares.swap_remove(i));
-            let part = share(old.map(|o| (o.1, o.2)), now, from);
-            let volume = (part * to).clamp(0.0, 1.0);
-            device::set_volume(&d.id, volume)?;
-            self.shares.push((n, part, volume));
+        let devices = device::list()?;
+        // Relax the supervisor's limit before restoring, tighten it only after reading the old levels.
+        if let Some(e) = self.engine.as_ref().filter(|_| to > from) {
+            e.set_ceiling(to);
+        }
+        for (i, &(_, channel)) in PARTS.iter().enumerate() {
+            let Some(d) = devices.iter().find(|d| number(d) == channel) else {
+                continue;
+            };
+            let result = device::volume(&d.id).and_then(|(now, _, _)| {
+                let (volume, saved) = limited(capped[i], now, from, to);
+                if volume != now {
+                    device::set_volume(&d.id, volume)?;
+                }
+                capped[i] = saved;
+                Ok(())
+            });
+            if let Err(e) = result {
+                log!("setting {} volume: {e}", d.name);
+            }
         }
         Ok(())
     }
@@ -967,16 +981,14 @@ impl Sound {
         PARTS.iter().map(|p| p.1).chain([presets::MIC]).filter_map(of).collect()
     }
 
-    /// Loudest channel, which is where Master stands in Sonar.
-    pub fn loudest(&self) -> io::Result<f32> {
-        let _com = Com::new()?;
-        let all = device::list()?.into_iter().filter(|d| number(d) != 0);
-        Ok(all.filter_map(|d| device::volume(&d.id).ok()).fold(0.0, |m, v| m.max(v.0)))
-    }
-
-    /// Moves every channel by as much as this one moves.
-    pub fn set_volumes(&self, channel: u32, volume: f32) -> io::Result<()> {
+    /// A manual adjustment below the ceiling replaces any previously saved level.
+    pub fn set_playback(&self, channel: u32, volume: f32, master: f32, linked: bool, capped: &mut [f32; 4]) -> io::Result<()> {
         if self.hands_off() {
+            return Ok(());
+        }
+        if !linked {
+            self.set_volume(channel, volume)?;
+            forget_lowered(capped, channel, volume, master);
             return Ok(());
         }
         let _com = Com::new()?;
@@ -984,8 +996,11 @@ impl Sound {
         for d in device::list()?.into_iter().filter(|d| number(d) != 0) {
             now.push((number(&d), device::volume(&d.id)?.0, d.id));
         }
-        for (id, to) in together(&now, channel, volume) {
-            device::set_volume(id, to)?;
+        for ((n, before, id), to) in now.iter().zip(together(&now, channel, volume, master)) {
+            if *before != to {
+                device::set_volume(id, to)?;
+                forget_lowered(capped, *n, to, master);
+            }
         }
         Ok(())
     }
@@ -1143,19 +1158,26 @@ impl Sound {
     }
 }
 
-/// How loud a channel is next to Master. What it was before counts while nobody moved it, so that it survives rounding and zero.
-fn share(before: Option<(f32, f32)>, now: f32, master: f32) -> f32 {
-    match before {
-        Some((part, given)) if (given - now).abs() < 0.006 => part,
-        _ if master > 0.0 => now / master,
-        _ => 1.0,
+/// New endpoint level and the level to restore. Allow for Windows rounding the slider.
+fn limited(saved: f32, now: f32, from: f32, to: f32) -> (f32, f32) {
+    let wanted = if saved > from && (from - now).abs() < 0.006 {
+        saved.min(1.0)
+    } else {
+        now
+    };
+    (wanted.min(to), if wanted > to { wanted } else { 0.0 })
+}
+
+fn forget_lowered(capped: &mut [f32; 4], channel: u32, volume: f32, master: f32) {
+    if let Some(i) = PARTS.iter().position(|p| p.1 == channel).filter(|_| volume < master) {
+        capped[i] = 0.0;
     }
 }
 
 /// New volume for each device when one channel goes to `volume` and the others keep their distance. Takes channel, volume and id.
-fn together(now: &[(u32, f32, String)], channel: u32, volume: f32) -> Vec<(&str, f32)> {
-    let step = now.iter().find(|n| n.0 == channel).map_or(0.0, |n| volume - n.1);
-    now.iter().map(|(_, v, id)| (id.as_str(), (v + step).clamp(0.0, 1.0))).collect()
+fn together(now: &[(u32, f32, String)], channel: u32, volume: f32, master: f32) -> Vec<f32> {
+    let step = now.iter().find(|n| n.0 == channel).map_or(0.0, |n| volume.min(master) - n.1);
+    now.iter().map(|(_, v, _)| (v + step).clamp(0.0, master)).collect()
 }
 
 /// Outputs with the next or previous device in front, or nothing when there is no other. `all` are the devices that may be used.
@@ -1285,11 +1307,34 @@ mod tests {
     }
 
     #[test]
-    fn channels_follow_master() {
-        assert_eq!(share(None, 0.4, 0.8), 0.5);
-        assert_eq!(share(None, 0.0, 0.0), 1.0);
-        assert_eq!(share(Some((0.5, 0.0)), 0.0, 0.0), 0.5); // back from zero
-        assert_eq!(share(Some((0.5, 0.4)), 0.8, 0.8), 1.0); // moved by hand since
+    fn master_caps_only_playback_and_restores_after_zero() {
+        assert_eq!(PARTS.map(|p| p.1), [presets::GAME, presets::CHAT, presets::MEDIA, presets::AUX]);
+        let mut levels = [(0.8, 0.0), (0.3, 0.0), (0.0, 0.0), (1.0, 0.0)];
+        let mut from = 1.0;
+        for (to, expected) in [
+            (0.5, [0.5, 0.3, 0.0, 0.5]),
+            (1.0, [0.8, 0.3, 0.0, 1.0]),
+            (0.0, [0.0; 4]),
+            (0.2, [0.2, 0.2, 0.0, 0.2]),
+            (0.7, [0.7, 0.3, 0.0, 0.7]),
+            (1.0, [0.8, 0.3, 0.0, 1.0]),
+        ] {
+            levels = levels.map(|(now, saved)| limited(saved, now, from, to));
+            assert_eq!(levels.map(|l| l.0), expected);
+            from = to;
+        }
+    }
+
+    #[test]
+    fn manual_levels_replace_the_old_target_but_rounding_does_not() {
+        assert_eq!(limited(0.8, 0.499, 0.5, 1.0), (0.8, 0.0));
+        assert_eq!(limited(0.8, 0.35, 0.5, 1.0), (0.35, 0.0));
+        let mut saved = [0.8; 4];
+        forget_lowered(&mut saved, presets::GAME, 0.35, 0.5);
+        forget_lowered(&mut saved, presets::CHAT, 0.5, 0.5);
+        forget_lowered(&mut saved, presets::MIC, 0.2, 0.5);
+        assert_eq!(saved, [0.0, 0.8, 0.8, 0.8]);
+        assert_eq!(limited(saved[0], 0.5, 0.5, 1.0), (0.5, 0.0));
     }
 
     #[test]
@@ -1308,9 +1353,10 @@ mod tests {
     #[test]
     fn linked_channels_keep_their_distance() {
         let now = [(1, 0.5, "g".into()), (3, 0.75, "c".into()), (4, 0.25, "m".into())];
-        assert_eq!(together(&now, 1, 0.625), [("g", 0.625), ("c", 0.875), ("m", 0.375)]);
-        assert_eq!(together(&now, 1, 0.0), [("g", 0.0), ("c", 0.25), ("m", 0.0)]);
+        assert_eq!(together(&now, 1, 0.625, 1.0), [0.625, 0.875, 0.375]);
+        assert_eq!(together(&now, 1, 0.0, 1.0), [0.0, 0.25, 0.0]);
+        assert_eq!(together(&now, 1, 1.0, 0.75), [0.75, 0.75, 0.5]);
         // A channel that is not there moves nothing.
-        assert_eq!(together(&now, 5, 1.0)[0], ("g", 0.5));
+        assert_eq!(together(&now, 5, 1.0, 1.0)[0], 0.5);
     }
 }

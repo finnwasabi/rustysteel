@@ -236,9 +236,9 @@ impl App {
             if revision.is_some_and(|r| r != self.revision.load(SeqCst)) {
                 return Ok(false);
             }
-            let now = (c.sound.master, c.sound.master_muted, c.capture.gg_notes);
+            let now = (c.sound.master, c.sound.capped, c.sound.master_muted, c.capture.gg_notes);
             *c = new;
-            (c.sound.master, c.sound.master_muted, c.capture.gg_notes) = now;
+            (c.sound.master, c.sound.capped, c.sound.master_muted, c.capture.gg_notes) = now;
             Ok(true)
         })
     }
@@ -350,46 +350,41 @@ impl App {
     }
 
     fn set_volume(&self, channel: u32, volume: f32) -> std::io::Result<()> {
-        if channel != 0 {
-            let linked = lock(&self.config).sound.linked;
-            let sound = lock(&self.sound);
-            if channel == presets::MIC {
-                return sound.set_volume(channel, volume);
-            }
-            if linked {
-                sound.set_volumes(channel, volume)?;
-            } else {
-                sound.set_volume(channel, volume)?;
-            }
-            drop(sound);
-            // No channel is louder than Master, as in Sonar.
-            return if volume > lock(&self.config).sound.master {
-                self.set_master(|s| s.master = volume)
-            } else {
-                Ok(())
-            };
+        let sound = lock(&self.sound);
+        if channel == presets::MIC {
+            return sound.set_volume(channel, volume);
         }
-        let from = lock(&self.config).sound.master;
-        lock(&self.sound).follow_master(from, volume)?;
-        self.set_master(|s| s.master = volume)
+        let (master, linked, mut capped) = {
+            let c = lock(&self.config);
+            (c.sound.master.clamp(0.0, 1.0), c.sound.linked, c.sound.capped)
+        };
+        let volume = volume.clamp(0.0, 1.0);
+        if channel == 0 {
+            sound.follow_master(master, volume, &mut capped)?;
+        } else {
+            sound.set_playback(channel, volume.min(master), master, linked, &mut capped)?;
+        }
+        let mut c = lock(&self.config);
+        if channel == 0 || c.sound.capped != capped {
+            c.sound.capped = capped;
+            if channel == 0 {
+                c.sound.master = volume;
+                sound.set_master(&c.sound);
+            }
+            self.unsaved.store(true, SeqCst);
+        }
+        Ok(())
     }
 
     fn set_mute(&self, channel: u32, muted: bool) -> std::io::Result<()> {
         if channel != 0 {
             return lock(&self.sound).set_mute(channel, muted);
         }
-        self.set_master(|s| s.master_muted = muted)
-    }
-
-    /// Takes effect at once. The settings file follows later, because a knob sends many small steps.
-    fn set_master(&self, edit: impl FnOnce(&mut config::Sound)) -> std::io::Result<()> {
+        let sound = lock(&self.sound);
         let mut config = lock(&self.config);
-        edit(&mut config.sound);
-        config.sound.master = config.sound.master.clamp(0.0, 1.0);
-        let now = config.sound.clone();
-        drop(config);
+        config.sound.master_muted = muted;
+        sound.set_master(&config.sound);
         self.unsaved.store(true, SeqCst);
-        lock(&self.sound).set_master(&now);
         Ok(())
     }
 
@@ -644,6 +639,7 @@ impl App {
             }
             for (channel, volume, muted) in levels {
                 // One that is not there any more needs none.
+                let volume = if channel == presets::MIC { volume } else { volume.min(sound.master) };
                 let _ = sounds.set_volume(channel, volume).and_then(|_| sounds.set_mute(channel, muted));
             }
         }
@@ -804,7 +800,6 @@ impl App {
         let games = crate::sound::quickset(&self.dir).map_err(|e| log!("QuickSet: {e}")).ok();
         let keys = crate::sound::hotkeys().map_err(|e| log!("hotkeys: {e}")).unwrap_or_default();
         let exclusions = crate::sound::exclusions();
-        let loudest = lock(&self.sound).loudest().ok().filter(|v| *v > 0.0);
         let mut profiles = 0;
         self.update(|config| {
             let old = config.clone();
@@ -815,9 +810,6 @@ impl App {
                 }
             }
             crate::sound::take_hotkeys(s, &keys);
-            if let Some(v) = loudest {
-                s.master = v;
-            }
             if s.outputs.is_empty() {
                 s.outputs.extend(found.output);
             }
@@ -1335,8 +1327,9 @@ impl App {
                     Response::Ok
                 }
                 Request::Mixer => {
+                    let sound = lock(&self.sound);
                     let config = self.config().sound;
-                    tell(lock(&self.sound).mixer(&config, &mut gauges, f32::from_bits(self.direct_peak.load(Relaxed))))
+                    tell(sound.mixer(&config, &mut gauges, f32::from_bits(self.direct_peak.load(Relaxed))))
                 }
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),

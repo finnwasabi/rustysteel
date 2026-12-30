@@ -240,8 +240,10 @@ pub struct Sound {
     pub enabled: bool,
     /// Take Sonar's own effect off the channels while the sound path runs. Without this everything is heard twice.
     pub take_over: bool,
-    /// Slider position from 0 to 1. It moves the sliders of the channels along, as in Sonar, and changes nothing by itself.
+    /// Upper limit for the playback sliders, from 0 to 1.
     pub master: f32,
+    /// Levels temporarily limited by Master, in Game, Chat, Media, Aux order. Zero means uncapped.
+    pub capped: [f32; 4],
     pub master_muted: bool,
     /// dB on top of everything. The default is as loud as Sonar with the same sliders.
     pub extra: f64,
@@ -323,6 +325,7 @@ impl Default for Sound {
             enabled: false,
             take_over: true,
             master: 1.0,
+            capped: [0.0; 4],
             master_muted: false,
             extra: 0.0,
             chat_mix: 0.0,
@@ -587,6 +590,18 @@ mod tests {
         c.sound.routes.insert("my game.exe".into(), 4);
         c.save(&d).unwrap();
         assert_eq!(Config::load(&d), (c, None));
+    }
+
+    #[test]
+    fn master_remembers_limited_channels_after_restart() {
+        let d = dir("master");
+        let mut c = Config::default();
+        c.sound.master = 0.5;
+        c.sound.capped = [0.8, 0.0, 0.6, 1.0];
+        c.save(&d).unwrap();
+        let (back, warning) = Config::load(&d);
+        assert_eq!(warning, None);
+        assert_eq!(back.sound, c.sound);
     }
 
     #[test]

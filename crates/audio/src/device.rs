@@ -512,7 +512,17 @@ impl Slider {
 
     /// Position from 0 to 1, and the volume in dB that Windows makes of it. Zero and minus infinity for silence.
     pub fn volume(&self) -> Result<(f32, f32)> {
-        let (at, muted) = self.gauge.volume()?;
+        self.volume_under(1.0)
+    }
+
+    /// Apply the playback ceiling to a reconnected endpoint or a slider moved in Windows.
+    pub(crate) fn volume_under(&self, ceiling: f32) -> Result<(f32, f32)> {
+        let (mut at, muted) = self.gauge.volume()?;
+        if at > ceiling + 0.005 || (ceiling == 0.0 && at > 0.0) {
+            // SAFETY: the gauge owns this interface on the supervisor thread.
+            unsafe { self.gauge.volume.SetMasterVolumeLevelScalar(ceiling, std::ptr::null())? };
+            at = self.gauge.volume()?.0;
+        }
         if muted || at <= 0.0 {
             Ok((0.0, f32::NEG_INFINITY))
         } else {

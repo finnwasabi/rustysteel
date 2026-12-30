@@ -27,7 +27,7 @@ export function restart() {
     config: { sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
-    requests: [], commands: [], confirm: true,
+    requests: [], commands: [], confirm: true, faders: new Map(),
   });
   state.config = T.config;
   state.status = { source: {}, update: {} };
@@ -51,7 +51,13 @@ export function ask(request) {
   }
   return Promise.resolve({});
 }
-export const make = (tag, { icon, data, css, ...props } = {}) => { const e = fake(); Object.assign(e, props); if (tag === 'button') T.buttons.push(e); return e; };
+export const make = (tag, { icon, data, css, ...props } = {}) => {
+  const e = fake();
+  Object.assign(e, props);
+  if (tag === 'button') T.buttons.push(e);
+  if (tag === 'input' && props.type === 'range') T.faders.set(props.ariaLabel, e);
+  return e;
+};
 export const fail = what => e => { T.toasts.push(`${what}: ${e}`); };
 export const onRefresh = f => { T.refreshers.push(f); };
 export const refresh = async () => T.onRefreshCall?.();

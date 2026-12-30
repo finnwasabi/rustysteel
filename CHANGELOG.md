@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [0.13.2] - 2026-12-30
 
 ### Fixed
+- Master now caps Game, Chat, Media and Aux without moving quieter sliders. Raising it restores the previous levels, even after a restart. The microphone stays independent.
 - The RustySteel microphone on Steam devices now uses the Windows mixer to prevent loud digital noise.
 - When Sonar repeatedly misses audio, RustySteel tries longer buffers and then the shared mixer. You can also turn on **Microphone compatibility mode** in Settings if your voice crackles.
 - **Restore Sonar** uses the saved driver even when Steam is installed. RustySteel checks the replacement channels before removing its own devices, recognizes numbered Sonar adapters and pairs both microphone endpoints on the same adapter.
