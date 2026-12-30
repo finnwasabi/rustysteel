@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new minor version may change how things work.
 
+## [Unreleased]
+
+### Changed
+- Game presets now switch as soon as you bring a game to the front.
+
 ## [0.13.5] - 2026-12-31
 
 ### Added
