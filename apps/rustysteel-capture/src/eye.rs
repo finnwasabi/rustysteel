@@ -19,6 +19,7 @@ use windows::{
 /// The looked at part, scaled to the size it has at 1080p, as B, G, R, X
 pub struct Look {
     pub time: i64,
+    pub session: u32,
     pub data: Vec<u8>,
     pub width: usize,
     /// `View::soft`
@@ -43,7 +44,7 @@ pub struct Eye {
     way: Option<Way>,
     next: i64,
     /// When the copy that is on its way was taken
-    waiting: Option<i64>,
+    waiting: Option<(i64, u32)>,
 }
 
 /// The part of a game picture with the HUD at the top, from left of the middle to the right edge, its width at 1080p, and the size of the
@@ -74,8 +75,8 @@ impl Eye {
 
     /// # Safety
     /// Only on the thread that owns the device context.
-    pub unsafe fn look(&mut self, scaler: &Scaler, image: &Image) -> Result<()> {
-        if let (Some(time), Some(way)) = (self.waiting, &self.way) {
+    pub unsafe fn look(&mut self, scaler: &Scaler, image: &Image, session: u32) -> Result<()> {
+        if let (Some((time, had_session)), Some(way)) = (self.waiting, &self.way) {
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             match self
                 .ctx
@@ -92,12 +93,15 @@ impl Eye {
             self.ctx.Unmap(&way.copy, 0);
             self.waiting = None;
             // When the reader is behind, this look is left out.
-            let _ = self.to.try_send(Look {
-                time,
-                data,
-                width: way.width as usize,
-                soft: way.soft,
-            });
+            if had_session == session {
+                let _ = self.to.try_send(Look {
+                    time,
+                    session,
+                    data,
+                    width: way.width as usize,
+                    soft: way.soft,
+                });
+            }
         }
         let now = clock::now();
         if self.waiting.is_some() || now < self.next {
@@ -129,7 +133,7 @@ impl Eye {
         if let Some(way) = &self.way {
             scaler.run(&way.path, (&image.texture, 0), (&way.small, 0))?;
             self.ctx.CopyResource(&way.copy, &way.small);
-            self.waiting = Some(now);
+            self.waiting = Some((now, session));
         }
         Ok(())
     }
@@ -156,6 +160,7 @@ impl Eye {
 /// Reads the looks until the recording ends.
 pub fn read(looks: &Receiver<Look>, tell: &Sender<Event>) {
     let mut watch = valorant::Watch::default();
+    let mut session = 0;
     for l in looks {
         let view = valorant::View {
             data: &l.data,
@@ -163,7 +168,14 @@ pub fn read(looks: &Receiver<Look>, tell: &Sender<Event>) {
             width: l.width,
             soft: l.soft,
         };
-        for e in watch.look(l.time, &view.read()) {
+        let seen = view.read();
+        if l.session != session {
+            session = l.session;
+            watch = valorant::Watch::default();
+            watch.prime(l.time, &seen);
+            continue;
+        }
+        for e in watch.look(l.time, &seen) {
             rustysteel_common::log!("{:?}", e.kind);
             let _ = tell.send(e);
         }

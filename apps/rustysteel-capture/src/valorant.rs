@@ -336,6 +336,17 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// A newly selected screen game may already have old lines in its HUD.
+    /// Seed the baseline rather than claim they happened in this recording.
+    pub fn prime(&mut self, time: i64, seen: &Seen) {
+        self.lines = seen.kills.iter().map(|l| (*l, time, time)).collect();
+        if seen.died {
+            self.dead = Some(time);
+            self.death = Some((time, 2));
+        }
+        let _ = self.look(time, seen);
+    }
+
     pub fn look(&mut self, time: i64, seen: &Seen) -> Vec<Event> {
         let mut out = vec![];
         // The next round starts seven seconds after the last one ended, and nobody can shoot for half a minute.
@@ -650,6 +661,19 @@ mod tests {
             v.read().scores[0].is_some()
         };
         assert!(!read(0) && read(30));
+    }
+
+    #[test]
+    fn a_mixed_screen_focus_session_does_not_announce_existing_kills() {
+        let mut watch = Watch::default();
+        watch.prime(0, &seen(&[1]));
+        assert!(watch.look(SECOND, &seen(&[1])).is_empty());
+        assert!(watch.look(2 * SECOND, &seen(&[1, 2])).is_empty());
+        assert!(watch.look(3 * SECOND, &seen(&[1, 2])).iter().any(|e| e.kind == Kind::Kill));
+        // Returning after focus loss gets a new baseline, not the old kill feed.
+        let mut next = Watch::default();
+        next.prime(4 * SECOND, &seen(&[1, 2]));
+        assert!(next.look(5 * SECOND, &seen(&[1, 2])).is_empty());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 use crate::{
     clock,
     eye::{Eye, Look},
+    game::ScreenGuard,
     media,
     rhythm::Rhythm,
     ring::Ring,
@@ -20,7 +21,10 @@ use std::{
     },
     time::Duration,
 };
-use windows::{core::Result, Win32::Foundation::RECT};
+use windows::{
+    core::Result,
+    Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetForegroundWindow},
+};
 
 /// Textures given to the encoder in turn. It holds a few at a time.
 const SURFACES: usize = 8;
@@ -47,6 +51,10 @@ fn alike(a: (u32, u32), b: (u32, u32)) -> bool {
     near(a.0, b.0) && near(a.1, b.1)
 }
 
+/// An eligible foreground HWND and its focus session. Only mixed-mode HUD
+/// reading needs this small shared state.
+pub type HudScope = Arc<Mutex<Option<(isize, u32)>>>;
+
 /// What a recording needs besides the picture
 pub struct Job {
     pub target: Target,
@@ -59,11 +67,17 @@ pub struct Job {
     pub ready: mpsc::Sender<media::Type>,
     /// Gets the part of the picture that shows what happened, a few times a second, while the flag is set.
     pub look: Option<mpsc::SyncSender<Look>>,
+    /// Mixed mode only: eligible fullscreen Valorant HWND and focus session.
+    pub look_scope: Option<HudScope>,
+    /// A focused excluded program ends the mixed buffer before encoding it.
+    pub excluded: Arc<AtomicBool>,
 }
 
 /// Records until `stop` is set or the window closes. The result hears when Windows has ended the capture, which can take for ever.
 pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
     let (cfg, stop) = (&job.cfg, &job.stop);
+    let continuous = cfg.games && cfg.desktop;
+    let mut screen_guard = ScreenGuard::new();
     // SAFETY: every object is created and used on this thread, except the frame pool, which is free threaded.
     unsafe {
         let (dev, ctx) = gpu::device()?;
@@ -108,6 +122,10 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
         let mut packets = vec![];
         let (mut tick, mut told, mut used, mut late, mut still, mut sent) = (0i64, 0i64, 0usize, 0i64, 0i64, false);
         while !stop.load(Relaxed) && !job.target.gone() {
+            if continuous && screen_guard.excluded(cfg) {
+                job.excluded.store(true, Relaxed);
+                break;
+            }
             job.beat.fetch_add(1, Relaxed);
             let ahead = due(tick) - clock::now();
             if ahead > 0 {
@@ -134,13 +152,17 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                     log!("{t}");
                 }
             }
+            if continuous && screen_guard.excluded(cfg) {
+                job.excluded.store(true, Relaxed);
+                break;
+            }
             if let Some(i) = &image {
                 let size = ((i.part.right - i.part.left) as u32, (i.part.bottom - i.part.top) as u32);
                 // The size in the file cannot change, so a new recording is needed.
                 let same = alike(wanted(size.0 as i32, size.1 as i32), out);
                 if same {
                     resized = None;
-                } else if clock::now() - *resized.get_or_insert_with(clock::now) > RESIZED {
+                } else if !continuous && clock::now() - *resized.get_or_insert_with(clock::now) > RESIZED {
                     log!("the picture is {}x{} now, so another recording has to start", size.0, size.1);
                     break;
                 }
@@ -168,7 +190,15 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                 match done {
                     Some(Ok(())) => {
                         (used, refused) = (used + 1, 0);
-                        if let Some(Err(e)) = eye.as_mut().map(|e| e.look(&scaler, i)) {
+                        let hud_session = match &job.look_scope {
+                            Some(scope) => scope
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .filter(|(window, _)| GetForegroundWindow().0 as isize == *window)
+                                .map(|(_, session)| session),
+                            None => Some(0),
+                        };
+                        if let Some(Err(e)) = eye.as_mut().zip(hud_session).map(|(e, session)| e.look(&scaler, i, session)) {
                             log!("the screen cannot be read: {e}");
                             eye = None;
                         }

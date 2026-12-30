@@ -126,15 +126,30 @@ fn fresh<'a>(all: &'a Value, seen: &mut i64) -> Vec<&'a Value> {
 
 /// Asks once a second until the match is over. Between matches and while loading nobody answers.
 pub fn watch(stop: &AtomicBool, tell: &Sender<Event>) {
+    watch_selected(stop, tell, None);
+}
+
+pub fn watch_selected(stop: &AtomicBool, tell: &Sender<Event>, selected: Option<&std::sync::atomic::AtomicU32>) {
     let api = match Api::new() {
         Ok(a) => a,
         Err(e) => return log!("League of Legends cannot be asked: {e}"),
     };
     let mut seen = None;
     let mut me = String::new();
-    let mut kills: Vec<i64> = vec![]; // of the player, the last one last
+    let mut kills: Vec<i64> = vec![];
+    let mut prior = 0;
     while !stop.load(Relaxed) {
         std::thread::sleep(Duration::from_secs(1));
+        let pid = selected.map_or(1, |p| p.load(Relaxed));
+        if pid != prior {
+            seen = None;
+            me.clear();
+            kills.clear();
+            prior = pid;
+        }
+        if pid == 0 || stop.load(Relaxed) {
+            continue;
+        }
         let Ok(all) = api.get("eventdata") else { continue };
         if !all["Events"].is_array() {
             continue;
@@ -166,12 +181,15 @@ pub fn watch(stop: &AtomicBool, tell: &Sender<Event>) {
                 Kind::Kills(n) => kills.iter().rev().nth(n as usize - 1).copied().unwrap_or(now),
                 _ => now,
             };
+            if selected.is_some_and(|p| p.load(Relaxed) != pid) {
+                break;
+            }
             let _ = tell.send(Event::since(kind, start, now));
             if kind == Kind::Kill {
                 let health = api.get("activeplayer").unwrap_or_default();
                 let of = |k: &str| health["championStats"][k].as_f64().unwrap_or_default();
                 let (left, most) = (of("currentHealth"), of("maxHealth"));
-                if left > 0.0 && left < most * LOW {
+                if left > 0.0 && left < most * LOW && selected.is_none_or(|p| p.load(Relaxed) == pid) {
                     let _ = tell.send(Event::new(Kind::LowHealth, now));
                 }
             }

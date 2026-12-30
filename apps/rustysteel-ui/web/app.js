@@ -44,7 +44,7 @@ $('bar').onmousedown = e => {
 onRefresh(() => {
   theme(['light', 'dark'].includes(state.config.general.theme) ? state.config.general.theme : '');
   const game = state.status.game;
-  const blocked = recordingActive(state.config.capture) && state.status.capture_problem;
+  const blocked = recordingActive(state.config.capture, state.status.manual_desktop_capture) && state.status.capture_problem;
   const voice = state.config.sound.voice.on && state.status.sound;
   $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), text('cut', `Recording ${game}`)] : [],
     ...blocked ? [make('button', { textContent: 'Recording unavailable', title: blocked, onclick: () => go('moments') })] : [],
