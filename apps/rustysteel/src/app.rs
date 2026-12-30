@@ -1503,7 +1503,7 @@ impl App {
     }
 
     fn capture_should_stop(&self, role: Option<Role>) -> bool {
-        role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !lock(&self.config).capture.enabled)
+        role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !lock(&self.config).capture.active())
     }
 
     /// Takes over trims, stars, names and the clip folder from SteelSeries Moments, once. Without it on this PC nothing happens.
@@ -1535,7 +1535,7 @@ impl App {
         named("capture watch", move || {
             let mut delay = Duration::from_millis(500);
             while !self.stopping.load(SeqCst) {
-                if !lock(&self.config).capture.enabled {
+                if !lock(&self.config).capture.active() {
                     std::thread::sleep(TICK * 4);
                     continue;
                 }
