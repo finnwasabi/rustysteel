@@ -41,7 +41,7 @@ export function open(n) {
 }
 export function show() { forget(); page ? load().catch(fail('Preset not loaded')) : labels().catch(mixerFailed); }
 
-const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }));
+const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'audio' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
   ...state.status.source.presets ? [['Import from GG', 'bring', importSonar]] : [],
   ['Move all channels together', 'link', () => change(c => { c.sound.linked = !c.sound.linked; }), { checked: state.config.sound.linked }],

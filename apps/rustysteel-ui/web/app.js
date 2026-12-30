@@ -11,17 +11,17 @@ import { review } from './review.js';
 
 const pages = { home, sonar, moments, board, settings };
 
-export function go(name) {
+export function go(name, section) {
   shutPopup();
   $('viewer')?.close();
   for (const p in pages) $(p).hidden = p !== name;
   for (const b of document.querySelectorAll('#rail [data-page]')) b.ariaCurrent = b.dataset.page === name ? 'page' : null;
   localStorage.page = name;
   sonar.listen();
-  pages[name].show?.();
+  pages[name].show?.(section);
 }
 for (const b of document.querySelectorAll('#rail [data-page]')) b.onclick = () => go(b.dataset.page);
-addEventListener('go', e => { go(e.detail.page); e.detail.then?.(); });
+addEventListener('go', e => { go(e.detail.page, e.detail.section); e.detail.then?.(); });
 
 const THEMES = [['', 'Follow Windows', 'system'], ['light', 'Light', 'light'], ['dark', 'Dark', 'dark']];
 function theme(name) {

@@ -528,7 +528,22 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .match .off > :not(input) { opacity: .4; }
 
 /* Settings */
-#settings { --wide: 840px; }
+#settings { --wide: 840px; scroll-padding-top: 112px; }
+.settings-header { position: sticky; top: 0; z-index: 2; padding: 8px 0 12px; background: var(--ground); border-bottom: 1px solid var(--line); }
+.settings-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.settings-nav button { flex: 1 1 auto; min-width: 0; justify-content: center; white-space: nowrap; }
+.settings-nav button[aria-current=page] { color: var(--paper); background: var(--ink); border-color: var(--ink); font-weight: 600; }
+.settings-panel { min-width: 0; }
+.settings-panel .row > :not(:first-child) { max-width: 100%; min-width: 0; }
+.settings-panel .row > .side { flex-wrap: wrap; }
+.settings-load { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  #settings { scroll-padding-top: 160px; }
+  .settings-header h1 { font-size: 22px; }
+  .settings-nav button { flex: 1 1 120px; white-space: normal; }
+  .settings-panel .row:not(.tall) { flex-wrap: wrap; gap: 8px 16px; padding-inline: 14px; }
+  .settings-panel .row:not(.tall) > div:first-child { flex: 1 0 100%; }
+}
 .group { margin-top: 24px; }
 .group > h2 { margin-bottom: 8px; }
 .row { display: flex; align-items: center; gap: 24px; min-height: 64px; padding: 12px 20px; border-top: 1px solid var(--line); }

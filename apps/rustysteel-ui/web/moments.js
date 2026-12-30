@@ -11,9 +11,13 @@ export let library = { clips: [], folder: '', free: 0, total: 0, memory: 0 }, lo
 const view = { wanted: '', game: '', starred: false, source: '', tag: '', state: '', sort: 'new', rows: localStorage.rows === '1' };
 export const address = (kind, id) => `http://clip.localhost/${kind}/${id}`;
 
-export async function show() {
+export async function show(section) {
   if ($('moments').hidden) return;
-  try { await load(); } catch (e) { fail('Clips not loaded')(e); }
+  try {
+    await load();
+    // Settings links to the existing quality editor; it does not duplicate its memory checks.
+    if (section === 'quality' && !$('moments').hidden) top.querySelector('.facts')?.click();
+  } catch (e) { fail('Clips not loaded')(e); }
 }
 let listed; // what the last look has found
 /// `quiet` draws nothing anew when nothing has changed.
@@ -92,7 +96,7 @@ function bar() {
     make('label', { className: 'stack' }, text('dim', 'Key'), hotkey('Key that saves a clip', () => state.config.capture.save_hotkey, (c, v) => { c.capture.save_hotkey = v; })), make('p', { className: 'dim', textContent: 'Click the field, then press the keys.' })) }, keycaps(c.save_hotkey));
   const more = square('menu', 'Clips menu', () => menu(more, [
     ['Open the clip folder', 'folder', () => invoke('open_folder', { folder: library.folder }).catch(fail('Folder not opened'))],
-    ['Clip settings', 'settings', () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }))],
+    ['Clip settings', 'settings', () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'capture' } }))],
     null,
     [masterRecordingEnabled(c, manual) ? 'Turn off recording' : 'Turn on recording', 'power', () => setRecordingEnabled(!masterRecordingEnabled(c, manual))]]), 'square');
   const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));

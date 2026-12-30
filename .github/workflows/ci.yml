@@ -36,7 +36,7 @@ jobs:
           done
           exit "$failed"
       - name: Test the window
-        run: node --test apps/rustysteel-ui/web-test/sonar.test.mjs apps/rustysteel-ui/web-test/recording.test.mjs apps/rustysteel-ui/web-test/desktop-capture.test.mjs
+        run: node --test apps/rustysteel-ui/web-test/sonar.test.mjs apps/rustysteel-ui/web-test/recording.test.mjs apps/rustysteel-ui/web-test/desktop-capture.test.mjs apps/rustysteel-ui/web-test/settings.test.mjs
   test:
     name: Test
     runs-on: windows-latest
