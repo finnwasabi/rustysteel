@@ -85,6 +85,20 @@ All six clips passed H.264/1080p60 validation with no consecutive duplicate synt
 
 With capture paused, recorder-only CPU was 0.024% vs 0.022% of one core and private memory 2.032 vs 2.036 MB (medians of three samples each). An offline DSP fixture (6,000 iterations per case, three runs) measured stereo EQ + surround at 38.5 µs per 10 ms block for both versions and 8-channel EQ + surround at 114.7 vs 114.4 µs. These are isolated component checks, not whole-app idle or physical audio latency.
 
+### Next-version candidate (31 December 2026)
+
+A separate paired run of the same fixture compared v0.13.5 with candidate source commit `3b1312a` (update refresh, Settings reorganisation, EN/VI localization and faster foreground preset switching). Three repeats each, freshly measured together. Do not compare absolute scene throughput across the two sessions.
+
+| | 0.13.5 | Candidate |
+|---|---:|---:|
+| Recorder CPU (one core, cycle-based) | 3.193% | 3.219% |
+| Recorder private memory (end of sample) | 209.93 MB | 212.25 MB |
+| Recorder GPU 3D engine | 1.209% | 1.182% |
+| Recorder dedicated GPU memory | 74.01 MB | 74.01 MB |
+| Saved clip frame rate | 60.000 FPS | 60.000 FPS |
+
+Six clips passed the same frame validation. Unpaced synthetic submission throughput changed from 4,568.52 to 4,514.97/s (−1.17%, overlapping repeat ranges), with scene-only baseline 4,556.23/s. Paused recorder CPU 0.023% in both cases; private memory 2.032→2.036 MB. Offline 10 ms DSP blocks: stereo EQ + surround 38.7→38.6 µs; 8-channel EQ + surround 115.2→115.4 µs. These small differences do not indicate a material regression in this fixture; no actual-game FPS, whole-app idle, physical audio latency, or Video Encode utilization claim.
+
 ## Install
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
@@ -243,6 +257,20 @@ Mình đo trên cùng máy Ryzen 7 5700X3D / RX 7800 XT, dùng một cảnh Dire
 Cả sáu clip đều đúng H.264/1080p60, không có hai khung hình mô phỏng liên tiếp trùng mã. Tốc độ gửi khung hình của cảnh mô phỏng chạy không giới hạn: 5.118 lần/giây khi không ghi, 5.063 với 0.13.4 và 5.041 với 0.13.5 (chênh khoảng 0,45% giữa hai bản; khoảng dao động các lượt đo có phần giao nhau). Đây không phải FPS trong game hay FPS hiển thị trên màn hình. Không đọc được chỉ số Video Encode. Chưa thấy mức giảm hiệu năng ghi hình đáng kể trong phép thử này; FPS game thật, chuyển qua lại desktop và mức sử dụng tài nguyên của toàn app cần được đo riêng. Kết quả này không thay thế bảng so sánh GG cũ.
 
 Khi tạm dừng ghi hình, CPU riêng tiến trình là 0,024% so với 0,022% của một nhân; bộ nhớ riêng là 2,032 so với 2,036 MB (trung vị ba lượt mỗi bản). Phép thử xử lý âm thanh ngoại tuyến (6.000 vòng mỗi trường hợp, ba lượt) đo EQ + surround stereo ở mức 38,5 µs mỗi khối 10 ms cho cả hai bản; EQ + surround 8 kênh là 114,7 so với 114,4 µs. Đây là phép thử riêng từng thành phần, không phải mức idle toàn app hay độ trễ âm thanh thực tế.
+
+### Bản thử nghiệm kế tiếp (31/12/2026)
+
+Mình đo lại cùng phép thử, lần này so trực tiếp 0.13.5 với mã nguồn bản thử nghiệm `3b1312a` (làm mới bản cập nhật, chia mục Cài đặt, ngôn ngữ Anh/Việt và chuyển preset nhanh hơn theo game). Ba lượt mỗi bản, đo xen kẽ trong cùng đợt. Không so trực tiếp số khung hình mô phỏng tuyệt đối giữa hai đợt đo.
+
+| | 0.13.5 | Bản thử nghiệm |
+|---|---:|---:|
+| CPU ghi hình (một nhân, tính theo chu kỳ) | 3,193% | 3,219% |
+| Bộ nhớ riêng của tiến trình (cuối lượt đo) | 209,93 MB | 212,25 MB |
+| GPU 3D của tiến trình ghi hình | 1,209% | 1,182% |
+| VRAM riêng của tiến trình | 74,01 MB | 74,01 MB |
+| Tốc độ khung hình clip đã lưu | 60,000 FPS | 60,000 FPS |
+
+Cả sáu clip đều qua cùng phép kiểm tra khung hình. Tốc độ gửi khung hình mô phỏng giảm từ 4.568,52 xuống 4.514,97 lần/giây (−1,17%, khoảng dao động các lượt đo có phần giao nhau), khi không ghi là 4.556,23 lần/giây. CPU khi tạm dừng ghi hình đều là 0,023%; bộ nhớ riêng 2,032→2,036 MB. Xử lý âm thanh ngoại tuyến mỗi khối 10 ms: EQ + surround stereo 38,7→38,6 µs, EQ + surround 8 kênh 115,2→115,4 µs. Chênh lệch nhỏ này chưa cho thấy suy giảm hiệu năng đáng kể trong phép thử. Chưa đo FPS game thật, toàn app khi nghỉ, độ trễ âm thanh thật hay mức sử dụng Video Encode.
 
 ## Cài đặt
 
