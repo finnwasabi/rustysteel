@@ -1,5 +1,6 @@
 // Our own icon set on a 24 by 24 grid: one line weight, round ends, class f for the filled parts.
 const SHAPES = {
+  headset: '<path d="M3.5 14v-2.5a8.5 8.5 0 0 1 17 0V16a5 5 0 0 1-5 5H12"/><rect x="3.5" y="11" width="4.5" height="7" rx="1.6"/><rect x="16" y="11" width="4.5" height="7" rx="1.6"/>',
   down: '<path d="M6.5 9.5L12 15l5.5-5.5"/>',
   home: '<path d="M3.5 11.2L12 4l8.5 7.2M6 9.5V19a1.2 1.2 0 0 0 1.2 1.2h9.6A1.2 1.2 0 0 0 18 19V9.5M9.8 20v-5.5h4.4V20"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',

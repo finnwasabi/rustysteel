@@ -519,7 +519,23 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .match .off > :not(input) { opacity: .4; }
 
 /* Settings */
-#settings { --wide: 840px; }
+#settings, #headset { --wide: 840px; }
+#headset { padding-bottom: 24px; }
+#headset .head { gap: 28px; }
+#headset .head > :first-child { flex: 1; }
+#headset .connection { display: flex; align-items: center; gap: 10px; margin: 4px 0 0 4px; white-space: pre; }
+#headset .notice { margin: 16px 0 0; }
+#headset .notice ~ .group { margin-top: 12px; }
+#headset select { width: 148px; }
+#headset select:disabled { opacity: .6; }
+#headset .slide output { width: 52px; }
+.battery { width: 150px; display: grid; gap: 4px; font-size: 13px; }
+.battery .number { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.battery .low { color: var(--bad); }
+.battery .cells { display: flex; gap: 2px; padding: 2px; position: relative; border: 1px solid currentColor; border-radius: 4px; }
+.battery .cells::after { content: ""; position: absolute; left: 100%; top: 4px; width: 3px; height: 6px; background: currentColor; border-radius: 0 2px 2px 0; }
+.battery i { width: 5px; height: 10px; background: var(--track); }
+.battery i.full { background: currentColor; }
 .group { margin-top: 24px; }
 .group > h2 { margin-bottom: 8px; }
 .row { display: flex; align-items: center; gap: 24px; min-height: 64px; padding: 12px 20px; border-top: 1px solid var(--line); }

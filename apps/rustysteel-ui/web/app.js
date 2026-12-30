@@ -5,11 +5,12 @@ import { $, change, empty, invoke, make, menu, onRefresh, refresh, settled, shut
 import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as board from './board.js';
+import * as headset from './headset.js';
 import * as moments from './moments.js';
 import * as settings from './settings.js';
 import { review } from './review.js';
 
-const pages = { home, sonar, moments, board, settings };
+const pages = { home, sonar, moments, board, headset, settings };
 
 export function go(name) {
   shutPopup();
@@ -42,6 +43,7 @@ $('bar').onmousedown = e => {
 };
 
 onRefresh(() => {
+  headset.rail(go);
   theme(['light', 'dark'].includes(state.config.general.theme) ? state.config.general.theme : '');
   const game = state.status.game;
   const blocked = recordingActive(state.config.capture) && state.status.capture_problem;
