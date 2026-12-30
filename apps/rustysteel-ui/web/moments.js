@@ -1,5 +1,6 @@
 // Clips: what is being recorded, and the library. The editor is in `editor.js`.
-import { recordingActive } from './recording.js';
+import { masterRecordingEnabled, recordingActive } from './recording.js';
+import { captureStatusButton, setRecordingEnabled } from './capture-controls.js';
 import { icon } from './icons.js';
 import { rules } from './auto.js';
 import { play } from './editor.js';
@@ -77,8 +78,9 @@ grid.before(choosing);
 let shown;
 function bar() {
   if (!state.config) return;
-  const c = state.config.capture, game = recordingActive(c) && state.status.game, problem = recordingActive(c) && state.status.capture_problem;
-  const now = JSON.stringify([c, game, state.status.capture_pid, problem]);
+  const c = state.config.capture, manual = state.status.manual_desktop_capture, active = recordingActive(c, manual);
+  const game = active && state.status.game, problem = active && state.status.capture_problem;
+  const now = JSON.stringify([c, manual, game, state.status.capture_pid, problem]);
   // A popup beside one of these buttons would lose its place, so that waits until it is closed.
   if (now === shown || top.querySelector('[aria-expanded]')) return;
   shown = now;
@@ -92,10 +94,10 @@ function bar() {
     ['Open the clip folder', 'folder', () => invoke('open_folder', { folder: library.folder }).catch(fail('Folder not opened'))],
     ['Clip settings', 'settings', () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }))],
     null,
-    [c.enabled ? 'Turn off recording' : 'Turn on recording', 'power', () => change(c => { c.capture.enabled = !c.capture.enabled; })]]), 'square');
+    [masterRecordingEnabled(c, manual) ? 'Turn off recording' : 'Turn on recording', 'power', () => setRecordingEnabled(!masterRecordingEnabled(c, manual))]]), 'square');
   const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));
-  redraw(top, make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : !(c.games || c.desktop) ? 'No recording source selected' : problem ? 'Recording unavailable' : game ? `Recording ${game}` : !state.status.capture_pid ? 'Starting' : c.desktop ? 'Ready, waiting for the foreground' : 'Ready, waiting for a game'),
-    make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), make('div', { className: 'auto' }, auto, toggle('Auto-clipping', c.auto.enabled, v => change(c => { c.capture.auto.enabled = v; }))), facts, keys, more);
+  redraw(top, make('div', { className: 'capture-control' }, captureStatusButton(),
+    make('button', { className: game && !problem ? 'main' : '', textContent: 'Save clip', disabled: !game || !!problem, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), make('div', { className: 'auto' }, auto, toggle('Auto-clipping', c.auto.enabled, v => change(c => { c.capture.auto.enabled = v; }))), facts, keys, more);
 }
 
 function clipSettings(anchor) {

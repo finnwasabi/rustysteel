@@ -75,6 +75,8 @@ pub struct App {
     direct: OnceLock<Thread>,
     direct_peak: AtomicU32,
     restart_capture: AtomicBool,
+    /// Explicit temporary screen capture. Only changed under the config lock; never saved.
+    manual_desktop: AtomicBool,
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
     capture_problem: Mutex<Option<String>>,
@@ -124,6 +126,27 @@ pub struct App {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The child alone sees the effective source settings. The temporary permission
+/// covers the selected screen, not automatic game saves the user had turned off.
+fn effective_capture(c: &config::Capture, manual: bool) -> config::Capture {
+    let mut c = c.clone();
+    if manual {
+        if !(c.enabled && c.games) {
+            c.auto.enabled = false;
+        }
+        (c.enabled, c.games, c.desktop) = (true, true, true);
+    }
+    c
+}
+
+fn next_master_recording(enabled: bool, manual: bool) -> bool {
+    !(enabled || manual)
+}
+
+fn capture_source_changed(old: &config::Capture, new: &config::Capture) -> bool {
+    (old.enabled, old.games, old.desktop, &old.screen) != (new.enabled, new.games, new.desktop, &new.screen)
 }
 
 /// The settings without those that the capture process never reads or is told of while it records, see `news`. Starting it
@@ -299,6 +322,7 @@ impl App {
             direct: OnceLock::new(),
             direct_peak: AtomicU32::new(0),
             restart_capture: AtomicBool::new(false),
+            manual_desktop: AtomicBool::new(false),
             capture_pid: AtomicU32::new(0),
             capture_restarts: AtomicU32::new(0),
             capture_problem: Mutex::default(),
@@ -341,11 +365,20 @@ impl App {
     /// Changes the settings as they are now, so that two changes at the same time are both kept. `edit` must be quick and
     /// must not touch the settings or the sound in any other way.
     pub fn update<T>(&self, edit: impl FnOnce(&mut Config) -> std::io::Result<T>) -> std::io::Result<T> {
+        self.update_recording(false, |c, _| edit(c))
+    }
+
+    /// Changing the saved source switches ends a temporary desktop session.
+    /// The master pause can also end it without changing already-paused settings.
+    fn update_recording<T>(&self, end_manual: bool, edit: impl FnOnce(&mut Config, bool) -> std::io::Result<T>) -> std::io::Result<T> {
         let mut cur = lock(&self.config);
         let mut new = cur.clone();
-        let result = edit(&mut new)?;
+        let manual = self.manual_desktop.load(SeqCst);
+        let result = edit(&mut new, manual)?;
         new.capture.check_memory(&cur.capture, config::memory_for_clips())?;
+        let keep_manual = manual && !end_manual && !capture_source_changed(&cur.capture, &new.capture);
         if new == *cur {
+            self.set_capture_source(&cur.capture, &new.capture, keep_manual);
             return Ok(result);
         }
         keys::check(&cur, &new)?;
@@ -358,7 +391,8 @@ impl App {
             }
         }
         let exes = |c: &Config| c.sound.profiles.games.iter().map(|g| g.exe.clone()).collect::<Vec<_>>();
-        if recording(&new.capture) != recording(&cur.capture) || exes(&new) != exes(&cur) {
+        self.set_capture_source(&cur.capture, &new.capture, keep_manual);
+        if exes(&new) != exes(&cur) {
             self.restart_capture(); // it reads its settings once, at start
         }
         let (sound, board) = (new.sound != cur.sound, new.board != cur.board);
@@ -973,15 +1007,24 @@ impl App {
         }
     }
 
+    /// Set the master pause from the window, including while a temporary capture
+    /// runs over a saved paused state.
+    fn set_recording_enabled(&self, enabled: bool) -> std::io::Result<()> {
+        self.update_recording(true, |c, _| {
+            c.capture.enabled = enabled;
+            Ok(())
+        })
+    }
+
     /// Turns the recording on or off, or that of the desktop, and says so on the screen.
     pub fn flip_recording(&self, desktop: bool) {
-        let flipped = self.update(|c| {
+        let flipped = self.update_recording(!desktop, |c, manual| {
             let (on, what) = if desktop {
                 (&mut c.capture.desktop, "Desktop recording")
             } else {
                 (&mut c.capture.enabled, "Recording")
             };
-            *on = !*on;
+            *on = if desktop { !*on } else { next_master_recording(*on, manual) };
             let title = format!("{what} is {}", if *on { "on" } else { "off" });
             Ok((title, c.general.clone()))
         });
@@ -1046,6 +1089,44 @@ impl App {
             app.apply_sound();
         });
         Ok(())
+    }
+
+    /// While holding the config lock, switch the child to the effective source.
+    /// If both automatic sources already selected the screen, keep its ring.
+    fn set_capture_source(&self, old: &config::Capture, new: &config::Capture, manual: bool) {
+        let before = self.manual_desktop.swap(manual, SeqCst);
+        if recording(&effective_capture(old, before)) != recording(&effective_capture(new, manual)) {
+            self.restart_capture();
+            if before != manual {
+                // Don't offer a save of the old source while its child winds down.
+                self.save_clip.store(false, SeqCst);
+                *lock(&self.game) = None;
+            }
+        }
+    }
+
+    fn desktop_capture(&self, active: bool) -> std::io::Result<()> {
+        let cfg = lock(&self.config);
+        if active && self.stopping.load(SeqCst) {
+            return Err(std::io::Error::other("RustySteel is closing"));
+        }
+        self.set_capture_source(&cfg.capture, &cfg.capture, active);
+        Ok(())
+    }
+
+    fn capture_active(&self) -> bool {
+        let cfg = lock(&self.config);
+        self.manual_desktop.load(SeqCst) || cfg.capture.active()
+    }
+
+    /// A GetConfig answer is always the saved settings, except to the recorder.
+    fn config_for(&self, role: Option<Role>) -> (Config, u64) {
+        let cur = lock(&self.config);
+        let mut config = cur.clone();
+        if role == Some(Role::Capture) {
+            config.capture = effective_capture(&config.capture, self.manual_desktop.load(SeqCst));
+        }
+        (config, self.revision.load(SeqCst))
     }
 
     pub fn restart_capture(&self) {
@@ -1123,6 +1204,7 @@ impl App {
             capture_pid: Some(self.capture_pid.load(SeqCst)).filter(|p| *p != 0),
             capture_restarts: self.capture_restarts.load(SeqCst),
             capture_problem: lock(&self.capture_problem).clone(),
+            manual_desktop_capture: self.manual_desktop.load(SeqCst),
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             review: lock(&self.review).clone(),
@@ -1356,12 +1438,20 @@ impl App {
                     let_go = !let_go;
                     Response::Keys { free: let_go }
                 }
-                Request::Poll => news(&lock(&self.config).capture, &mut told).unwrap_or(Response::Ok),
+                Request::Poll => {
+                    let cfg = lock(&self.config);
+                    // Normal recording keeps the existing allocation-free poll.
+                    let manual = self.manual_desktop.load(SeqCst);
+                    if manual && cfg.capture.auto.enabled && !(cfg.capture.enabled && cfg.capture.games) {
+                        let capture = effective_capture(&cfg.capture, true);
+                        news(&capture, &mut told).unwrap_or(Response::Ok)
+                    } else {
+                        news(&cfg.capture, &mut told).unwrap_or(Response::Ok)
+                    }
+                }
                 Request::Status => Response::Status { status: self.status() },
                 Request::GetConfig => {
-                    let cur = lock(&self.config);
-                    let (config, revision) = (cur.clone(), self.revision.load(SeqCst));
-                    drop(cur);
+                    let (config, revision) = self.config_for(role);
                     if role == Some(Role::Capture) {
                         told = Some((config.capture.auto.clone(), config.capture.review));
                     }
@@ -1380,7 +1470,9 @@ impl App {
                     self.restart_capture();
                     Response::Ok
                 }
-                Request::SaveClip if lock(&self.game).is_none() => Response::Error {
+                Request::DesktopCapture { active } => done(self.desktop_capture(active)),
+                Request::SetRecordingEnabled { enabled } => done(self.set_recording_enabled(enabled)),
+                Request::SaveClip if self.restart_capture.load(SeqCst) || !self.capture_active() || lock(&self.game).is_none() => Response::Error {
                     message: "no game is being recorded".into(),
                 },
                 Request::SaveClip => {
@@ -1388,8 +1480,14 @@ impl App {
                     Response::Ok
                 }
                 Request::Recording { game } => {
-                    log!("recording: {game:?}");
-                    *lock(&self.game) = game;
+                    let cfg = lock(&self.config);
+                    // A child that belongs to the old screen may still report
+                    // a frame after Stop. Serialize this with source changes.
+                    let active = self.manual_desktop.load(SeqCst) || cfg.capture.active();
+                    if role != Some(Role::Capture) || active && !self.restart_capture.load(SeqCst) {
+                        log!("recording: {game:?}");
+                        *lock(&self.game) = game;
+                    }
                     Response::Ok
                 }
                 Request::Started { game, pid } => {
@@ -1572,7 +1670,7 @@ impl App {
     }
 
     fn capture_should_stop(&self, role: Option<Role>) -> bool {
-        role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !lock(&self.config).capture.active())
+        role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !self.capture_active())
     }
 
     /// Takes over trims, stars, names and the clip folder from SteelSeries Moments, once. Without it on this PC nothing happens.
@@ -1604,7 +1702,7 @@ impl App {
         named("capture watch", move || {
             let mut delay = Duration::from_millis(500);
             while !self.stopping.load(SeqCst) {
-                if !lock(&self.config).capture.active() {
+                if !self.capture_active() {
                     std::thread::sleep(TICK * 4);
                     continue;
                 }
@@ -1629,7 +1727,7 @@ impl App {
                         let (message, pause) = capture_failure(&e);
                         *lock(&self.capture_problem) = Some(message);
                         if pause {
-                            while !self.stopping.load(SeqCst) && !self.retry_capture.load(SeqCst) {
+                            while !self.stopping.load(SeqCst) && !self.retry_capture.load(SeqCst) && self.capture_active() {
                                 std::thread::sleep(TICK * 4);
                             }
                             continue;
@@ -1706,6 +1804,144 @@ mod tests {
                 game_check(poll, poll, None, round % 5),
                 if round == 5 { GameCheck::Search } else { GameCheck::Poll }
             );
+        }
+    }
+
+    #[test]
+    fn desktop_capture_is_temporary_for_every_automatic_source_choice() {
+        for enabled in [false, true] {
+            for games in [false, true] {
+                for desktop in [false, true] {
+                    let mut cfg = Config::default();
+                    (cfg.capture.enabled, cfg.capture.games, cfg.capture.desktop) = (enabled, games, desktop);
+                    cfg.capture.auto.enabled = true;
+                    cfg.capture.screen = "chosen screen".into();
+                    cfg.capture.ignored_games.push("Private.exe".into());
+                    cfg.capture.microphone = false;
+                    let dir = std::env::temp_dir().join(format!("rustysteel-manual-{}-{enabled}-{games}-{desktop}", std::process::id()));
+                    cfg.save(&dir).unwrap();
+                    let file = dir.join("config.toml");
+                    let before = std::fs::read(&file).unwrap();
+                    let app = App::new(dir.clone(), cfg.clone(), None);
+                    let rev = app.revision.load(SeqCst);
+
+                    assert_eq!(app.capture_active(), cfg.capture.active());
+                    app.desktop_capture(true).unwrap();
+                    assert!(app.capture_active());
+                    assert!(app.manual_desktop.load(SeqCst));
+                    assert_eq!(app.config_for(Some(Role::Ui)), (cfg.clone(), rev));
+                    let mut effective = app.config_for(Some(Role::Capture)).0.capture;
+                    assert!(effective.enabled && effective.games && effective.desktop);
+                    assert_eq!(effective.auto.enabled, enabled && games);
+                    // All other details, including privacy settings and the
+                    // selected screen, are unchanged.
+                    (effective.enabled, effective.games, effective.desktop, effective.auto.enabled) =
+                        (enabled, games, desktop, cfg.capture.auto.enabled);
+                    assert_eq!(effective, cfg.capture);
+                    assert_eq!(std::fs::read(&file).unwrap(), before);
+                    assert_eq!(app.restart_capture.load(SeqCst), !(enabled && games && desktop));
+                    app.restart_capture.store(false, SeqCst); // the new child is ready
+                    app.desktop_capture(true).unwrap(); // repeated Start keeps the existing ring
+                    assert!(!app.restart_capture.load(SeqCst));
+
+                    // The temporary permission survives recorder restarts but not main-process restarts.
+                    app.restart_capture();
+                    assert!(app.capture_should_stop(Some(Role::Capture)));
+                    assert!(app.manual_desktop.load(SeqCst));
+                    app.restart_capture.store(false, SeqCst);
+                    assert!(!app.capture_should_stop(Some(Role::Capture)));
+                    app.desktop_capture(false).unwrap();
+                    assert!(!app.manual_desktop.load(SeqCst));
+                    assert_eq!(app.capture_active(), cfg.capture.active());
+                    assert_eq!(app.config_for(Some(Role::Capture)), (cfg.clone(), rev));
+                    assert_eq!(app.restart_capture.load(SeqCst), !(enabled && games && desktop));
+                    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+                    app.desktop_capture(true).unwrap();
+                    let (saved, warning) = Config::load(&dir);
+                    assert!(warning.is_none());
+                    let reopened = App::new(dir.clone(), saved, None);
+                    assert!(!reopened.manual_desktop.load(SeqCst));
+                    assert_eq!(reopened.capture_active(), cfg.capture.active());
+                    drop((app, reopened));
+                    std::fs::remove_dir_all(dir).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn master_pause_and_source_changes_end_the_temporary_permission() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-manual-sources-{}", std::process::id()));
+        let mut cfg = Config::default();
+        (cfg.capture.enabled, cfg.capture.games, cfg.capture.desktop) = (false, false, false);
+        let app = App::new(dir.clone(), cfg, None);
+        assert!(next_master_recording(false, false));
+        assert!(!next_master_recording(false, true));
+        assert!(!next_master_recording(true, true));
+        assert!(!next_master_recording(true, false));
+
+        app.desktop_capture(true).unwrap();
+        app.restart_capture.store(false, SeqCst);
+        app.set_recording_enabled(false).unwrap(); // already paused on disk
+        assert!(!app.manual_desktop.load(SeqCst));
+        assert!(!app.capture_active());
+        assert!(app.capture_should_stop(Some(Role::Capture)));
+        assert!(!dir.exists(), "no setting had to change");
+
+        app.desktop_capture(true).unwrap();
+        app.update(|c| {
+            c.capture.microphone = false;
+            c.capture.auto.enabled = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(app.manual_desktop.load(SeqCst), "mic and auto-clip choices apply, not source permission");
+        assert!(!app.config_for(Some(Role::Capture)).0.capture.auto.enabled);
+        app.restart_capture.store(false, SeqCst);
+        app.update(|c| {
+            c.capture.screen = "other monitor".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(!app.manual_desktop.load(SeqCst), "switching screens requires new explicit permission");
+        assert!(!app.capture_active());
+        assert!(app.capture_should_stop(Some(Role::Capture)));
+
+        app.desktop_capture(true).unwrap();
+        app.update(|c| {
+            c.capture.games = true;
+            c.capture.enabled = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!app.manual_desktop.load(SeqCst), "changing an automatic source ends the override");
+        assert!(app.capture_active());
+        let c = app.config_for(Some(Role::Capture)).0.capture;
+        assert!(c.games && c.enabled && !c.desktop);
+        assert_eq!(c, Config::load(&dir).0.capture);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn manual_capture_rules_never_turn_on_unpermitted_game_autosaves() {
+        for allowed in [false, true] {
+            let mut c = Capture {
+                games: allowed,
+                ..Default::default()
+            };
+            c.auto.enabled = false;
+            let first = effective_capture(&c, true);
+            let mut told = Some((first.auto.clone(), first.review));
+            c.auto.enabled = true;
+            let change = news(&effective_capture(&c, true), &mut told);
+            // The same Rules path used during a recording must filter a
+            // newly enabled auto-clip setting when games had been turned off.
+            assert_eq!(change.is_some(), allowed);
+            let last = news(&effective_capture(&c, true), &mut told);
+            assert!(last.is_none());
+            assert_eq!(told.unwrap().0.enabled, allowed);
         }
     }
 

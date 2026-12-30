@@ -233,6 +233,27 @@ mod tests {
 
     /// Written, and opened by everything that reads clips
     #[test]
+    fn continuous_screen_packets_are_written_as_one_sixty_second_mp4() {
+        let part = clock::SECOND / 4;
+        let mut ring = crate::ring::Ring::new(60 * clock::SECOND, 1024);
+        for i in 0..240 {
+            // Synthetic encoded packets, not the user's screen: different bytes
+            // mark 50 seconds of game and 10 seconds of desktop in one stream.
+            ring.push(&mf::Packet {
+                data: [0, 0, 0, 1, 0x65, 0x55, 0x55, if i < 200 { 0x55 } else { 0x66 }].into(),
+                time: i * part,
+                duration: part,
+                key: true,
+            });
+        }
+        let path = std::env::temp_dir().join(format!("rustysteel-continuous-{}.mp4", std::process::id()));
+        let seconds = write_mp4(&path, &[(Arc::new(Type(kind())), ring.since(0))], &[]).unwrap();
+        assert_eq!(seconds, 60.0);
+        assert_eq!(Mp4::open(&path).unwrap().picture().unwrap().packets.len(), 240);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_clip_deep_in_folders() {
         let picture = kind();
         let part = clock::SECOND / 4;

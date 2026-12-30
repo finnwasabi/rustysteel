@@ -7,6 +7,16 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Changed
 - Game presets now switch as soon as you bring a game to the front.
 
+## [0.13.5] - 2026-12-31
+
+### Added
+- Open the capture status in Moments to start or stop temporary desktop capture. Keep using your save-clip shortcut; starting or stopping does not write a video or change automatic capture preferences.
+
+### Fixed
+- Enable both game and desktop recording to keep one continuous selected-screen buffer across Alt+Tab. Game-only still records the game window. Explicitly excluded foreground programs stop screen capture, and a disconnected selected monitor no longer silently falls back to another display.
+- The configured save-clip shortcut has a compatibility path while its recorded game has focus, without repeating saved clips or installing a keyboard hook.
+- Automatic clips still follow League of Legends on the selected screen. VALORANT automatic clips in combined screen capture require the game to fill that screen; game-only capture keeps its existing behavior.
+
 ## [0.13.4] - 2026-12-31
 
 ### Fixed

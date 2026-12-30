@@ -86,7 +86,7 @@ pub struct Capture {
     pub codec: String,
     /// Show the mouse pointer in clips
     pub cursor: bool,
-    /// Record the screen while no recognised game is in the foreground
+    /// Record the screen outside recognised games, or continuously when games is on too
     pub desktop: bool,
     /// Turns `desktop` on and off
     pub desktop_hotkey: String,

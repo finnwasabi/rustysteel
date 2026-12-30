@@ -27,7 +27,7 @@ export function restart() {
     config: { general: {}, sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
-    requests: [], commands: [], confirm: true, requestError: null, missing: {}, faders: new Map(),
+    requests: [], commands: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
   });
   globalThis.localStorage = {};
   state.config = T.config;
@@ -45,7 +45,7 @@ export const state = {};
 export const $ = id => { if (!T.elements.has(id)) T.elements.set(id, fake()); return T.elements.get(id); };
 export function ask(request) {
   T.requests.push(request);
-  if (request.type === 'restore_sonar' && T.requestError) return Promise.reject(T.requestError);
+  if (['restore_sonar', 'desktop_capture', 'set_recording_enabled'].includes(request.type) && T.requestError) return Promise.reject(T.requestError);
   if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
   if (request.type === 'save_preset') {
     T.saves.push({ id: request.id, data: request.data });
@@ -56,6 +56,7 @@ export function ask(request) {
 export const make = (tag, { icon, data, css, ...props } = {}) => {
   const e = fake();
   Object.assign(e, props);
+  T.nodes.push(e);
   if (tag === 'button') T.buttons.push(e);
   if (tag === 'input' && props.type === 'range') T.faders.set(props.ariaLabel, e);
   return e;
@@ -71,11 +72,13 @@ export const decibels = v => `${v} dB`;
 export const readable = e => String(e?.message ?? e);
 export const unseen = () => false;
 export const question = async () => T.confirm;
-export const invoke = async (name, args) => { T.commands.push([name, args]); };
+export const invoke = async (name, args) => { T.commands.push([name, args]); if (name === 'screens') return T.screens; };
 export const dialog = (_, build) => build(() => {});
 export const once = f => f;
 export const redraw = () => {}, menu = () => {}, toast = () => {};
-export const boost = fake, empty = fake, hotkey = fake, keycaps = fake, search = fake, segments = fake, text = fake, toggle = fake;
+export const popover = (anchor, kind, ...children) => { T.popovers.push({ anchor, kind, children }); return fake(); };
+export const boost = fake, empty = fake, hotkey = fake, keycaps = fake, search = fake, segments = fake, text = fake;
+export const toggle = (label, on, edit) => { T.toggles.push({ label, on, edit }); return fake(); };
 
 // presets.js
 export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 'media'], [5, 'Aux', 'aux'], [2, 'Mic', 'mic']];

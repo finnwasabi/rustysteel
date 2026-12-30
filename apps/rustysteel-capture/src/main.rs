@@ -14,6 +14,7 @@ mod pack;
 mod places;
 mod rhythm;
 mod ring;
+mod save_key;
 mod source;
 mod unfinished;
 mod valorant;
@@ -42,6 +43,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
+    Foundation::HWND,
     Media::MediaFoundation::{MFStartup, MFSTARTUP_FULL, MF_VERSION},
     System::{
         Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED},
@@ -133,7 +135,7 @@ fn run() -> io::Result<()> {
         }
         match game::select(&cfg, &profiles) {
             game::Selection::Game(g) => return record(&mut main, &cfg, &profiles, Some(g)),
-            game::Selection::Desktop => return record(&mut main, &cfg, &profiles, None),
+            game::Selection::Desktop | game::Selection::Continuous => return record(&mut main, &cfg, &profiles, None),
             game::Selection::Wait => {}
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -148,7 +150,11 @@ fn played(exe: &str) -> String {
 
 /// Records a game or the screen until the selected source changes.
 fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<game::Game>) -> io::Result<()> {
-    let name = game.as_ref().map_or("Desktop", |g| &g.name).to_string();
+    let continuous = cfg.games && cfg.desktop && game.is_none();
+    let name = game
+        .as_ref()
+        .map_or(if continuous { "Screen" } else { "Desktop" }, |g| &g.name)
+        .to_string();
     log!("recording {name}, pid {}", game.as_ref().map_or(0, |g| g.pid));
     // SAFETY: called once, before any other Media Foundation call.
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
@@ -158,9 +164,12 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     // Both can change while this records. The game is watched anyway, because clips saved by key say what is in them too.
     let (mut auto, mut review) = (cfg.auto.clone(), cfg.review);
     // An automatic clip is written some time after its last picture, and can be longer than those saved by key.
-    let longer = |auto: bool| match title {
-        Some(_) if auto => events::WAIT + (events::LEAST - keep).max(0),
-        _ => 0,
+    let longer = |auto: bool| {
+        if auto && (title.is_some() || continuous) {
+            events::WAIT + (events::LEAST - keep).max(0)
+        } else {
+            0
+        }
     };
     let length = |auto: bool, extra: i64| keep + longer(auto) + extra * clock::SECOND;
     let new_ring = |extra, size| Arc::new(Mutex::new(Ring::new(length(cfg.auto.enabled, extra), size)));
@@ -176,21 +185,43 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         sound.push((name, ring));
     }
 
-    let (tell, happened) = mpsc::channel();
+    let look_scope = continuous.then(|| Arc::new(Mutex::new(None)));
+    let league_scope = Arc::new(AtomicU32::new(0));
     let mut look = None;
-    match title {
-        Some(Title::Valorant) => {
-            let (to, looks) = mpsc::sync_channel(2);
-            look = Some(to);
-            named("look", move || eye::read(&looks, &tell));
+    let titles = if continuous {
+        vec![Title::Valorant, Title::League]
+    } else {
+        title.into_iter().collect()
+    };
+    let mut watching = Vec::new();
+    for title in titles {
+        let (tell, happened) = mpsc::channel();
+        match title {
+            Title::Valorant => {
+                let (to, looks) = mpsc::sync_channel(2);
+                look = Some(to);
+                named("look", move || eye::read(&looks, &tell));
+            }
+            Title::League => {
+                let stop = stop.clone();
+                let scope = league_scope.clone();
+                named("events", move || {
+                    if continuous {
+                        league::watch_selected(&stop, &tell, Some(&scope));
+                    } else {
+                        league::watch(&stop, &tell);
+                    }
+                });
+            }
         }
-        Some(Title::League) => {
-            let stop = stop.clone();
-            named("events", move || league::watch(&stop, &tell));
-        }
-        None => {}
+        watching.push(Watching {
+            title,
+            last_game: None,
+            happened,
+            director: Director::new(title, keep),
+            recent: Recent::new(title, keep + longer(true) + LATE),
+        });
     }
-    let mut watching = title.map(|t| (Director::new(t, keep), Recent::new(t, keep + longer(true) + LATE)));
 
     let picture = new_ring(PICTURE_MORE, ring::PICTURE);
     let beat = Arc::new(AtomicU32::new(0));
@@ -199,6 +230,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         Some(g) => source::Target::Window(g.window),
         None => source::Target::Screen(game::screen(&cfg.screen)),
     };
+    let excluded = Arc::new(AtomicBool::new(false));
     let job = video::Job {
         target,
         cfg: cfg.clone(),
@@ -207,6 +239,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         beat: beat.clone(),
         ready,
         look,
+        look_scope: look_scope.clone(),
+        excluded: excluded.clone(),
     };
     let video = named("picture", move || {
         // SAFETY: COM for this thread.
@@ -223,6 +257,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut keys_left = all_keys();
     register(&mut keys_left);
     // A message on the screen takes the place of the one before, so that of the start gives way to warnings.
+    let mut save_key = save_key::SaveKey::new(&cfg.save_hotkey);
+    let mut keys_free = false;
+    save_key.registered(!keys_left.iter().any(|(id, _)| *id == SAVE));
     let mut warned = !keys_left.is_empty();
     main.ask(&Request::Recording { game: Some(name.clone()) })?;
     for (id, text) in &keys_left {
@@ -256,8 +293,16 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut over: Option<Instant> = None;
     let mut switching = false;
     let mut focus_loss = None;
+    // Identity and events follow foreground game; the screen encoder/rings do not.
+    let mut screen_game: Option<game::Game> = None;
+    let mut screen_session = None;
+    let mut session = 0u32;
+    let mut seen_games = Vec::<(u32, source::Target)>::new();
+    let mut announced = 0;
+    let mut foreground_excluded = false;
     let ended = loop {
-        let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK });
+        let window = game.as_ref().or(screen_game.as_ref()).filter(|_| over.is_none()).map(|g| g.window);
+        let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK }, &mut save_key, window);
         let mut stopped = false;
         let mut plans: Vec<Option<Plan>> = vec![];
         if keys.contains(&SAVE) {
@@ -288,8 +333,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             }
             Ok(Response::Keys { free }) => {
                 release();
+                keys_free = free;
                 keys_left = if free { vec![] } else { all_keys() };
                 register(&mut keys_left);
+                save_key.registered(!keys_free && !keys_left.iter().any(|(id, _)| *id == SAVE));
             }
             Ok(_) => {}
             Err(e) => break Err(e),
@@ -301,6 +348,54 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                     game: name.clone(),
                     pid: g.pid,
                 })?;
+            }
+        }
+        if continuous && !switching {
+            if let source::Target::Screen(monitor) = target {
+                let (blocked, next) = game::screen_focus(cfg, profiles, monitor);
+                foreground_excluded = blocked;
+                let identity = |g: &game::Game| (g.pid, g.window);
+                if next.as_ref().map(identity) != screen_game.as_ref().map(identity) {
+                    let status = next.as_ref().map_or_else(|| name.clone(), |g| format!("Screen ({})", g.name));
+                    main.ask(&Request::Recording { game: Some(status) })?;
+                    if let Some(g) = &next {
+                        if !seen_games.iter().any(|(pid, _)| *pid == g.pid) {
+                            seen_games.push((g.pid, source::Target::Window(g.window)));
+                        }
+                    }
+                }
+                screen_game = next;
+                // Valorant's HUD must fill the selected monitor; League uses the
+                // local game API and need only be visibly playing on that monitor.
+                let scope = screen_game.as_ref().and_then(|g| {
+                    let title = Title::of(&played(&g.exe))?;
+                    eligible_screen_title(Some(title), true, title == Title::Valorant && game::fills_screen(g, monitor))
+                        .map(|t| (g.pid, g.window.0 as isize, t))
+                });
+                if scope != screen_session {
+                    session = session.wrapping_add(1).max(1);
+                    screen_session = scope;
+                    if let Some(look_scope) = &look_scope {
+                        *look_scope.lock().unwrap_or_else(|e| e.into_inner()) = scope
+                            .filter(|(_, _, title)| *title == Title::Valorant)
+                            .map(|(_, window, _)| (window, session));
+                    }
+                    league_scope.store(
+                        if scope.is_some_and(|(_, _, title)| title == Title::League) {
+                            session
+                        } else {
+                            0
+                        },
+                        Relaxed,
+                    );
+                }
+                if let Some(g) = screen_game.as_ref().filter(|g| picture_type.is_some() && !warned && g.pid != announced) {
+                    announced = g.pid;
+                    main.ask(&Request::Started {
+                        game: g.name.clone(),
+                        pid: g.pid,
+                    })?;
+                }
             }
         }
         // Counted and not timed, because the PC may have been asleep.
@@ -318,7 +413,13 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         // when only desktop recording is selected, or keep accepting saves for
         // the previous source after Alt+Tab. Already queued saves can finish.
         if cfg.desktop && !switching {
-            if game::source_changed(cfg, game.as_ref(), profiles) {
+            if excluded.load(Relaxed)
+                || if continuous {
+                    foreground_excluded
+                } else {
+                    game::source_changed(cfg, game.as_ref(), profiles)
+                }
+            {
                 if focus_has_settled(&mut focus_loss, Instant::now(), game.is_some(), true) {
                     log!("recording source changed with the foreground");
                     switching = true;
@@ -338,12 +439,21 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 vec![],
             )?;
         }
-        if let Some((d, recent)) = &mut watching {
-            for e in happened.try_iter() {
-                plans.extend(d.add(&e, &auto).map(Some));
-                recent.add(e);
+        for watch in &mut watching {
+            for e in watch.happened.try_iter() {
+                plans.extend(watch.director.add(&e, &auto).map(Some));
+                watch.recent.add(e);
             }
-            plans.extend(d.ready(if over.is_some() { i64::MAX } else { clock::now() }).map(Some));
+            if continuous {
+                // Never join a new game process to an earlier game's open auto plan.
+                if let Some((pid, _, _)) = screen_session.filter(|(_, _, title)| *title == watch.title) {
+                    if watch.last_game.replace(pid).is_some_and(|old| old != pid) {
+                        plans.extend(watch.director.ready(i64::MAX).map(Some));
+                        watch.director = Director::new(watch.title, keep);
+                    }
+                }
+            }
+            plans.extend(watch.director.ready(if over.is_some() { i64::MAX } else { clock::now() }).map(Some));
         }
         for plan in plans {
             match &picture_type {
@@ -376,6 +486,18 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         if looked.elapsed() > Duration::from_secs(1) {
             looked = Instant::now();
             register(&mut keys_left);
+            save_key.registered(!keys_free && !keys_left.iter().any(|(id, _)| *id == SAVE));
+            // Closing an actual game can still offer its clips for review; only
+            // Alt+Tab leaves its window alive and the screen buffer running.
+            let mut i = 0;
+            while i < seen_games.len() {
+                if seen_games[i].1.gone() {
+                    let (pid, _) = seen_games.swap_remove(i);
+                    main.ask(&Request::GameOver { pid })?;
+                } else {
+                    i += 1;
+                }
+            }
             // Game-only recording retains the existing settled background-game behaviour.
             if let Some(g) = game.as_ref().filter(|_| !cfg.desktop) {
                 let another = game::in_front(cfg, profiles).filter(|o| o.pid != g.pid);
@@ -434,6 +556,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     result
 }
 
+fn eligible_screen_title(title: Option<Title>, on_screen: bool, fills_screen: bool) -> Option<Title> {
+    title.filter(|t| on_screen && (*t == Title::League || fills_screen))
+}
+
 fn focus_has_settled(loss: &mut Option<Instant>, now: Instant, recording_game: bool, changed: bool) -> bool {
     if !changed {
         *loss = None;
@@ -475,12 +601,21 @@ struct Save {
 type Saved = (String, i64, i64);
 
 /// Only now, and not when the clip was asked for, because what happens is read a moment after its picture.
-fn finish(main: &mut Conn, save: Save, watching: &Option<(Director, Recent)>) -> io::Result<()> {
+struct Watching {
+    title: Title,
+    last_game: Option<u32>,
+    happened: mpsc::Receiver<events::Event>,
+    director: Director,
+    recent: Recent,
+}
+
+fn finish(main: &mut Conn, save: Save, watching: &[Watching]) -> io::Result<()> {
     let result = save.thread.join().unwrap_or_else(|_| Err("the save crashed, see the log".into()));
-    let marks = match (&result, watching) {
-        (Ok((_, start, end)), Some((_, recent))) => recent.marks(*start, *end),
+    let mut marks = match &result {
+        Ok((_, start, end)) => watching.iter().flat_map(|w| w.recent.marks(*start, *end)).collect(),
         _ => vec![],
     };
+    marks.sort_by(|a: &Mark, b| a.time.total_cmp(&b.time));
     report(main, result.map(|r| r.0), save.title, marks)
 }
 
@@ -490,19 +625,34 @@ fn report(main: &mut Conn, result: Result<String, String>, title: Option<String>
 }
 
 /// Waits for a hotkey, but no longer than this many milliseconds.
-fn wait_for_keys(longest: u32) -> Vec<usize> {
+fn wait_for_keys(longest: u32, save: &mut save_key::SaveKey, game: Option<HWND>) -> Vec<usize> {
+    let until = Instant::now() + Duration::from_millis(longest as u64);
     let mut m = MSG::default();
     let mut hit = vec![];
-    // SAFETY: waits for and reads this thread's own queue.
-    unsafe {
-        MsgWaitForMultipleObjects(None, false, longest, QS_ALLINPUT);
-        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-            if m.message == WM_HOTKEY {
-                hit.push(m.wParam.0);
+    loop {
+        // SAFETY: reads this thread's own queue; no messages are sent to the game.
+        unsafe {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                if m.message == WM_HOTKEY && (m.wParam.0 != SAVE || save.message(m.time)) {
+                    hit.push(m.wParam.0);
+                }
             }
         }
+        let checking = save.focused(game);
+        if checking && save.sample() {
+            hit.push(SAVE);
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if !hit.is_empty() || remaining.is_zero() {
+            return hit;
+        }
+        // Only a focused recording game needs short waits. Keep the existing
+        // 200 ms IPC/recording tick: this loop does not increase that cadence.
+        let ms = remaining.as_millis().max(1) as u32;
+        let ms = if checking { ms.min(save_key::CHECK_MS) } else { ms };
+        // SAFETY: waits for this thread's own message queue.
+        unsafe { MsgWaitForMultipleObjects(None, false, ms, QS_ALLINPUT) };
     }
-    hit
 }
 
 fn lock(r: &Mutex<Ring>) -> std::sync::MutexGuard<'_, Ring> {
@@ -622,6 +772,16 @@ fn clip_folder(cfg: &Capture) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_game_visible_on_the_recorded_screen_can_start_auto_clipping() {
+        assert_eq!(eligible_screen_title(Some(Title::Valorant), true, true), Some(Title::Valorant));
+        assert_eq!(eligible_screen_title(None, true, true), None);
+        assert_eq!(eligible_screen_title(Some(Title::Valorant), true, false), None);
+        assert_eq!(eligible_screen_title(Some(Title::League), true, false), Some(Title::League));
+        assert_eq!(eligible_screen_title(Some(Title::League), false, true), None);
+        assert_eq!(eligible_screen_title(Some(Title::Valorant), false, true), None);
+    }
 
     #[test]
     fn transient_overlay_focus_does_not_restart_a_game_recording() {
