@@ -200,6 +200,21 @@ fn main() {
     if let Some(window) = updated {
         app.tell_updated(window);
     }
+    // The installer and Start menu ask for the window. Sign-in and silent updates still start in the tray.
+    if has("--open") && updated != Some(true) {
+        if let Err(e) = app.open_ui() {
+            log!("cannot open the window: {e}");
+            // SAFETY: the strings are static.
+            unsafe {
+                MessageBoxW(
+                    None,
+                    w!("RustySteel started, but its window could not be opened. Try Open RustySteel from the icon next to the clock."),
+                    w!("RustySteel"),
+                    MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                );
+            }
+        }
+    }
     let watcher = app.clone().supervise_capture();
     if let Err(e) = tray::run(&app) {
         log!("tray: {e}");
