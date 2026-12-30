@@ -89,14 +89,14 @@ With capture paused, recorder-only CPU was 0.024% vs 0.022% of one core and priv
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
 2. Windows may show a SmartScreen warning because the setup is not Authenticode-signed. Verify the official release file first using [SECURITY.md](SECURITY.md). If Defender or another antivirus reports a detection, do not disable protection; please report the detection name and which release you used.
-3. Open RustySteel and follow the window. It sees which case your PC is:
+3. Open RustySteel. On first launch, choose English or Vietnamese (the Windows display language is preselected when supported); you can change it later in **Settings > General**. Follow the setup window. It sees which case your PC is:
 
 | Your PC | What RustySteel does |
 |---|---|
 | Has neither SteelSeries GG nor Steam | Shows both ways next to each other. **SteelSeries GG** is the recommended one, because it brings over 400 presets: RustySteel downloads it from its maker, starts the installer, and takes the driver and the presets by itself. You need not set up anything in GG. **Steam** works as well, without those presets: install it, wait for its sign-in window, and the driver is there. You need no account |
 | Has Steam, never had SteelSeries GG | The same choice, and here Steam is the quickest: **Set up channels**, Windows asks once, done |
 | Uses SteelSeries GG | Copies your presets by itself. You press **Switch to RustySteel** when you are ready. Only one of the two can handle your sound, so RustySteel asks you to quit GG, starts with Windows itself, and then lets you choose: keep GG, and switch off its start with Windows, or uninstall it. You can go back at any time |
-| SteelSeries GG was uninstalled | Choose **Restore Sonar** on the Audio page to use the saved driver, even with Steam installed. If you already use RustySteel channels, switch back under **Settings > Sound** |
+| SteelSeries GG was uninstalled | Choose **Restore Sonar** on the Audio page to use the saved driver, even with Steam installed. If you already use RustySteel channels, switch back under **Settings > Audio** |
 | Only for recording | Nothing more is needed. Recording, editing and saving clips work right away |
 
 <details>
@@ -105,7 +105,9 @@ With capture paused, recorder-only CPU was 0.024% vs 0.022% of one core and priv
 Windows only shows a new sound device when there is a driver for it that Microsoft has signed. A driver of our own would need a company and a certificate that costs money every year, and asking you to weaken Windows for it is out of the question. Steam already puts a signed driver for virtual speakers on your PC, for its streaming. RustySteel asks Windows to make its own devices with it: *RustySteel - Game*, *Chat*, *Media*, *Aux* and *Microphone*. Nothing of Steam is changed, and nothing of Valve or SteelSeries is part of the download. The uninstaller offers to take the devices away again.
 </details>
 
-**Updates:** RustySteel checks daily and when you open its window (rapid reopens share a cooldown). Automatic update work waits until no game is running. Downloads are checked against a signature, and you decide when to install. You can turn automatic checks off or check manually in Settings.
+**Updates:** RustySteel checks daily and when you open its window (rapid reopens share a cooldown). Automatic update work waits until no game is running. Downloads are checked against a signature, and you decide when to install. In **Settings > Updates & Help**, check manually or use the refresh icon beside Install to look for a newer release before installing. A failed refresh leaves the already verified update available.
+
+Settings is organised into five sections: General, Audio, Capture, Shortcuts, and Updates & Help.
 
 ## Questions
 
@@ -246,14 +248,14 @@ Khi tạm dừng ghi hình, CPU riêng tiến trình là 0,024% so với 0,022% 
 
 1. Tải `RustySteel-...-setup.exe` ở [trang phát hành](https://github.com/finnwasabi/rustysteel/releases/latest) rồi chạy. Không cần quyền admin.
 2. Windows có thể hiện cảnh báo SmartScreen vì bộ cài chưa có chữ ký Authenticode. Kiểm tra file từ bản phát hành chính thức trước theo [SECURITY.md](SECURITY.md). Nếu Defender hoặc phần mềm diệt virus báo phát hiện, đừng tắt bảo vệ; hãy báo tên phát hiện và phiên bản bạn dùng.
-3. Mở RustySteel lên rồi làm theo màn hình. App tự nhìn ra máy bạn đang có gì:
+3. Mở RustySteel. Lần đầu, bạn có thể chọn tiếng Việt hoặc tiếng Anh (app chọn sẵn theo ngôn ngữ hiển thị Windows nếu được hỗ trợ). Bạn có thể đổi lại trong **Cài đặt > Chung**. Tiếp tục làm theo màn hình; app tự nhận ra máy bạn đang có gì:
 
 | Máy bạn | RustySteel làm gì |
 |---|---|
 | Chưa có cả SteelSeries GG lẫn Steam | Đưa ra hai cách cho bạn chọn. Nên chọn **SteelSeries GG** vì được thêm hơn 400 preset: RustySteel tải từ trang của hãng, mở bộ cài, rồi tự lấy driver và preset. Bạn không phải chỉnh gì trong GG. Chọn **Steam** cũng được, chỉ là không có mớ preset đó: cài xong, đợi cửa sổ đăng nhập hiện lên là đã có driver, khỏi cần tài khoản |
 | Có Steam, chưa cài SteelSeries GG bao giờ | Vẫn hai lựa chọn trên, nhưng lúc này Steam nhanh nhất: bấm **Set up channels**, Windows hỏi quyền một lần, xong |
 | Đang dùng SteelSeries GG | Tự chép preset của bạn sang. Khi nào sẵn sàng thì bấm **Switch to RustySteel**. Mỗi lúc chỉ một app lo được phần tiếng, nên RustySteel sẽ nhắc bạn thoát GG và tự chạy cùng Windows. Sau đó tuỳ bạn: giữ GG lại và tắt tự khởi động của nó, hoặc gỡ luôn. Đổi ý lúc nào cũng quay lại được |
-| Đã gỡ SteelSeries GG | Bấm **Restore Sonar** ở trang Audio để dùng lại driver đã lưu, kể cả khi máy có Steam. Nếu đang dùng các kênh RustySteel, chuyển lại trong **Settings > Sound** |
+| Đã gỡ SteelSeries GG | Bấm **Restore Sonar** ở trang Audio để dùng lại driver đã lưu, kể cả khi máy có Steam. Nếu đang dùng các kênh RustySteel, chuyển lại trong **Settings > Audio** |
 | Chỉ cần quay game | Khỏi cài thêm gì. Quay, cắt, lưu clip được ngay |
 
 <details>
@@ -264,7 +266,9 @@ Windows chỉ nhận một thiết bị âm thanh mới khi driver của nó có
 May là Steam có sẵn một driver loa ảo đã ký, dùng cho tính năng stream của họ. RustySteel nhờ Windows lấy driver đó tạo ra thiết bị riêng: *RustySteel - Game*, *Chat*, *Media*, *Aux* và *Microphone*. Steam vẫn y nguyên, và trong bộ cài không có món nào của Valve hay SteelSeries. Lúc gỡ app, bộ gỡ sẽ hỏi bạn có muốn xoá luôn mấy thiết bị này không.
 </details>
 
-**Cập nhật:** app kiểm tra mỗi ngày và khi bạn mở cửa sổ (mở liên tục không kiểm tra dồn dập). Việc cập nhật tự động đợi đến khi không chơi game. File tải về phải đúng chữ ký mới được dùng, còn cài lúc nào là do bạn. Có thể tắt tự động hoặc kiểm tra thủ công trong Settings.
+**Cập nhật:** app kiểm tra mỗi ngày và khi bạn mở cửa sổ (mở liên tục không kiểm tra dồn dập). Việc cập nhật tự động đợi đến khi không chơi game. File tải về phải đúng chữ ký mới được dùng, còn cài lúc nào là do bạn. Trong **Cài đặt > Cập nhật & Trợ giúp**, bạn có thể kiểm tra thủ công hoặc bấm biểu tượng làm mới cạnh nút cài đặt để tìm bản mới hơn. Nếu kiểm tra lại thất bại, bản đã xác minh vẫn được giữ lại.
+
+Cài đặt được chia thành năm mục: Chung, Âm thanh, Ghi hình, Phím tắt và Cập nhật & Trợ giúp.
 
 ## Hay được hỏi
 
