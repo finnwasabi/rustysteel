@@ -23,7 +23,7 @@ Written in Rust, and light enough to forget. No account.
 
 </div>
 
-RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it splits your sound into channels, shapes each of them, cleans up your microphone, and saves the last seconds of a match. No account, no advertising, nothing sent anywhere. Everything stays on your PC. SteelSeries GG does not have to be installed.
+RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it splits your sound into channels, shapes each of them, cleans up your microphone, and saves the last seconds of a match. No account or advertising. Your recordings, settings and audio stay on your PC; the app uses the internet for updates and optional setup downloads. SteelSeries GG does not have to be installed.
 
 > RustySteel is a personal project. It is **not affiliated with, sponsored or endorsed by SteelSeries**. SteelSeries, SteelSeries GG, Sonar and Moments are trademarks of their owners.
 
@@ -42,7 +42,8 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 - A soundboard: drop a file, give it a key, and play it into your microphone.
 
 **Clips**
-- <kbd>Alt</kbd>+<kbd>S</kbd> saves the last 60 seconds. Games are found by themselves, and highlights in VALORANT and League of Legends are saved for you.
+- <kbd>Alt</kbd>+<kbd>S</kbd> saves the last 60 seconds by default. Games are found automatically, and highlights in supported VALORANT and League of Legends configurations can be saved automatically.
+- Game recording is on by default; desktop recording is opt-in. Enable both in Settings for one continuous selected-screen buffer across Alt+Tab, or open the capture status in Moments and choose **Start Desktop Capture** for a temporary screen buffer. Save a clip as usual; Stop restores your automatic recording choices. In mixed screen capture, VALORANT auto-clips require the game to fill that screen.
 - Game, Chat, Media and Mic are separate tracks in the video, so you can still mix them afterwards.
 - An editor with trimming, text, pictures, vertical video and montages. Exports hit the size that Discord allows.
 
@@ -54,7 +55,7 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 
 ## How light
 
-Both programs measured on one PC (Ryzen 7 5700X3D, RX 7800 XT, Windows 11) with the same script, one right after the other, on 28 December 2026. Both ran with their window closed. Percentages are of one CPU core. Your numbers will differ.
+Historical comparison (not a fresh measurement of the current releases): both programs measured on one PC (Ryzen 7 5700X3D, RX 7800 XT, Windows 11) with the same script, one right after the other, on 28 December 2026. Both ran with their window closed. Percentages are of one CPU core. Your numbers will differ.
 
 | | SteelSeries GG 126 | RustySteel 0.8 |
 |---|---:|---:|
@@ -71,7 +72,7 @@ GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for
 ## Install
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
-2. Windows may say "Windows protected your PC", because the installer has no paid certificate. Choose **More info**, then **Run anyway**. [SECURITY.md](SECURITY.md) shows how to check the file first.
+2. Windows may show a SmartScreen warning because the setup is not Authenticode-signed. Verify the official release file first using [SECURITY.md](SECURITY.md). If Defender or another antivirus reports a detection, do not disable protection; please report the detection name and which release you used.
 3. Open RustySteel and follow the window. It sees which case your PC is:
 
 | Your PC | What RustySteel does |
@@ -88,7 +89,7 @@ GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for
 Windows only shows a new sound device when there is a driver for it that Microsoft has signed. A driver of our own would need a company and a certificate that costs money every year, and asking you to weaken Windows for it is out of the question. Steam already puts a signed driver for virtual speakers on your PC, for its streaming. RustySteel asks Windows to make its own devices with it: *RustySteel - Game*, *Chat*, *Media*, *Aux* and *Microphone*. Nothing of Steam is changed, and nothing of Valve or SteelSeries is part of the download. The uninstaller offers to take the devices away again.
 </details>
 
-**Updates:** once a day, and only while no game runs, RustySteel looks for a new version and downloads it. The file is checked against a signature, and you decide when it is installed. You can switch this off in Settings.
+**Updates:** RustySteel checks daily and when you open its window (rapid reopens share a cooldown). Automatic update work waits until no game is running. Downloads are checked against a signature, and you decide when to install. You can turn automatic checks off or check manually in Settings.
 
 ## Questions
 
@@ -169,7 +170,7 @@ Viết bằng Rust, nhẹ tới mức bạn quên luôn là nó đang chạy. Kh
 
 </div>
 
-Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả bộ SteelSeries GG chỉ để dùng hai thứ đó. Nên mình làm RustySteel: tách tiếng game, tiếng chat và nhạc ra từng kênh để chỉnh riêng, lọc mic cho sạch, và bấm một phím là có ngay clip pha vừa rồi. Không quảng cáo, không gửi gì ra ngoài, mọi thứ nằm trên máy bạn. Máy không cài SteelSeries GG vẫn dùng được.
+Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả bộ SteelSeries GG chỉ để dùng hai thứ đó. Nên mình làm RustySteel: tách tiếng game, tiếng chat và nhạc ra từng kênh để chỉnh riêng, lọc mic cho sạch, và bấm một phím là có ngay clip pha vừa rồi. Không quảng cáo hay tài khoản. Clip, cài đặt và âm thanh nằm trên máy bạn; app dùng internet để cập nhật và tải thành phần cài đặt khi bạn chọn. Máy không cài SteelSeries GG vẫn dùng được.
 
 > RustySteel là dự án cá nhân, **không liên quan gì tới SteelSeries**, cũng không được họ tài trợ hay chứng nhận. SteelSeries, SteelSeries GG, Sonar và Moments là nhãn hiệu của chủ sở hữu.
 
@@ -188,13 +189,14 @@ Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả 
 - Soundboard: thả file vào, gán phím, bấm là cả team nghe.
 
 **Clip**
-- Vừa có pha đẹp? <kbd>Alt</kbd>+<kbd>S</kbd> là lưu lại 60 giây trước đó. App tự nhận ra game, riêng VALORANT và League of Legends thì tự lưu luôn highlight.
+- Vừa có pha đẹp? <kbd>Alt</kbd>+<kbd>S</kbd> là lưu lại 60 giây trước đó theo mặc định. App tự nhận ra game và có thể tự lưu highlight trong các cấu hình VALORANT và League of Legends được hỗ trợ.
+- Mặc định app chỉ ghi game để giữ riêng tư. Bật cả ghi game và desktop trong Settings để clip liền mạch qua Alt+Tab trên màn hình đã chọn. Hoặc mở trạng thái capture trong Moments và bấm **Start Desktop Capture** để ghi màn hình tạm thời. Lưu clip như bình thường; Stop trả lại cấu hình ghi tự động. Khi ghi cả màn hình, VALORANT chỉ tự lưu highlight nếu game lấp đầy màn hình đã chọn.
 - Trong video, tiếng Game, Chat, Media và Mic nằm riêng từng track. Quay xong vẫn chỉnh to nhỏ từng cái được.
 - Cắt, chèn chữ, chèn hình, làm video dọc, ghép nhiều clip, tất cả trong app. Xuất ra vừa đúng mức Discord cho gửi.
 
 ## Nhẹ cỡ nào
 
-Mình đo cả hai app trên cùng một máy (Ryzen 7 5700X3D, RX 7800 XT, Windows 11), cùng một script, đo liền nhau ngày 28/12/2026, app nào cũng đóng cửa sổ. Phần trăm tính trên một nhân CPU. Máy bạn sẽ ra số khác.
+Số đo tham khảo của các bản cũ, không phải kết quả của các bản mới nhất. Mình đo cả hai app trên cùng một máy (Ryzen 7 5700X3D, RX 7800 XT, Windows 11), cùng một script, đo liền nhau ngày 28/12/2026, app nào cũng đóng cửa sổ. Phần trăm tính trên một nhân CPU. Máy bạn sẽ ra số khác.
 
 | | SteelSeries GG 126 | RustySteel 0.8 |
 |---|---:|---:|
@@ -211,7 +213,7 @@ Nói cho công bằng: GG còn lo đèn, chuột, bàn phím, tai nghe, những 
 ## Cài đặt
 
 1. Tải `RustySteel-...-setup.exe` ở [trang phát hành](https://github.com/finnwasabi/rustysteel/releases/latest) rồi chạy. Không cần quyền admin.
-2. Windows có thể hiện bảng "Windows protected your PC". Lý do là mình chưa mua chứng chỉ ký cho bộ cài. Bấm **More info**, rồi **Run anyway**. Muốn chắc ăn thì xem cách kiểm tra file trước ở [SECURITY.md](SECURITY.md).
+2. Windows có thể hiện cảnh báo SmartScreen vì bộ cài chưa có chữ ký Authenticode. Kiểm tra file từ bản phát hành chính thức trước theo [SECURITY.md](SECURITY.md). Nếu Defender hoặc phần mềm diệt virus báo phát hiện, đừng tắt bảo vệ; hãy báo tên phát hiện và phiên bản bạn dùng.
 3. Mở RustySteel lên rồi làm theo màn hình. App tự nhìn ra máy bạn đang có gì:
 
 | Máy bạn | RustySteel làm gì |
@@ -230,7 +232,7 @@ Windows chỉ nhận một thiết bị âm thanh mới khi driver của nó có
 May là Steam có sẵn một driver loa ảo đã ký, dùng cho tính năng stream của họ. RustySteel nhờ Windows lấy driver đó tạo ra thiết bị riêng: *RustySteel - Game*, *Chat*, *Media*, *Aux* và *Microphone*. Steam vẫn y nguyên, và trong bộ cài không có món nào của Valve hay SteelSeries. Lúc gỡ app, bộ gỡ sẽ hỏi bạn có muốn xoá luôn mấy thiết bị này không.
 </details>
 
-**Cập nhật:** mỗi ngày một lần, app xem có bản mới không rồi tải sẵn về, và chỉ làm lúc bạn không chơi game. File tải về phải đúng chữ ký mới được dùng, còn cài lúc nào là do bạn. Không thích thì tắt trong Settings.
+**Cập nhật:** app kiểm tra mỗi ngày và khi bạn mở cửa sổ (mở liên tục không kiểm tra dồn dập). Việc cập nhật tự động đợi đến khi không chơi game. File tải về phải đúng chữ ký mới được dùng, còn cài lúc nào là do bạn. Có thể tắt tự động hoặc kiểm tra thủ công trong Settings.
 
 ## Hay được hỏi
 
