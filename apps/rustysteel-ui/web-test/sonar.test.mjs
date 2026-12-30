@@ -91,6 +91,24 @@ test('Master caps the playback faders, including stale frames, and leaves Mic in
   assert.deepEqual(read(), [100, 80, 30, 70, 65, 95]);
   assert.deepEqual(T.requests.filter(r => r.type === 'set_volume').map(r => [r.channel, r.volume]), [[0, 0.5], [2, 0.95], [0, 1]]);
 });
+test('a full playback strip follows a raised Master frame without moving quiet channels or Mic', async () => {
+  const ui = await page();
+  T.elements.set('addaux', null);
+  ui.listen();
+  const levels = T.commands.find(([name]) => name === 'levels')[1].to;
+  const frame = (master, game, mic, chat, media, aux) => levels.onmessage([master, game, mic, chat, media, aux].map((v, channel) =>
+    ({ channel, volume: v / 100, muted: false, sides: [0, 0] })));
+  const fader = name => T.faders.get(`${name} volume`);
+  const read = () => ['Master', 'Game', 'Chat', 'Media', 'Aux', 'Mic'].map(n => +fader(n).value);
+  frame(52, 52, 75, 30, 52, 52);
+  const master = fader('Master');
+  master.value = '80';
+  master.oninput();
+  frame(80, 80, 75, 30, 80, 80);
+  assert.deepEqual(read(), [80, 80, 30, 80, 80, 75]);
+  assert.deepEqual(T.requests.filter(r => r.type === 'set_volume'), [{ type: 'set_volume', channel: 0, volume: 0.8 }]);
+});
+
 const answer = id => { const data = settings(id); last(id).resolve({ data, curve: [0, 0], changed: false, original: structuredClone(data) }); };
 const asked = id => T.gets.filter(g => g.id === id).length;
 /// Moves the Gain slider that is on the page now, and answers where the change went

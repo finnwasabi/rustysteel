@@ -242,7 +242,7 @@ pub struct Sound {
     pub take_over: bool,
     /// Upper limit for the playback sliders, from 0 to 1.
     pub master: f32,
-    /// Levels temporarily limited by Master, in Game, Chat, Media, Aux order. Zero means uncapped.
+    /// Desired levels at or behind the Master limit, in Game, Chat, Media, Aux order. Zero means no saved target.
     pub capped: [f32; 4],
     pub master_muted: bool,
     /// dB on top of everything. The default is as loud as Sonar with the same sliders.
