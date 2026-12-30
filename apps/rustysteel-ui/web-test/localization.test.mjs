@@ -8,7 +8,7 @@ if (module.registerHooks) module.registerHooks(hooks);
 else module.register('./hooks.mjs', import.meta.url);
 const web = new URL('../web/', import.meta.url);
 const catalog = JSON.parse(await readFile(new URL('locales.json', web), 'utf8'));
-const { chooseLanguage, currentLanguage, count, t, saveLanguage } = await import('../web/i18n.js');
+const { chooseLanguage, currentLanguage, count, t, saveLanguage, setReloadGuard } = await import('../web/i18n.js');
 
 const placeholders = s => [...new Set([...s.matchAll(/\{([a-zA-Z_][\w]*)\}/g)].map(m => m[1]))].sort();
 
@@ -64,10 +64,12 @@ test('fallback, named parameters, literal user data and plurals', () => {
 test('failed preference saves never reload, a successful choice waits for pending edits', async () => {
   chooseLanguage(catalog, 'en');
   const events = [];
+  setReloadGuard(async () => { events.push('clip edits settled'); });
   assert.equal(await saveLanguage('vi', async () => false, () => events.push('settled'), () => events.push('reload')), false);
   assert.deepEqual(events, []);
   assert.equal(await saveLanguage('vi', async id => { events.push(id); return true; }, async () => events.push('settled'), () => events.push('reload')), true);
-  assert.deepEqual(events, ['vi', 'settled', 'reload']);
+  assert.deepEqual(events, ['vi', 'settled', 'clip edits settled', 'reload']);
   assert.equal(await saveLanguage('en', async id => { events.push(id); return true; }, async () => events.push('settled'), () => events.push('reload')), true);
-  assert.deepEqual(events, ['vi','settled','reload','en','settled']);
+  assert.deepEqual(events, ['vi','settled','clip edits settled','reload','en','settled']);
+  setReloadGuard(async () => {});
 });

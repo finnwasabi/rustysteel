@@ -3,6 +3,9 @@
 let language = 'en';
 let catalog = { languages: [{ id: 'en', name: 'English' }, { id: 'vi', name: 'Tiếng Việt' }], messages: {} };
 
+let beforeReload = async () => {};
+export const setReloadGuard = guard => { beforeReload = guard; };
+
 export const currentLanguage = () => language;
 export const languages = () => catalog.languages.map(({ id, name }) => [id, name]);
 export function chooseLanguage(data, id) {
@@ -29,7 +32,10 @@ export async function saveLanguage(id, save, settled, reload) {
   if (!catalog.languages.some(l => l.id === id)) return false;
   if (!await save(id)) return false;
   await settled();
-  if (id !== language) reload();
+  if (id !== language) {
+    await beforeReload();
+    reload();
+  }
   return true;
 }
 

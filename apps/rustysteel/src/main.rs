@@ -90,7 +90,7 @@ fn repair_channels(dir: &Path, name: &str, mut turn: Option<Single>, times: u32,
 
 /// Says why nothing happens: a program with more rights than this one neither answers it nor lets it look.
 fn tell_of_the_other() {
-    // SAFETY: the strings are static.
+    // SAFETY: the HSTRING text and static title stay alive for the MessageBoxW call.
     unsafe {
         let text = HSTRING::from(rustysteel_common::locale::text(
             rustysteel_common::locale::system_language(),
@@ -209,7 +209,7 @@ fn main() {
     if has("--open") && updated != Some(true) {
         if let Err(e) = app.open_ui() {
             log!("cannot open the window: {e}");
-            // SAFETY: the strings are static.
+            // SAFETY: the HSTRING text and static title stay alive for the MessageBoxW call.
             unsafe {
                 MessageBoxW(
                     None,

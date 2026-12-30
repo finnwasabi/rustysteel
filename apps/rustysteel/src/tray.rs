@@ -507,8 +507,9 @@ fn open(app: &App) {
 fn menu(hwnd: HWND, app: &Arc<App>) {
     let general = app.config().general;
     let auto = general.start_with_windows;
-    // SAFETY: the menu is created, shown and destroyed here, on the window's own thread.
     let offered = app.new_version();
+    // SAFETY: the menu is created, shown and destroyed here, on the window's own thread.
+    // Each HSTRING stays alive for the AppendMenuW call, which copies its text.
     let picked = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(

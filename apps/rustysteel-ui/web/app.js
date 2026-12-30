@@ -1,4 +1,4 @@
-import { t as tr } from './i18n.js';
+import { setReloadGuard, t as tr } from './i18n.js';
 // The frame: title bar, pages and theme.
 import { recordingActive } from './recording.js';
 import { icon } from './icons.js';
@@ -11,6 +11,14 @@ import * as settings from './settings.js';
 import { review } from './review.js';
 
 const pages = { home, sonar, moments, board, settings };
+
+// A language change reloads the WebView only. Wait for edits just as on closing,
+// because a queued clip title/trim save may outlive navigation into Settings.
+setReloadGuard(async () => {
+  document.activeElement?.blur();
+  $('viewer')?.leave();
+  await Promise.allSettled([moments.saved(), settled()]);
+});
 
 export function go(name, section) {
   shutPopup();
