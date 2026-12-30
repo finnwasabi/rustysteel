@@ -18,7 +18,7 @@ use rustysteel_audio::{
 use rustysteel_common::{
     clips,
     config::{self, Config},
-    ipc::{Conn, MicAction, Request, Response, Role, Server, Source, Status, Update},
+    ipc::{Conn, HeadsetLock, MicAction, Request, Response, Role, Server, Source, Status, Update},
     log, named, processes,
 };
 use std::{
@@ -119,6 +119,7 @@ pub struct App {
     look_now: AtomicBool,
     /// The window was opened, without overriding the automatic update preference.
     look_on_open: AtomicBool,
+    headset: rustysteel_headset::Monitor,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -248,6 +249,7 @@ impl App {
             ready: Mutex::default(),
             look_now: AtomicBool::new(false),
             look_on_open: AtomicBool::new(false),
+            headset: rustysteel_headset::Monitor::start(),
             dir,
             config: Mutex::new(config),
             job,
@@ -985,6 +987,7 @@ impl App {
 
     pub fn stop(&self) {
         self.stopping.store(true, SeqCst);
+        self.headset.stop();
     }
 
     /// Starts the window. A second UI process brings the first one forward and leaves.
@@ -1048,6 +1051,10 @@ impl App {
 
     fn status(&self) -> Status {
         let sound = lock(&self.sound).status();
+        let headset = self.headset.status();
+        if headset.as_ref().is_some_and(|h| h.locked != Some(HeadsetLock::Gg)) {
+            self.headset.check_gg();
+        }
         Status {
             version: env!("CARGO_PKG_VERSION").into(),
             uptime_seconds: self.started.elapsed().as_secs(),
@@ -1072,6 +1079,7 @@ impl App {
                 ..lock(&self.source).clone()
             },
             update: lock(&self.update).clone(),
+            headset,
         }
     }
 
@@ -1371,6 +1379,7 @@ impl App {
                     self.stop_gg.store(true, SeqCst);
                     Response::Ok
                 }
+                Request::SetHeadset { setting, value } => done(self.headset.set(setting, value)),
                 Request::Reviewed => {
                     lock(&self.review).clear();
                     Response::Ok

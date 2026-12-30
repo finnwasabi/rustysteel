@@ -167,25 +167,35 @@ fn pids() -> Option<Vec<u32>> {
 }
 
 fn snapshot() -> Snapshot {
+    read_snapshot().unwrap_or_default()
+}
+
+/// A fresh list for decisions where a reused process number or an incomplete list is unsafe.
+pub fn snapshot_matches(matches: impl Fn(&str) -> bool) -> Option<bool> {
+    Some(read_snapshot()?.values().any(|(name, _)| matches(name)))
+}
+
+fn read_snapshot() -> Option<Snapshot> {
     let mut found = Snapshot::new();
     // SAFETY: the entry has its size set, and the snapshot is closed here.
     unsafe {
         let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return found;
+            return None;
         };
         let mut e = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut more = Process32FirstW(all, &mut e).is_ok();
-        while more {
+        let mut more = Process32FirstW(all, &mut e);
+        while more.is_ok() {
             let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
             found.insert(e.th32ProcessID, (String::from_utf16_lossy(&e.szExeFile[..end]), e.th32ParentProcessID));
-            more = Process32NextW(all, &mut e).is_ok();
+            more = Process32NextW(all, &mut e);
         }
+        let complete = more.is_err_and(|e| e.code() == windows::Win32::Foundation::ERROR_NO_MORE_FILES.to_hresult());
         let _ = CloseHandle(all);
+        (complete && !found.is_empty()).then_some(found)
     }
-    found
 }
 
 #[cfg(test)]

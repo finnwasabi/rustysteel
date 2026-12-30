@@ -209,6 +209,11 @@ pub enum Request {
     GetGg,
     /// Ends that download.
     StopGg,
+    /// Changes one setting of the Arctis Nova Pro Wireless base station or headset.
+    SetHeadset {
+        setting: HeadsetSetting,
+        value: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +345,65 @@ pub struct Status {
     pub source: Source,
     #[serde(default)]
     pub update: Update,
+    /// Arctis Nova Pro Wireless base station, when one is plugged in
+    #[serde(default)]
+    pub headset: Option<Headset>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadsetLink {
+    Online,
+    Charging,
+    Offline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadsetLock {
+    Gg,
+    Unfamiliar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadsetSetting {
+    AutoOff,
+    MicLight,
+    BluetoothAtStart,
+    CallSound,
+    ScreenBrightness,
+    ScreenDim,
+    HomeScreen,
+    WirelessMode,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadsetValues {
+    pub auto_off: Option<u8>,
+    pub mic_light: Option<u8>,
+    pub bluetooth_at_start: Option<u8>,
+    pub call_sound: Option<u8>,
+    pub screen_brightness: Option<u8>,
+    pub screen_dim: Option<u8>,
+    pub home_screen: Option<u8>,
+    pub wireless_mode: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Headset {
+    pub name: String,
+    pub firmware: Option<String>,
+    pub link: HeadsetLink,
+    /// Charge of the battery in the headset, in percent
+    pub battery: Option<u8>,
+    /// Charge of the spare battery in the base station, in percent
+    pub spare: Option<u8>,
+    /// A missing level means an empty bay only after a valid status or battery report.
+    #[serde(default)]
+    pub spare_known: bool,
+    pub locked: Option<HeadsetLock>,
+    pub values: HeadsetValues,
 }
 
 /// Which channels there are, and where they can come from
@@ -641,5 +705,40 @@ mod tests {
         let mut c = connect(&n, Duration::from_secs(2)).unwrap();
         c.send(&Request::Poll).unwrap();
         assert_eq!(t.join().unwrap(), Some(Request::Poll));
+    }
+
+    #[test]
+    fn headset_ipc_json_matches_contract() {
+        let req = Request::SetHeadset {
+            setting: HeadsetSetting::AutoOff,
+            value: 5,
+        };
+        assert_eq!(
+            serde_json::to_string(&req).unwrap(),
+            r#"{"type":"set_headset","setting":"auto_off","value":5}"#
+        );
+        let status = Status {
+            headset: Some(Headset {
+                name: "Arctis Nova Pro Wireless".into(),
+                firmware: Some("0000.003.082".into()),
+                link: HeadsetLink::Online,
+                battery: Some(75),
+                spare: Some(100),
+                spare_known: true,
+                locked: Some(HeadsetLock::Gg),
+                values: HeadsetValues {
+                    auto_off: Some(5),
+                    ..Default::default()
+                },
+            }),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&status).unwrap();
+        assert_eq!(v["headset"]["link"], "online");
+        assert_eq!(v["headset"]["locked"], "gg");
+        assert_eq!(v["headset"]["values"]["auto_off"], 5);
+        assert!(v["headset"]["values"]["screen_dim"].is_null());
+        let back: Status = serde_json::from_value(v).unwrap();
+        assert_eq!(back, status);
     }
 }

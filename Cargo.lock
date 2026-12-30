@@ -2396,6 +2396,7 @@ dependencies = [
  "rustysteel-audio",
  "rustysteel-common",
  "rustysteel-dsp",
+ "rustysteel-headset",
  "serde",
  "serde_json",
  "windows",
@@ -2448,6 +2449,14 @@ dependencies = [
  "realfft",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rustysteel-headset"
+version = "0.13.4"
+dependencies = [
+ "rustysteel-common",
+ "windows",
 ]
 
 [[package]]
