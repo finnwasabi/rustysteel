@@ -413,6 +413,15 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .capture > * { height: 52px; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .capture > div { min-width: 0; gap: 14px; padding: 0 8px 0 16px; font-weight: 600; }
 .capture > div button { margin-left: auto; }
+.capture > .capture-control { padding-left: 8px; gap: 8px; }
+.capture-control .capture-status { flex: 1; min-width: 0; justify-content: flex-start; gap: 8px; margin-left: 0; padding: 0 8px; border: 0; background: none; font-weight: 600; }
+.capture-control .capture-status:hover { background: var(--hover); }
+.capture-status > .cut { flex: 1; text-align: left; }
+.capture-screen { min-width: 0; display: flex; align-items: center; gap: 16px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.capture-screen > .icon { flex: none; width: 48px; height: 48px; }
+.capture-screen > div { min-width: 0; overflow-wrap: anywhere; }
+.capture-screen p { color: var(--dim); font-size: 13px; }
+.capture-picker > button.main { width: 100%; justify-content: center; }
 .capture > .auto { gap: 4px; padding: 0 16px 0 4px; }
 .auto > button { border: 0; background: none; padding: 0 12px; gap: 6px; }
 .rules { max-height: 80vh; overflow: auto; }

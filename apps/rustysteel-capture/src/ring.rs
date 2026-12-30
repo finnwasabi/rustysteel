@@ -193,6 +193,27 @@ mod tests {
     }
 
     #[test]
+    fn a_continuous_screen_clip_keeps_fifty_seconds_of_game_and_ten_of_desktop() {
+        let second = crate::clock::SECOND;
+        let mut r = Ring::new(60 * second, 64);
+        // Encoded packets are on a single timeline even when pixels change source.
+        for t in 0..60 {
+            r.push(&Packet {
+                data: [if t < 50 { 1 } else { 2 }; 4].into(),
+                time: t * second,
+                duration: second,
+                key: t % 2 == 0,
+            });
+        }
+        let packets = r.since(r.end().unwrap() - 60 * second);
+        assert_eq!(packets.len(), 60);
+        assert_eq!(packets[0].time(), 0);
+        assert_eq!(packets[59].end(), 60 * second);
+        assert!(packets[..50].iter().all(|p| p.data() == [1; 4]));
+        assert!(packets[50..].iter().all(|p| p.data() == [2; 4]));
+    }
+
+    #[test]
     fn keeps_whole_groups_that_cover_the_wanted_time() {
         let mut r = Ring::new(10, 64);
         for t in 0..32 {

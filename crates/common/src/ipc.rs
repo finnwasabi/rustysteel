@@ -58,6 +58,14 @@ pub enum Request {
         config: Config,
     },
     RestartCapture,
+    /// Start or stop an in-memory, temporary recording of the selected screen.
+    DesktopCapture {
+        active: bool,
+    },
+    /// The master pause; it also ends any temporary desktop capture.
+    SetRecordingEnabled {
+        enabled: bool,
+    },
     SaveClip,
     /// Sent by the capture process: the game being recorded, if any.
     Recording {
@@ -327,6 +335,9 @@ pub struct Status {
     pub capture_restarts: u32,
     #[serde(default)]
     pub capture_problem: Option<String>,
+    /// A temporary capture is active independently of the saved source settings.
+    #[serde(default)]
+    pub manual_desktop_capture: bool,
     pub game: Option<String>,
     pub last_clip: Option<Result<String, String>>,
     /// Clips of the match that has just ended, until they were looked at
@@ -649,6 +660,30 @@ mod tests {
 
     fn name(t: &str) -> String {
         format!(r"\\.\pipe\rustysteel-test-{t}-{}", std::process::id())
+    }
+
+    #[test]
+    fn desktop_capture_and_master_pause_use_explicit_ipc_messages() {
+        let start = Request::DesktopCapture { active: true };
+        assert_eq!(
+            serde_json::to_value(&start).unwrap(),
+            serde_json::json!({"type": "desktop_capture", "active": true})
+        );
+        assert_eq!(
+            serde_json::from_value::<Request>(serde_json::json!({"type": "desktop_capture", "active": false})).unwrap(),
+            Request::DesktopCapture { active: false }
+        );
+        assert_eq!(
+            serde_json::from_value::<Request>(serde_json::json!({"type": "set_recording_enabled", "enabled": false})).unwrap(),
+            Request::SetRecordingEnabled { enabled: false }
+        );
+        let mut status = Status::default();
+        assert!(!status.manual_desktop_capture);
+        status.manual_desktop_capture = true;
+        let mut old = serde_json::to_value(&status).unwrap();
+        assert_eq!(old["manual_desktop_capture"], true);
+        old.as_object_mut().unwrap().remove("manual_desktop_capture");
+        assert!(!serde_json::from_value::<Status>(old).unwrap().manual_desktop_capture);
     }
 
     #[test]
