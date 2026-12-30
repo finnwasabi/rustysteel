@@ -32,7 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::w,
+    core::{w, HSTRING},
     Win32::{
         Foundation::E_ACCESSDENIED,
         UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND},
@@ -92,8 +92,13 @@ fn repair_channels(dir: &Path, name: &str, mut turn: Option<Single>, times: u32,
 fn tell_of_the_other() {
     // SAFETY: the strings are static.
     unsafe {
-        let text = w!("RustySteel is already running as administrator. Quit it from its icon next to the clock, then start it again.");
-        MessageBoxW(None, text, w!("RustySteel"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        let text = HSTRING::from(rustysteel_common::locale::text(
+            rustysteel_common::locale::system_language(),
+            "native.error.admin_running",
+            "RustySteel is already running as administrator. Quit it from its icon next to the clock, then start it again.",
+            &[],
+        ));
+        MessageBoxW(None, &text, w!("RustySteel"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 
@@ -208,7 +213,12 @@ fn main() {
             unsafe {
                 MessageBoxW(
                     None,
-                    w!("RustySteel started, but its window could not be opened. Try Open RustySteel from the icon next to the clock."),
+                    &HSTRING::from(rustysteel_common::locale::message(
+                        &app.config().general,
+                        "native.error.window",
+                        "RustySteel started, but its window could not be opened. Try Open RustySteel from the icon next to the clock.",
+                        &[],
+                    )),
                     w!("RustySteel"),
                     MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
                 );

@@ -1,3 +1,4 @@
+import { t as tr } from './i18n.js';
 // What Sonar calls ClearCast and its neighbours, for Mic and Chat, and the microphone test.
 import { ask, change, choose, decibels, fail, make, redraw, slider, state, text, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
@@ -17,32 +18,32 @@ export function voice(data, mic, panel, edited) {
   };
 
   // The number in the preset is a share of 60 dB. Sonar's slider runs along the gain, so most of it is the strong end.
-  const [ai, aiShow] = box('AI noise cancelling', 'noiseCancelingState', mic ? ['acousticEchoCancelingState'] : [],
-    make('p', { className: 'dim', textContent: mic ? 'Lets only your voice through. Adds about 10 ms of delay.' : 'Lets only the voices of the others through.' }),
-    slide('Effect', 'noiseCancelingState', { most: 100, step: 1, write: v => `${v}%`, from: v => 100 * 10 ** (3 * v - 3), to: v => v ? Math.max(0, (60 + 20 * Math.log10(v / 100)) / 60) : 0 }),
-    mic && make('div', { className: 'also' }, make('div', {}, make('h3', { textContent: 'Echo cancelling' }), make('p', { className: 'dim', textContent: 'For when you use speakers. Windows does this and takes some noise out too. Leave it off with a headset.' })),
-      toggle('Echo cancelling', data.acousticEchoCancelingState, v => { data.acousticEchoCancelingState = v; edited(); })));
+  const [ai, aiShow] = box(tr("voice.ai_noise_cancelling", "AI noise cancelling"), 'noiseCancelingState', mic ? ['acousticEchoCancelingState'] : [],
+    make('p', { className: 'dim', textContent: mic ? tr("voice.lets_only_your_voice_through_adds_about_10_ms_of_delay", "Lets only your voice through. Adds about 10 ms of delay.") : tr("voice.lets_only_the_voices_of_the_others_through", "Lets only the voices of the others through.") }),
+    slide(tr("voice.effect", "Effect"), 'noiseCancelingState', { most: 100, step: 1, write: v => `${v}%`, from: v => 100 * 10 ** (3 * v - 3), to: v => v ? Math.max(0, (60 + 20 * Math.log10(v / 100)) / 60) : 0 }),
+    mic && make('div', { className: 'also' }, make('div', {}, make('h3', { textContent: tr("voice.echo_cancelling", "Echo cancelling") }), make('p', { className: 'dim', textContent: tr("voice.for_when_you_use_speakers_windows_does_this_and_takes_some_noise_out_t", "For when you use speakers. Windows does this and takes some noise out too. Leave it off with a headset.") })),
+      toggle(tr("voice.echo_cancelling", "Echo cancelling"), data.acousticEchoCancelingState, v => { data.acousticEchoCancelingState = v; edited(); })));
 
   const one = (label, key) => {
     const line = make('div', { className: 'amount' }, flip(label, key, () => show()), slide(label, key));
     return [line, () => line.classList.toggle('off', !data[key].enabled)];
   };
-  const [steady, steadyShow] = one('Background noise', 'noiseReductionState'), [knock, knockShow] = one('Key presses and knocks', 'impactNoiseReductionState');
+  const [steady, steadyShow] = one(tr("voice.background_noise", "Background noise"), 'noiseReductionState'), [knock, knockShow] = one(tr("voice.key_presses_and_knocks", "Key presses and knocks"), 'impactNoiseReductionState');
   const why = make('p', { className: 'dim why' });
-  const reduction = panel('Noise reduction', undefined, ['noiseReductionState', 'impactNoiseReductionState'], why, steady, knock);
+  const reduction = panel(tr("voice.noise_reduction", "Noise reduction"), undefined, ['noiseReductionState', 'impactNoiseReductionState'], why, steady, knock);
 
-  const threshold = slide('Threshold', 'noiseGateState', { least: -60, most: -10, step: 0.1, write: decibels });
-  const [gate, gateShow] = box('Noise gate', 'noiseGateState', ['automaticNoiseGateState'],
-    make('p', { className: 'dim', textContent: mic ? 'Silent until you talk.' : 'Silent until somebody talks.' }),
-    make('label', { className: 'amount' }, flip('Automatic', 'automaticNoiseGateState', () => show()), text('', 'Automatic, follows the noise in the room')), threshold);
+  const threshold = slide(tr("voice.threshold", "Threshold"), 'noiseGateState', { least: -60, most: -10, step: 0.1, write: decibels });
+  const [gate, gateShow] = box(tr("voice.noise_gate", "Noise gate"), 'noiseGateState', ['automaticNoiseGateState'],
+    make('p', { className: 'dim', textContent: mic ? tr("voice.silent_until_you_talk", "Silent until you talk.") : tr("voice.silent_until_somebody_talks", "Silent until somebody talks.") }),
+    make('label', { className: 'amount' }, flip(tr("voice.automatic", "Automatic"), 'automaticNoiseGateState', () => show()), text('', tr("voice.automatic_follows_the_noise_in_the_room", "Automatic, follows the noise in the room"))), threshold);
 
-  const [stabiliser, stabiliserShow] = box('Volume stabiliser', 'volumeStabilizerState', [],
-    make('p', { className: 'dim', textContent: 'Brings whispers and shouts closer to one level.' }), slide('Level', 'volumeStabilizerState'));
+  const [stabiliser, stabiliserShow] = box(tr("voice.volume_stabiliser", "Volume stabiliser"), 'volumeStabilizerState', [],
+    make('p', { className: 'dim', textContent: tr("voice.brings_whispers_and_shouts_closer_to_one_level", "Brings whispers and shouts closer to one level.") }), slide(tr("voice.level", "Level"), 'volumeStabilizerState'));
 
   const show = () => {
     for (const f of [aiShow, steadyShow, knockShow, gateShow, stabiliserShow]) f();
     const busy = data.noiseCancelingState.enabled;
-    why.textContent = busy ? 'Waits while AI noise cancelling is on, because that does both better.' : 'Without AI: less delay, and less is taken out.';
+    why.textContent = busy ? tr("voice.waits_while_ai_noise_cancelling_is_on_because_that_does_both_better", "Waits while AI noise cancelling is on, because that does both better.") : tr("voice.without_ai_less_delay_and_less_is_taken_out", "Without AI: less delay, and less is taken out.");
     reduction.classList.toggle('off', busy);
     for (const i of reduction.querySelectorAll('input')) i.disabled = busy;
     threshold.classList.toggle('off', data.automaticNoiseGateState.enabled);
@@ -52,7 +53,7 @@ export function voice(data, mic, panel, edited) {
   return [ai, make('div', { className: 'pair' }, reduction, gate), stabiliser];
 }
 
-const act = action => ask({ type: 'mic', action }).catch(fail('Microphone test'));
+const act = action => ask({ type: 'mic', action }).catch(fail(tr("voice.microphone_test", "Microphone test")));
 
 /// Which microphone, and how it sounds. Asks for news as long as it is on the page.
 export function check() {
@@ -64,29 +65,29 @@ export function check() {
     if (seen === listed || device.querySelector('select:open')) return;
     listed = seen;
     ask({ type: 'inputs' }).then(({ inputs }) => {
-      const now = state.config.sound.inputs[0] || '', all = [['', 'Any microphone'], ...inputs.filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now)];
-      if (!all.some(d => d[0] === now)) all.push([now, 'Chosen microphone, not connected']);
-      redraw(device, choose('Microphone', all, now, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); })));
-    }).catch(fail('Microphones not found'));
+      const now = state.config.sound.inputs[0] || '', all = [['', tr("voice.any_microphone", "Any microphone")], ...inputs.filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now)];
+      if (!all.some(d => d[0] === now)) all.push([now, tr("voice.chosen_microphone_not_connected", "Chosen microphone, not connected")]);
+      redraw(device, choose(tr("voice.microphone", "Microphone"), all, now, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); })));
+    }).catch(fail(tr("voice.microphones_not_found", "Microphones not found")));
   };
   list();
 
-  const news = text('dim'), listen = toggle('Hear yourself', false, v => act(v ? 'listen' : 'deafen').then(tell));
+  const news = text('dim'), listen = toggle(tr("voice.hear_yourself", "Hear yourself"), false, v => act(v ? 'listen' : 'deafen').then(tell));
   const record = make('button', { icon: 'clip', onclick: () => act(record.ariaPressed === 'true' ? 'stop' : 'record').then(tell) });
   const play = make('button', { icon: 'play', onclick: () => act(play.ariaPressed === 'true' ? 'stop' : 'play').then(tell) });
-  const box = make('div', { className: 'box check' }, icon('mic'), device, record, play, news, make('label', { title: 'Use headphones, or it will howl' }, 'Hear yourself', listen));
+  const box = make('div', { className: 'box check' }, icon('mic'), device, record, play, news, make('label', { title: tr("voice.use_headphones_or_it_will_howl", "Use headphones, or it will howl") }, tr("voice.hear_yourself", "Hear yourself"), listen));
 
   const label = (b, on, name, words) => { b.ariaPressed = on; b.replaceChildren(icon(on ? 'stop' : name), words); };
   async function tell() {
     const { status } = await ask({ type: 'status' });
     const m = status.sound?.mic, off = !m;
     for (const c of [record, play, listen]) c.disabled = off;
-    label(record, !!m?.recording, 'clip', m?.recording ? 'Stop' : 'Record');
-    label(play, !!m?.playing, 'play', m?.playing ? 'Stop' : 'Play');
+    label(record, !!m?.recording, 'clip', m?.recording ? tr("voice.stop", "Stop") : tr("voice.record", "Record"));
+    label(play, !!m?.playing, 'play', m?.playing ? tr("voice.stop", "Stop") : tr("voice.play", "Play"));
     play.disabled ||= m.recording || !m.recorded;
     record.disabled ||= m.playing;
     listen.checked = !!m?.listening;
-    news.textContent = off ? 'Works when the sound goes through RustySteel' : m.problem ? `Not working: ${m.problem}` : m.recording ? `${m.recorded.toFixed(1)} of 10 s` : m.recorded ? `${m.recorded.toFixed(1)} s, kept only until the next one` : 'Say something and hear how others hear you';
+    news.textContent = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : m.problem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
     news.title = news.textContent;
   }
   let timer, run = 0;

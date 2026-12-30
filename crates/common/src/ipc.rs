@@ -97,6 +97,11 @@ pub enum Request {
         title: String,
         detail: String,
     },
+    /// A semantic notification, translated by the main process at display time.
+    TellLocalized {
+        title: crate::locale::Message,
+        detail: crate::locale::Message,
+    },
     /// Sent by the capture process: whether the user has switched the microphone off in clips. Without a value it only asks, because
     /// a new recording has to go on like the one before.
     Microphone {

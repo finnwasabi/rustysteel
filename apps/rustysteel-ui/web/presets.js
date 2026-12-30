@@ -1,3 +1,4 @@
+import { t as tr } from './i18n.js';
 // Presets as pictures, and the dialog that picks one.
 import { ask, change, dialog, fail, make, once, question, search, square, state, text, toast } from './ui.js';
 
@@ -27,29 +28,29 @@ export function tile(preset, wide = 100, high = 100) {
     svg('path', { d: curve.map((g, i) => `${i ? 'L' : 'M'}${(i / (curve.length - 1) * wide).toFixed(1)} ${y(g).toFixed(1)}`).join('') }));
   return make('span', { className: 'tile' }, s);
 }
-export const origin = p => p.built_in ? 'SteelSeries preset' : 'My preset';
+export const origin = p => p.built_in ? tr("presets.steelseries_preset", "SteelSeries preset") : tr("presets.my_preset", "My preset");
 
 export const use = (number, id) => change(c => { c.sound[channel(number)[2]].preset = id; });
 
-export const rename = p => question({ title: 'Rename preset', value: p.name, action: 'Rename' }).then(name => name && ask({ type: 'edit_preset', id: p.id, name })).catch(fail('Not renamed'));
-export const star = p => ask({ type: 'edit_preset', id: p.id, favourite: !p.favourite }).catch(fail('Not changed'));
+export const rename = p => question({ title: tr("presets.rename_preset", "Rename preset"), value: p.name, action: tr("presets.rename", "Rename") }).then(name => name && ask({ type: 'edit_preset', id: p.id, name })).catch(fail(tr("presets.not_renamed", "Not renamed")));
+export const star = p => ask({ type: 'edit_preset', id: p.id, favourite: !p.favourite }).catch(fail(tr("presets.not_changed", "Not changed")));
 export async function copy(p) {
-  const name = await question({ title: 'New preset', detail: `Starts with the settings of ${p.name}.`, value: `${p.name} copy`, action: 'Create preset' });
+  const name = await question({ title: tr("presets.new_preset", "New preset"), detail: tr("presets.starts_with_the_settings_of_value", "Starts with the settings of {preset}.", { preset: p.name }), value: `${p.name} copy`, action: tr("presets.create_preset", "Create preset") });
   if (!name) return;
-  try { return (await ask({ type: 'copy_preset', id: p.id, name })).id; } catch (e) { fail('Not copied')(e); }
+  try { return (await ask({ type: 'copy_preset', id: p.id, name })).id; } catch (e) { fail(tr("presets.not_copied", "Not copied"))(e); }
 }
 export async function remove(p) {
-  if (await question({ title: `Delete ${p.name}?`, detail: 'Its settings are gone for good. Channels and games that use it are left without a preset.', action: 'Delete preset', bad: true })) {
-    await ask({ type: 'delete_preset', id: p.id }).catch(fail('Not deleted'));
+  if (await question({ title: tr("presets.delete_value", "Delete {name}?", { name: p.name }), detail: tr("presets.its_settings_are_gone_for_good_channels_and_games_that_use_it_are_left", "Its settings are gone for good. Channels and games that use it are left without a preset."), action: tr("presets.delete_preset", "Delete preset"), bad: true })) {
+    await ask({ type: 'delete_preset', id: p.id }).catch(fail(tr("presets.not_deleted", "Not deleted")));
   }
 }
 export async function reset(p) {
-  if (await question({ title: `Reset ${p.name}?`, detail: 'Your changes to this preset are lost. It goes back to how it was when it came here.', action: 'Reset preset', bad: true })) {
-    await ask({ type: 'reset_preset', id: p.id }).catch(fail('Not reset'));
+  if (await question({ title: tr("presets.reset_value", "Reset {name}?", { name: p.name }), detail: tr("presets.your_changes_to_this_preset_are_lost_it_goes_back_to_how_it_was_when_i", "Your changes to this preset are lost. It goes back to how it was when it came here."), action: tr("presets.reset_preset", "Reset preset"), bad: true })) {
+    await ask({ type: 'reset_preset', id: p.id }).catch(fail(tr("presets.not_reset", "Not reset")));
   }
 }
 
-const KIND = { description: 'RustySteel preset', accept: { 'application/json': ['.json'] } };
+const KIND = { description: tr("presets.rustysteel_preset", "RustySteel preset"), accept: { 'application/json': ['.json'] } };
 const cancelled = e => e.name === 'AbortError';
 export async function toFile(p) {
   try {
@@ -58,8 +59,8 @@ export async function toFile(p) {
     const out = await file.createWritable();
     await out.write(JSON.stringify({ rustysteel: 1, name: p.name, data }, null, 2));
     await out.close();
-    toast('Preset saved to a file', file.name);
-  } catch (e) { cancelled(e) || fail('Not saved to a file')(e); }
+    toast(tr("presets.preset_saved_to_a_file", "Preset saved to a file"), file.name);
+  } catch (e) { cancelled(e) || fail(tr("presets.not_saved_to_a_file", "Not saved to a file"))(e); }
 }
 /// Answers the id of the last preset that came in.
 export async function fromFile(number) {
@@ -70,7 +71,7 @@ export async function fromFile(number) {
       id = (await ask({ type: 'add_preset', name: r.name || f.name.replace(/\.json$/i, ''), channel: number, data: r.data || r })).id;
     }
     return id;
-  } catch (e) { cancelled(e) || fail('This is not a preset file')(e); }
+  } catch (e) { cancelled(e) || fail(tr("presets.this_is_not_a_preset_file", "This is not a preset file"))(e); }
 }
 
 /// Answers the id that was picked, '' for none, or nothing.
@@ -83,7 +84,7 @@ export const pick = once(async (number, now, none) => {
       ...all.filter(p => p.name.toLowerCase().includes(wanted)).map(p => make('button', { onclick: () => close(p.id), ariaPressed: p.id === now }, tile(p), text('cut', p.name), p.favourite && make('i', { icon: 'star', className: 'starred' }))));
     fill('');
     setTimeout(() => list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'center' }));
-    return [make('header', {}, make('h2', { textContent: `${channel(number)[1]} preset` }), square('close', 'Close', () => close())), search('Search presets', fill), list];
+    return [make('header', {}, make('h2', { textContent: tr("presets.value_preset", "{channel} preset", { channel: channel(number)[1] }) }), square('close', tr("presets.close", "Close"), () => close())), search(tr("presets.search_presets", "Search presets"), fill), list];
   });
 });
 export const nameOf = async (number, id) => (await presets(number)).find(p => p.id === id)?.name;

@@ -30,6 +30,7 @@ use rustysteel_common::{
     games::Game as Profile,
     hotkey,
     ipc::{connect, pipe_name, Conn, Request, Response, Role},
+    locale::Message,
     log, logging,
 };
 use std::{
@@ -264,13 +265,12 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     main.ask(&Request::Recording { game: Some(name.clone()) })?;
     for (id, text) in &keys_left {
         log!("hotkey {text} is taken");
-        main.ask(&Request::Tell {
-            title: format!("{text} is taken"),
+        main.ask(&Request::TellLocalized {
+            title: Message::new("native.capture.hotkey", "{key} is taken", &[("key", text)]),
             detail: match *id {
-                SAVE => "Another program holds the key that saves a clip",
-                _ => "Another program holds the key of the microphone",
-            }
-            .into(),
+                SAVE => Message::new("native.capture.clip_hotkey", "Another program holds the key that saves a clip", &[]),
+                _ => Message::new("native.capture.mic_hotkey", "Another program holds the key of the microphone", &[]),
+            },
         })?;
     }
     let folder = clip_folder(cfg);
@@ -278,9 +278,13 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     named("tidy", move || unfinished::tidy(&old));
     if let Some(free) = disk::free(&folder).filter(|f| *f < disk::LOW) {
         warned = true;
-        main.ask(&Request::Tell {
-            title: "The disk is nearly full".into(),
-            detail: format!("{:.1} GB left for clips", free as f64 / 1e9),
+        main.ask(&Request::TellLocalized {
+            title: Message::new("native.capture.disk_full", "The disk is nearly full", &[]),
+            detail: Message::new(
+                "native.capture.disk_free",
+                "{gb} GB left for clips",
+                &[("gb", &format!("{:.1}", free as f64 / 1e9))],
+            ),
         })?;
     }
 
@@ -311,14 +315,17 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         if keys.contains(&MIC) && cfg.microphone {
             let off = !audio::MIC_OFF.fetch_xor(true, Relaxed);
             main.ask(&Request::Microphone { off: Some(off) })?;
-            main.ask(&Request::Tell {
-                title: if off { "Microphone not recorded" } else { "Microphone recorded" }.into(),
-                detail: if off {
-                    "Clips go on without your voice"
+            main.ask(&Request::TellLocalized {
+                title: if off {
+                    Message::new("native.capture.mic_off", "Microphone not recorded", &[])
                 } else {
-                    "Your voice is in the clips again"
-                }
-                .into(),
+                    Message::new("native.capture.mic_on", "Microphone recorded", &[])
+                },
+                detail: if off {
+                    Message::new("native.capture.mic_off_detail", "Clips go on without your voice", &[])
+                } else {
+                    Message::new("native.capture.mic_on_detail", "Your voice is in the clips again", &[])
+                },
             })?;
         }
         match main.ask(&Request::Poll) {
@@ -515,12 +522,12 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         let _ = finish(main, s, &watching);
     }
     if !clipped.is_empty() && !review {
-        let _ = main.ask(&Request::Tell {
+        let _ = main.ask(&Request::TellLocalized {
             title: match clipped.len() {
-                1 => "1 moment clipped".into(),
-                n => format!("{n} moments clipped"),
+                1 => Message::new("native.capture.moment_one", "1 moment clipped", &[]),
+                n => Message::new("native.capture.moment_many", "{n} moments clipped", &[("n", &n.to_string())]),
             },
-            detail: clipped.join(", "),
+            detail: Message::new("", &clipped.join(", "), &[]),
         });
     }
     // Not for ever: a call into a driver or a service may never come back. This process ends soon, and they with it.

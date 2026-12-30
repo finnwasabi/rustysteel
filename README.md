@@ -135,7 +135,7 @@ Clips are in `Videos\RustySteel`, which you can change in Settings. Settings and
 <details>
 <summary><b>What is missing?</b></summary>
 
-There is no Streamer mode, no control of lights or SteelSeries hardware, and no HDR recording. The window is in English only.
+There is no Streamer mode, no control of lights or SteelSeries hardware, and no HDR recording. The window supports English and Vietnamese; choose your language on the first start or under Settings → General. The installer and technical diagnostics remain in English.
 </details>
 
 ## Contribute
@@ -277,7 +277,7 @@ Clip nằm trong `Videos\RustySteel`, đổi chỗ khác được trong Settings
 <details>
 <summary><b>App còn thiếu gì?</b></summary>
 
-Không có Streamer mode, không chỉnh được đèn hay đồ SteelSeries, chưa quay được HDR. Giao diện hiện chỉ có tiếng Anh.
+Không có Streamer mode, không chỉnh được đèn hay đồ SteelSeries, chưa quay được HDR. Giao diện hỗ trợ tiếng Anh và tiếng Việt; chọn ngôn ngữ khi mở lần đầu hoặc trong Cài đặt → Chung. Bộ cài và nhật ký kỹ thuật vẫn bằng tiếng Anh.
 </details>
 
 ## Góp một tay

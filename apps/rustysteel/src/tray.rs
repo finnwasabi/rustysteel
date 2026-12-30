@@ -6,7 +6,7 @@ use crate::{
 };
 use rustysteel_common::{
     config::{Config, General},
-    hotkey, log, named,
+    hotkey, locale, log, named,
 };
 use std::{
     cell::RefCell,
@@ -156,12 +156,12 @@ pub fn hangs(window: isize) -> bool {
 pub fn tell_clip(result: &std::result::Result<String, String>, look: &General, volume: f32) {
     let note = match result {
         Ok(path) => Note::Clip {
-            title: "Clip saved".into(),
+            title: locale::message(look, "native.clip.saved", "Clip saved", &[]),
             detail: std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned(),
             good: true,
         },
         Err(e) => Note::Clip {
-            title: "Clip not saved".into(),
+            title: locale::message(look, "native.clip.not_saved", "Clip not saved", &[]),
             detail: e.clone(),
             good: false,
         },
@@ -458,8 +458,12 @@ fn hotkeys(hwnd: HWND) {
             let keys = taken.join(", ");
             log!("hotkeys that are taken: {keys}");
             let note = Note::Clip {
-                title: format!("{keys} {} taken", if taken.len() == 1 { "is" } else { "are" }),
-                detail: "Another program holds the key".into(),
+                title: if taken.len() == 1 {
+                    locale::message(&general, "native.hotkey.taken_one", "{keys} is taken", &[("keys", &keys)])
+                } else {
+                    locale::message(&general, "native.hotkey.taken_many", "{keys} are taken", &[("keys", &keys)])
+                },
+                detail: locale::message(&general, "native.hotkey.other", "Another program holds the key", &[]),
                 good: false,
             };
             overlay::show(note, &general);
@@ -501,21 +505,52 @@ fn open(app: &App) {
 }
 
 fn menu(hwnd: HWND, app: &Arc<App>) {
-    let auto = app.config().general.start_with_windows;
+    let general = app.config().general;
+    let auto = general.start_with_windows;
     // SAFETY: the menu is created, shown and destroyed here, on the window's own thread.
     let offered = app.new_version();
     let picked = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(m, MF_STRING, OPEN, w!("Open RustySteel"));
+        let _ = AppendMenuW(
+            m,
+            MF_STRING,
+            OPEN,
+            &HSTRING::from(locale::message(&general, "native.tray.open", "Open RustySteel", &[])),
+        );
         let _ = SetMenuDefaultItem(m, OPEN as u32, 0);
         if let Some(v) = &offered {
-            let _ = AppendMenuW(m, MF_STRING, UPDATE, &HSTRING::from(format!("Install RustySteel {v}")));
+            let _ = AppendMenuW(
+                m,
+                MF_STRING,
+                UPDATE,
+                &HSTRING::from(locale::message(
+                    &general,
+                    "native.tray.install",
+                    "Install RustySteel {version}",
+                    &[("version", v)],
+                )),
+            );
         }
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(m, if auto { MF_CHECKED } else { MF_UNCHECKED }, AUTOSTART, w!("Start with Windows"));
-        let _ = AppendMenuW(m, MF_STRING, RESTART, w!("Restart capture"));
+        let _ = AppendMenuW(
+            m,
+            if auto { MF_CHECKED } else { MF_UNCHECKED },
+            AUTOSTART,
+            &HSTRING::from(locale::message(&general, "native.tray.autostart", "Start with Windows", &[])),
+        );
+        let _ = AppendMenuW(
+            m,
+            MF_STRING,
+            RESTART,
+            &HSTRING::from(locale::message(&general, "native.tray.restart", "Restart capture", &[])),
+        );
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(m, MF_STRING, QUIT, w!("Quit"));
+        let _ = AppendMenuW(
+            m,
+            MF_STRING,
+            QUIT,
+            &HSTRING::from(locale::message(&general, "native.tray.quit", "Quit", &[])),
+        );
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         // Without this the menu stays open when the user clicks elsewhere.

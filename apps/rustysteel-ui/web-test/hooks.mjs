@@ -2,7 +2,7 @@
 const STUBS = /^\.\/(ui|presets|settings|setup|fit|voice|changer|meter|icons)\.js$/;
 const SONAR = /\/web\/(sonar|setup|capture-controls|settings)\.js(\?.*)?$/;
 const SETTINGS = /\/web\/settings\.js(\?.*)?$/;
-const RECORDING = /\/web\/recording\.js$/;
+const RECORDING = /\/web\/(recording|i18n)\.js$/;
 export function resolve(specifier, context, nextResolve) {
   // Settings tests exercise the actual updater/recovery controls, not a fake setup.js.
   if (specifier === './setup.js' && SETTINGS.test(context.parentURL ?? '')) return nextResolve(specifier, context);

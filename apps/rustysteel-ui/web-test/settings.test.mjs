@@ -59,7 +59,7 @@ test('five native categories render only their rows, with current-page semantics
   assert.deepEqual(navigation.children.map(n => n.textContent), ['General', 'Audio', 'Capture', 'Shortcuts', 'Updates & Help']);
   assert.ok(navigation.children.every(n => n.tag === 'button' && n.attributes['aria-controls'] === 'settings-panel'));
   assert.equal(current(), 'General');
-  assert.deepEqual(rows(), ['Theme', 'Start with Windows', 'Show the volume on screen', 'Place on screen']);
+  assert.deepEqual(rows(), ['Language', 'Theme', 'Start with Windows', 'Show the volume on screen', 'Place on screen']);
   assert.equal(T.requests.length, 0);
   $('settings').scrollTop = 18;
   await button('Capture').onclick();
@@ -196,4 +196,56 @@ test('a delayed obsolete device response never replaces the new list or blocks a
   await pending;
   assert.equal(current(), 'Audio');
   assert.ok(!T.toggles.some(t => t.label === 'Use Old speakers'));
+});
+
+
+test('Vietnamese first-run Welcome preselects the detected language and saves it before the guide', async () => {
+  const { chooseLanguage } = await import('../web/i18n.js');
+  const { readFile } = await import('node:fs/promises');
+  const catalog = JSON.parse(await readFile(new URL('../web/locales.json', import.meta.url), 'utf8'));
+  chooseLanguage(catalog, 'vi');
+  const settings = await page();
+  state.config.general.welcomed = false;
+  state.config.general.language = '';
+  state.status.source = { channels: true, presets: false };
+  let steps = 0;
+  try {
+    T.dialogHandler = (_, children) => {
+      steps++;
+      assert.equal(children[0].textContent, 'Chào mừng bạn đến với RustySteel');
+      if (steps === 1) {
+        const lang = T.segments.findLast(s => s.label === 'Ngôn ngữ');
+        assert.deepEqual(lang.options, [['en', 'English'], ['vi', 'Tiếng Việt']]);
+        assert.equal(lang.value, 'vi');
+        T.buttons.findLast(b => b.textContent === 'Tiếp tục').onclick();
+      } else {
+        assert.equal(state.config.general.language, 'vi');
+        T.buttons.findLast(b => b.textContent === 'Bắt đầu').onclick();
+      }
+    };
+    await settings.welcome();
+    assert.equal(steps, 2);
+    assert.equal(state.config.general.language, 'vi');
+    assert.equal(state.config.general.welcomed, true);
+    await settings.show();
+    assert.ok(T.nodes.some(n => n.textContent === 'Ngôn ngữ'));
+    await settings.show('capture');
+    assert.ok(T.toggles.some(t => t.label === 'Ghi hình game'));
+    assert.ok(T.toggles.some(t => t.label === 'Ghi màn hình'));
+    await settings.show('audio');
+    assert.ok(T.nodes.some(n => n.textContent === 'Thiết bị phát'));
+    await settings.show('updates');
+    assert.ok(T.buttons.some(b => b.ariaLabel === 'Kiểm tra bản cập nhật mới hơn'));
+    const before = structuredClone(state.config);
+    let reloaded = 0;
+    globalThis.location = { reload: () => { assert.equal(state.config.general.language, 'en'); reloaded++; } };
+    await settings.show('general');
+    await T.choices.findLast(c => c.label === 'Ngôn ngữ').edit('en');
+    assert.equal(reloaded, 1);
+    assert.deepEqual(state.config, { ...before, general: { ...before.general, language: 'en' } });
+  } finally {
+    chooseLanguage(catalog, 'en');
+    delete globalThis.location;
+    T.dialogHandler = null;
+  }
 });

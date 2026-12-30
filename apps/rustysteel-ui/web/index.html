@@ -7,7 +7,7 @@
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="editor.css">
-<script src="app.js" type="module"></script>
+<script src="bootstrap.js" type="module"></script>
 </head>
 <body>
 <header id="bar">
@@ -15,27 +15,27 @@
   <strong>RustySteel</strong>
   <span id="live"></span>
   <button id="update" class="main" hidden></button>
-  <button class="plain" data-window="minimize" data-icon="minimize" aria-label="Minimise"></button>
-  <button class="plain" data-window="maximize" data-icon="maximize" aria-label="Maximise"></button>
-  <button class="plain" data-window="close" data-icon="close" aria-label="Close"></button>
+  <button class="plain" data-window="minimize" data-icon="minimize" data-i18n-aria="window.minimize" aria-label="Minimise"></button>
+  <button class="plain" data-window="maximize" data-icon="maximize" data-i18n-aria="window.maximize" aria-label="Maximise"></button>
+  <button class="plain" data-window="close" data-icon="close" data-i18n-aria="window.close" aria-label="Close"></button>
 </header>
-<nav id="rail" aria-label="Main">
-  <button data-page="home" data-icon="home">Home</button>
-  <button data-page="sonar" data-icon="sonar">Audio</button>
-  <button data-page="moments" data-icon="moments">Clips</button>
-  <button data-page="board" data-icon="board">Sounds</button>
-  <button id="theme" aria-label="Theme"></button>
-  <button data-page="settings" data-icon="settings">Settings</button>
+<nav id="rail" data-i18n-aria="nav.main" aria-label="Main">
+  <button data-i18n="nav.home" data-page="home" data-icon="home">Home</button>
+  <button data-i18n="nav.sonar" data-page="sonar" data-icon="sonar">Audio</button>
+  <button data-i18n="nav.moments" data-page="moments" data-icon="moments">Clips</button>
+  <button data-i18n="nav.board" data-page="board" data-icon="board">Sounds</button>
+  <button id="theme" data-i18n-aria="nav.theme" aria-label="Theme"></button>
+  <button data-i18n="nav.settings" data-page="settings" data-icon="settings">Settings</button>
 </nav>
 <main>
   <section id="home" hidden></section>
   <section id="sonar">
-    <div class="head"><h1>Audio</h1></div>
-    <div class="tabrow"><div id="tabs" role="tablist" aria-label="Channels"></div><button class="square" id="sonarmenu" data-icon="menu" aria-label="Audio menu"></button></div>
-    <div id="offer" class="notice" hidden><p><strong>SteelSeries Sonar handles your sound.</strong> You can look around and prepare presets here. Nothing changes until you switch.</p><button class="main" id="switch">Switch to RustySteel</button><button id="instead" hidden></button><button id="restore" hidden></button></div>
-    <div id="astray" class="notice bad" role="status" hidden><p></p><button id="defaults">Set as default</button></div>
-    <div id="twice" class="notice" hidden><p><strong>SteelSeries GG still starts with Windows.</strong> Use only one of the two for your sound and clips. Switch SteelSeries GG off in the list of Windows, or close this when you need it for your gear.</p><button id="startup">Open startup apps</button></div>
-    <div id="mixer" role="tabpanel" aria-label="Mixer"></div>
+    <div class="head"><h1 data-i18n="nav.audio_header">Audio</h1></div>
+    <div class="tabrow"><div id="tabs" role="tablist" data-i18n-aria="nav.channels" aria-label="Channels"></div><button class="square" id="sonarmenu" data-icon="menu" data-i18n-aria="nav.audio_menu" aria-label="Audio menu"></button></div>
+    <div id="offer" class="notice" hidden><p><strong data-i18n="nav.sonar_handles">SteelSeries Sonar handles your sound.</strong> <span data-i18n="nav.sonar_preview">You can look around and prepare presets here. Nothing changes until you switch.</span></p><button class="main" id="switch" data-i18n="nav.sonar_switch">Switch to RustySteel</button><button id="instead" hidden></button><button id="restore" hidden></button></div>
+    <div id="astray" class="notice bad" role="status" hidden><p></p><button id="defaults" data-i18n="nav.set_default">Set as default</button></div>
+    <div id="twice" class="notice" hidden><p><strong data-i18n="nav.gg_startup">SteelSeries GG still starts with Windows.</strong> <span data-i18n="nav.gg_explain">Use only one of the two for your sound and clips. Switch SteelSeries GG off in the list of Windows, or close this when you need it for your gear.</span></p><button id="startup" data-i18n="nav.startup">Open startup apps</button></div>
+    <div id="mixer" role="tabpanel" data-i18n-aria="nav.mixer" aria-label="Mixer"></div>
     <div id="channel" role="tabpanel" hidden></div>
   </section>
   <section id="moments" hidden></section>

@@ -12,6 +12,7 @@ use rustysteel_common::{
     board, config,
     games::Game,
     ipc::{self, MicAction, PresetEntry, Response, Strip, CURVE, SMALL_CURVE},
+    locale::Message,
     log, processes,
 };
 use rustysteel_dsp::{
@@ -439,9 +440,9 @@ impl Keeper {
             if look && exist().is_ok_and(|there| absence.look(there, Instant::now())) {
                 log!("the channels are gone");
                 let told = ipc::connect(&ipc::pipe_name(), Duration::from_secs(1)).and_then(|mut main| {
-                    main.ask(&ipc::Request::Tell {
-                        title: "The sound channels are gone".into(),
-                        detail: "Open RustySteel, and one button brings them back".into(),
+                    main.ask(&ipc::Request::TellLocalized {
+                        title: Message::new("native.audio.channels_gone", "The sound channels are gone", &[]),
+                        detail: Message::new("native.audio.restore_channels", "Open RustySteel, and one button brings them back", &[]),
                     })
                 });
                 if let Err(e) = told {

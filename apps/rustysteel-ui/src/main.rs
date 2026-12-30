@@ -56,6 +56,17 @@ fn ask(link: tauri::State<Link>, request: Request) -> Result<Response, String> {
     })
 }
 
+/// Local catalog and the display language, available before any page is rendered.
+#[tauri::command(async)]
+fn locale_catalog(link: State<Link>) -> serde_json::Value {
+    use rustysteel_common::locale;
+    let language = match ask(link, Request::GetConfig) {
+        Ok(Response::Config { config, .. }) => locale::configured(&config.general),
+        _ => locale::system_language(),
+    };
+    serde_json::json!({ "catalog": locale::catalog(), "language": language })
+}
+
 fn text<T>(r: std::io::Result<T>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
@@ -455,6 +466,7 @@ fn main() {
             named("clip", move || responder.respond(app.state::<Library>().serve(&request)));
         })
         .invoke_handler(tauri::generate_handler![
+            locale_catalog,
             ask,
             levels::levels,
             levels::no_levels,
