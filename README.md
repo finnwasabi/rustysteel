@@ -83,6 +83,8 @@ An isolated synthetic Direct3D scene on the same Ryzen 7 5700X3D / RX 7800 XT PC
 
 All six clips passed H.264/1080p60 validation with no consecutive duplicate synthetic frame IDs. Unpaced synthetic present-submission throughput: 5,118/s without recording, 5,063/s with 0.13.4 and 5,041/s with 0.13.5 (about 0.45% lower between versions; repeat ranges overlap). This is not actual game or monitor-displayed FPS. The Video Encode engine counter was unavailable. No material capture regression was observed in this fixture; real-game FPS, desktop switching and whole-app idle/audio resource use need separate measurements. This test does not update the historical GG comparison.
 
+With capture paused, recorder-only CPU was 0.024% vs 0.022% of one core and private memory 2.032 vs 2.036 MB (medians of three samples each). An offline DSP fixture (6,000 iterations per case, three runs) measured stereo EQ + surround at 38.5 µs per 10 ms block for both versions and 8-channel EQ + surround at 114.7 vs 114.4 µs. These are isolated component checks, not whole-app idle or physical audio latency.
+
 ## Install
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
@@ -237,6 +239,8 @@ Mình đo trên cùng máy Ryzen 7 5700X3D / RX 7800 XT, dùng một cảnh Dire
 | Tốc độ khung hình clip đã lưu | 60,000 FPS | 60,000 FPS |
 
 Cả sáu clip đều đúng H.264/1080p60, không có hai khung hình mô phỏng liên tiếp trùng mã. Tốc độ gửi khung hình của cảnh mô phỏng chạy không giới hạn: 5.118 lần/giây khi không ghi, 5.063 với 0.13.4 và 5.041 với 0.13.5 (chênh khoảng 0,45% giữa hai bản; khoảng dao động các lượt đo có phần giao nhau). Đây không phải FPS trong game hay FPS hiển thị trên màn hình. Không đọc được chỉ số Video Encode. Chưa thấy mức giảm hiệu năng ghi hình đáng kể trong phép thử này; FPS game thật, chuyển qua lại desktop và mức sử dụng tài nguyên của toàn app cần được đo riêng. Kết quả này không thay thế bảng so sánh GG cũ.
+
+Khi tạm dừng ghi hình, CPU riêng tiến trình là 0,024% so với 0,022% của một nhân; bộ nhớ riêng là 2,032 so với 2,036 MB (trung vị ba lượt mỗi bản). Phép thử xử lý âm thanh ngoại tuyến (6.000 vòng mỗi trường hợp, ba lượt) đo EQ + surround stereo ở mức 38,5 µs mỗi khối 10 ms cho cả hai bản; EQ + surround 8 kênh là 114,7 so với 114,4 µs. Đây là phép thử riêng từng thành phần, không phải mức idle toàn app hay độ trễ âm thanh thực tế.
 
 ## Cài đặt
 
