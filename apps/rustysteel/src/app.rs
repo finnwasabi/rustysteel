@@ -1826,8 +1826,10 @@ mod tests {
     #[test]
     fn manual_capture_rules_never_turn_on_unpermitted_game_autosaves() {
         for allowed in [false, true] {
-            let mut c = Capture::default();
-            c.games = allowed;
+            let mut c = Capture {
+                games: allowed,
+                ..Default::default()
+            };
             c.auto.enabled = false;
             let first = effective_capture(&c, true);
             let mut told = Some((first.auto.clone(), first.review));

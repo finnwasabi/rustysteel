@@ -367,6 +367,7 @@ mod tests {
         assert!(screen("RustySteel test, nonexistent monitor").0.is_null());
         // Empty explicitly means the primary monitor. A headless CI machine
         // has none, so both calls may return the null handle.
+        // SAFETY: MonitorFromPoint accepts any initialized POINT, including the origin.
         let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
         assert_eq!(screen(""), primary);
     }
