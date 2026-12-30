@@ -1,5 +1,6 @@
 // Settings that have no better place.
-import { recordingActive, setRecordingSource } from './recording.js';
+import { masterRecordingEnabled, recordingActive, setRecordingSource } from './recording.js';
+import { setRecordingEnabled } from './capture-controls.js';
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 import { pick as fits } from './fit.js';
@@ -102,8 +103,8 @@ const recorded = () => dialog('picker', close => {
 
 function draw() {
   if ($('settings').hidden || !state.config || !outputs) return;
-  const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts, source } = state.status, [news, label, act] = updates();
-  const now = JSON.stringify([general, { ...s, master: 0, profiles: 0 }, capture, capture_pid, state.status.capture_problem, source.gg, source.presets, source.copy, source.own, source.channels, news]);
+  const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts, source, manual_desktop_capture: manual } = state.status, [news, label, act] = updates();
+  const now = JSON.stringify([general, { ...s, master: 0, profiles: 0 }, capture, manual, capture_pid, state.status.capture_problem, source.gg, source.presets, source.copy, source.own, source.channels, news]);
   if (now === filled || inUse($('settings'))) return;
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
@@ -163,7 +164,7 @@ function draw() {
       row('Show the volume on screen', 'A small panel over your game for a moment.', toggle('Show the volume on screen', s.overlay, set('sound', 'overlay'))),
       row('Place on screen', 'For the volume and for saved clips.', choose('Place on screen', [['top-left', 'Top left'], ['top', 'Top'], ['top-right', 'Top right'], ['bottom-left', 'Bottom left'], ['bottom', 'Bottom'], ['bottom-right', 'Bottom right']], general.panel || 'bottom', set('general', 'panel')))),
     group('Clips',
-      row('Enable recording', 'Pauses or resumes both recording sources. Clips stay in memory until saved.', toggle('Enable recording', capture.enabled, set('capture', 'enabled'))),
+      row('Enable recording', 'Pauses both automatic sources and ends temporary Desktop Capture. Clips stay in memory until saved.', toggle('Enable recording', masterRecordingEnabled(capture, manual), setRecordingEnabled)),
       row('Record games', 'Capture recognised games. With desktop recording on too, the selected screen is recorded continuously, including Alt+Tab.', toggle('Record games', capture.games, recordSource('games'))),
       row('Recorded programs', 'Switch games off, or add programs that are not recognised.', make('button', { textContent: 'Choose programs', icon: 'game', onclick: recorded })),
       row('Record the desktop', 'With games off, capture the selected screen only outside games. With both on, capture the whole selected screen in one continuous clip. An excluded foreground program resets the buffer.', toggle('Record the desktop', capture.desktop, recordSource('desktop'))),
@@ -183,7 +184,7 @@ function draw() {
     group('Updates',
       row('New versions', news, label ? make('button', { className: state.status.update.ready ? 'main' : '', textContent: label, onclick: act }) : ''),
       row('Look for new versions by itself', 'Asks github.com when the window opens and once a day. Nothing about you is sent.', toggle('Look for new versions by itself', general.updates, set('general', 'updates')))),
-    group('About', row(`RustySteel ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : state.status.capture_problem || 'The recording process is not running', make('button', { textContent: 'Restart recording', disabled: !recordingActive(capture), icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording restart requested'), fail('Not restarted')) })),
+    group('About', row(`RustySteel ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : state.status.capture_problem || 'The recording process is not running', make('button', { textContent: 'Restart recording', disabled: !recordingActive(capture, manual), icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording restart requested'), fail('Not restarted')) })),
       row('Diagnostics', 'View the logs for recording, sound and setup on this PC.', make('button', { textContent: 'Open logs', onclick: () => invoke('open_logs').catch(fail('Logs not opened')) })),
       row('Help and source code', 'RustySteel is free software under the GPL. It has nothing to do with SteelSeries.', make('div', { className: 'side' }, make('button', { textContent: 'Report a problem', onclick: () => invoke('open_site', { site: 'issue' }).catch(fail('Page not opened')) }), make('button', { textContent: 'GitHub', onclick: () => invoke('open_site', { site: 'rustysteel' }).catch(fail('Page not opened')) }))))));
   $('settings').scrollTop = at;

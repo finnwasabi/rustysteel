@@ -215,7 +215,18 @@ fn choose<T>(cfg: &Capture, foreground: Focus<T>, background: impl FnOnce() -> O
 }
 
 pub fn select(cfg: &Capture, profiles: &[Profile]) -> Selection<Game> {
-    choose(cfg, foreground(cfg, profiles), || background(cfg, profiles))
+    let target = choose(cfg, foreground(cfg, profiles), || background(cfg, profiles));
+    // If a specifically chosen screen is disconnected, wait for it. Never
+    // record a different screen just because the user unplugged this one.
+    screen_available(target, || !screen(&cfg.screen).0.is_null())
+}
+
+fn screen_available<T>(target: Selection<T>, connected: impl FnOnce() -> bool) -> Selection<T> {
+    if matches!(target, Selection::Desktop | Selection::Continuous) && !connected() {
+        Selection::Wait
+    } else {
+        target
+    }
 }
 
 /// The desktop source follows focus changes rather than the lifetime of a game.
@@ -328,13 +339,37 @@ pub fn screen(name: &str) -> HMONITOR {
             i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
             GetMonitorInfoW(*m, (&raw mut i).cast()).as_bool() && String::from_utf16_lossy(&i.szDevice).trim_end_matches('\0') == name
         });
-        named.unwrap_or_else(|| MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY))
+        named.unwrap_or_else(|| {
+            if name.is_empty() {
+                MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
+            } else {
+                HMONITOR::default()
+            }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_recording_waits_for_the_chosen_monitor_but_games_are_unaffected() {
+        assert_eq!(screen_available::<u32>(Selection::Continuous, || false), Selection::Wait);
+        assert_eq!(screen_available::<u32>(Selection::Desktop, || false), Selection::Wait);
+        assert_eq!(screen_available::<u32>(Selection::Continuous, || true), Selection::Continuous);
+        assert_eq!(
+            screen_available(Selection::Game(42), || panic!("game doesn't need a selected screen")),
+            Selection::Game(42)
+        );
+        // A name that cannot possibly be a Windows display name must not
+        // resolve to the primary display even on a machine with one.
+        assert!(screen("RustySteel test, nonexistent monitor").0.is_null());
+        // Empty explicitly means the primary monitor. A headless CI machine
+        // has none, so both calls may return the null handle.
+        let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+        assert_eq!(screen(""), primary);
+    }
 
     #[test]
     fn supported_games_need_neither_a_store_folder_nor_an_imported_profile() {
