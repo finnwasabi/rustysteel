@@ -34,17 +34,22 @@ const FILES: [&str; 3] = [INF, "SteelSeries-Sonar-VAD.sys", "SteelSeries-Sonar-V
 
 /// True when the folder holds the whole package
 pub fn kept(dir: &Path) -> bool {
-    FILES.iter().all(|f| dir.join(FOLDER).join(f).is_file())
+    FILES
+        .iter()
+        .all(|f| dir.join(FOLDER).join(f).metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
-/// Copies the package out of the driver store when it is there and differs from the copy. Returns true for a new copy.
+/// Saves a complete driver package once from the driver store. Returns true for a new copy.
 pub fn keep(dir: &Path) -> io::Result<bool> {
-    let Some(from) = store()? else { return Ok(false) };
-    let to = dir.join(FOLDER);
-    let same = |f: &&str| fs::read(from.join(f)).ok().is_some_and(|b| fs::read(to.join(f)).ok() == Some(b));
-    if FILES.iter().all(same) {
+    // Several workers can discover GG at the same time. Keep the first complete
+    // package intact even if GG is removed while another copy is in progress.
+    static COPYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _copying = COPYING.lock().unwrap_or_else(|e| e.into_inner());
+    if kept(dir) {
         return Ok(false);
     }
+    let Some(from) = store()? else { return Ok(false) };
+    let to = dir.join(FOLDER);
     // Finished under another name first, so that a half written copy never takes the place of a good one.
     let fresh = dir.join("driver.new");
     let _ = fs::remove_dir_all(&fresh);
@@ -302,6 +307,11 @@ mod tests {
             fs::write(dir.join(FOLDER).join(f), "x").unwrap();
         }
         assert!(kept(&dir));
+        // A worker must leave this complete copy alone, even if GG disappeared.
+        assert!(!keep(&dir).unwrap());
+        assert!(FILES.iter().all(|f| fs::read(dir.join(FOLDER).join(f)).unwrap() == b"x"));
+        fs::write(dir.join(FOLDER).join(INF), "").unwrap();
+        assert!(!kept(&dir));
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -76,7 +76,11 @@ let warned = '';
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
   const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? [`SteelSeries GG is running too, ${state.status.source.own ? 'and programs may end up on its channels.' : 'so you may hear an echo.'}`, 'Use only one of the two. Right click the icon of GG in the tray and choose Exit.'] : undefined;
-  const none = !state.status.source.channels && !now?.output && missing();
+  const source = state.status.source;
+  if (source.copy || source.gg) localStorage.sonarDriverExpected = '1';
+  // Master-only remains usable on a PC with no virtual driver. Offer recovery
+  // if a known Sonar installation disappeared, even with a physical output.
+  const none = !source.channels && (!now?.output || source.copy || source.gg || source.presets || localStorage.sonarDriverExpected) && missing();
   $('offer').hidden = s.enabled && !trouble && !none;
   const astray = s.enabled && !trouble && !state.config.general.own_default ? now?.astray ?? [] : [];
   $('astray').hidden = !astray.length;

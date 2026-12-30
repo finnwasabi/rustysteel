@@ -1,4 +1,5 @@
 // Clips: what is being recorded, and the library. The editor is in `editor.js`.
+import { recordingActive } from './recording.js';
 import { icon } from './icons.js';
 import { rules } from './auto.js';
 import { play } from './editor.js';
@@ -76,7 +77,7 @@ grid.before(choosing);
 let shown;
 function bar() {
   if (!state.config) return;
-  const c = state.config.capture, game = state.status.game, problem = c.enabled && state.status.capture_problem;
+  const c = state.config.capture, game = recordingActive(c) && state.status.game, problem = recordingActive(c) && state.status.capture_problem;
   const now = JSON.stringify([c, game, state.status.capture_pid, problem]);
   // A popup beside one of these buttons would lose its place, so that waits until it is closed.
   if (now === shown || top.querySelector('[aria-expanded]')) return;
@@ -93,7 +94,7 @@ function bar() {
     null,
     [c.enabled ? 'Turn off recording' : 'Turn on recording', 'power', () => change(c => { c.capture.enabled = !c.capture.enabled; })]]), 'square');
   const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));
-  redraw(top, make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : problem ? 'Recording unavailable' : game ? `Recording ${game}` : c.desktop || !state.status.capture_pid ? 'Starting' : 'Ready, waiting for a game'),
+  redraw(top, make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : !(c.games || c.desktop) ? 'No recording source selected' : problem ? 'Recording unavailable' : game ? `Recording ${game}` : !state.status.capture_pid ? 'Starting' : c.desktop ? 'Ready, waiting for the foreground' : 'Ready, waiting for a game'),
     make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), make('div', { className: 'auto' }, auto, toggle('Auto-clipping', c.auto.enabled, v => change(c => { c.capture.auto.enabled = v; }))), facts, keys, more);
 }
 

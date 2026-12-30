@@ -1048,7 +1048,6 @@ impl App {
 
     fn status(&self) -> Status {
         let sound = lock(&self.sound).status();
-        let plays = sound.as_ref().is_some_and(|s| !s.outputs.is_empty());
         Status {
             version: env!("CARGO_PKG_VERSION").into(),
             uptime_seconds: self.started.elapsed().as_secs(),
@@ -1063,7 +1062,7 @@ impl App {
             profile: lock(&self.playing).as_ref().map(|s| s.game.clone()),
             problem: self.problem.clone(),
             source: Source {
-                channels: plays || crate::sound::channels(),
+                channels: crate::sound::channels(),
                 gg: gg::installed(),
                 gg_starts: gg::starts(),
                 presets: presets::sonar_database().is_file(),
@@ -1416,6 +1415,7 @@ impl App {
                 Request::AddChannel { channel } => done(self.add_channel(channel)),
                 Request::SetDefaults => done(lock(&self.sound).set_defaults()),
                 Request::InstallChannels => done(self.install_channels()),
+                Request::RestoreSonar { .. } if !driver::kept(&self.dir) => done(Err(crate::channels::missing_backup())),
                 Request::RestoreSonar { replace_own } => done(self.other_channels(if replace_own {
                     crate::channels::switch_to_sonar
                 } else {
@@ -1503,7 +1503,7 @@ impl App {
     }
 
     fn capture_should_stop(&self, role: Option<Role>) -> bool {
-        role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !lock(&self.config).capture.enabled)
+        role == Some(Role::Capture) && (self.restart_capture.load(SeqCst) || !lock(&self.config).capture.active())
     }
 
     /// Takes over trims, stars, names and the clip folder from SteelSeries Moments, once. Without it on this PC nothing happens.
@@ -1535,7 +1535,7 @@ impl App {
         named("capture watch", move || {
             let mut delay = Duration::from_millis(500);
             while !self.stopping.load(SeqCst) {
-                if !lock(&self.config).capture.enabled {
+                if !lock(&self.config).capture.active() {
                     std::thread::sleep(TICK * 4);
                     continue;
                 }
