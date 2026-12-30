@@ -2,7 +2,7 @@
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 import { pick as fits } from './fit.js';
-import { apps, farewell, missing, own, unmake, updates, ways, WHY } from './setup.js';
+import { apps, farewell, missing, own, restoreSonar, unmake, updates, ways, WHY } from './setup.js';
 
 let heads, outputs, inputs = [], screens = [], filled;
 export async function show() {
@@ -102,7 +102,7 @@ const recorded = () => dialog('picker', close => {
 function draw() {
   if ($('settings').hidden || !state.config || !outputs) return;
   const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts, source } = state.status, [news, label, act] = updates();
-  const now = JSON.stringify([general, { ...s, master: 0, profiles: 0 }, capture, capture_pid, source.gg, source.presets, news]);
+  const now = JSON.stringify([general, { ...s, master: 0, profiles: 0 }, capture, capture_pid, state.status.capture_problem, source.gg, source.presets, source.copy, source.own, source.channels, news]);
   if (now === filled || inUse($('settings'))) return;
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
@@ -145,6 +145,8 @@ function draw() {
       make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Output devices' }), make('p', { textContent: 'The first one that is connected plays. Switch off devices that you never want to use.' }), order(outputs, 'outputs', 'excluded'))),
       make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: 'Microphones' }), make('p', { textContent: `The first one that is connected is used. Apps hear it as ${source.own ? 'RustySteel' : 'SteelSeries Sonar'} - Microphone, with the effects of the Mic channel.` }), order(inputs, 'inputs', 'excluded_inputs'))),
       row('Skip the microphone effects of Windows', 'Your voice arrives sooner, but the noise that they take out stays in. The Mic channel has its own noise removal.', toggle('Skip the microphone effects of Windows', s.mic_raw, set('sound', 'mic_raw'))),
+      ...source.own ? [] : [row('Microphone compatibility mode', 'Use the Windows mixer if your Sonar microphone crackles. This can add a little delay.', toggle('Microphone compatibility mode', s.mic_compatibility, set('sound', 'mic_compatibility')))],
+      ...source.copy && !source.gg && (source.own || !source.channels) ? [row('Sonar channels', 'Use the saved Sonar driver without reinstalling SteelSeries GG.', make('button', { textContent: 'Restore Sonar', onclick: restoreSonar }))] : [],
       ...source.own ? [row('Sound channels', 'RustySteel made them on this PC. Without them it cannot play your sound.', make('button', { textContent: 'Remove', onclick: unmake }))]
         : source.channels && source.steam ? [row('Sound channels', 'They belong to SteelSeries GG. RustySteel can make its own, and then GG can go.', make('button', { textContent: 'Make own channels', onclick: own }))] : [],
       ...source.gg && source.copy && s.enabled ? [row('SteelSeries GG', 'RustySteel has a copy of its driver, so you can uninstall it. The sound channels go along with it, and one button on the Audio page brings them back.', make('button', { textContent: 'Open installed apps', onclick: apps }))] : [],
@@ -177,7 +179,8 @@ function draw() {
     group('Updates',
       row('New versions', news, label ? make('button', { className: state.status.update.ready ? 'main' : '', textContent: label, onclick: act }) : ''),
       row('Look for new versions by itself', 'Asks github.com once a day. Nothing about you is sent.', toggle('Look for new versions by itself', general.updates, set('general', 'updates')))),
-    group('About', row(`RustySteel ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : 'The recording process is not running', make('button', { textContent: 'Restart recording', icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording starts again'), fail('Not restarted')) })),
+    group('About', row(`RustySteel ${version}`, capture_pid ? `Recording process ${capture_pid}, ${capture_restarts} unexpected restarts` : state.status.capture_problem || 'The recording process is not running', make('button', { textContent: 'Restart recording', disabled: !capture.enabled, icon: 'reset', onclick: () => ask({ type: 'restart_capture' }).then(() => toast('Recording restart requested'), fail('Not restarted')) })),
+      row('Diagnostics', 'View the logs for recording, sound and setup on this PC.', make('button', { textContent: 'Open logs', onclick: () => invoke('open_logs').catch(fail('Logs not opened')) })),
       row('Help and source code', 'RustySteel is free software under the GPL. It has nothing to do with SteelSeries.', make('div', { className: 'side' }, make('button', { textContent: 'Report a problem', onclick: () => invoke('open_site', { site: 'issue' }).catch(fail('Page not opened')) }), make('button', { textContent: 'GitHub', onclick: () => invoke('open_site', { site: 'rustysteel' }).catch(fail('Page not opened')) }))))));
   $('settings').scrollTop = at;
 }

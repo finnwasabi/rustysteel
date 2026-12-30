@@ -25,6 +25,9 @@ use windows::{
 };
 
 const INSTALLER: &str = "https://steelseries.com/gg/downloads/gg/latest/windows";
+/// The official redirect target verified for this release. Some networks refuse the
+/// redirector. Keep the installer on the publisher's CDN and verify either download.
+const CDN: &str = "https://engine.steelseriescdn.com/SteelSeriesGG126.0.0Setup.exe";
 /// SteelSeries belongs to GN, and signs with that name today.
 const MAKERS: [&str; 2] = ["GN Hearing A/S", "SteelSeries ApS"];
 /// It has 422 MB now.
@@ -110,13 +113,26 @@ fn place() -> PathBuf {
 }
 
 /// Downloads the installer and starts it. One that is here already, because the user has said no to Windows, is used again.
-pub fn get(progress: impl FnMut(u64, u64) -> bool) -> io::Result<()> {
+pub fn get(mut progress: impl FnMut(u64, u64) -> bool) -> io::Result<()> {
     let to = place();
     if !to.is_file() {
         fs::create_dir_all(to.parent().unwrap_or(&to))?;
-        web::save(INSTALLER, &to, LARGEST, progress)?;
+        download([INSTALLER, CDN], &to, &mut progress)?;
     }
     start()
+}
+
+fn download(urls: [&str; 2], to: &Path, progress: &mut impl FnMut(u64, u64) -> bool) -> io::Result<()> {
+    let [latest, direct] = urls;
+    match web::save(latest, to, LARGEST, &mut *progress) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+        Err(e) => log!("GG download: {e}. Trying the SteelSeries CDN"),
+    }
+    if !progress(0, 0) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+    }
+    web::save(direct, to, LARGEST, progress)
 }
 
 /// Looks who made the installer, and starts it. Windows asks the user for the rights that it needs.
@@ -184,6 +200,49 @@ mod tests {
         let to = std::env::temp_dir().join(format!("rustysteel-gg-{}.exe", std::process::id()));
         web::save(INSTALLER, &to, LARGEST, |_, _| true).unwrap();
         let who = signer(&to, &hold(&to).unwrap()).unwrap();
+        fs::remove_file(to).unwrap();
+        assert!(MAKERS.contains(&who.as_str()), "{who}");
+    }
+
+    #[test]
+    fn a_refused_download_retries_once_and_stop_cancels_it() {
+        let at = web::tests::serve(vec![("/cdn", vec![7; 1024])], 4);
+        let urls = [format!("{at}/refused"), format!("{at}/cdn")];
+        let urls = urls.each_ref().map(String::as_str);
+        let to = std::env::temp_dir().join(format!("rustysteel-retry-{}", std::process::id()));
+        let mut calls = vec![];
+        download(urls, &to, &mut |done, all| {
+            calls.push((done, all));
+            true
+        })
+        .unwrap();
+        assert_eq!(calls.first(), Some(&(0, 0)));
+        assert_eq!(calls.last(), Some(&(1024, 1024)));
+        assert_eq!(fs::read(&to).unwrap(), vec![7; 1024]);
+        assert!(signer(&to, &hold(&to).unwrap()).is_err());
+        fs::remove_file(&to).unwrap();
+        for pair in [urls, [urls[1], urls[0]]] {
+            let err = download(pair, &to, &mut |_, _| false).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert!(!to.exists());
+        }
+    }
+
+    /// Exercise the actual CDN with a refused first request. Never run the installer.
+    #[test]
+    #[ignore]
+    fn the_real_cdn_installer_is_accepted_after_a_403() {
+        let at = web::tests::serve(vec![], 1);
+        let to = std::env::temp_dir().join(format!("rustysteel-cdn-{}.exe", std::process::id()));
+        let mut reset = false;
+        download([&format!("{at}/refused"), CDN], &to, &mut |done, _| {
+            reset |= done == 0;
+            true
+        })
+        .unwrap();
+        assert!(reset);
+        let who = signer(&to, &hold(&to).unwrap()).unwrap();
+        println!("Verified {} bytes from {who}", fs::metadata(&to).unwrap().len());
         fs::remove_file(to).unwrap();
         assert!(MAKERS.contains(&who.as_str()), "{who}");
     }

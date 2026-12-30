@@ -41,6 +41,16 @@ fn time_to_stop(c: &config::Capture) -> Duration {
     Duration::from_secs(8 + c.clip_seconds as u64 / 20)
 }
 const MAX_DELAY: Duration = Duration::from_secs(30);
+
+/// Windows can report a security block once and only a missing file on later
+/// attempts. Keep that first diagnosis until the user requests a restart.
+fn capture_failure(error: &std::io::Error) -> (String, bool) {
+    match error.raw_os_error() {
+        Some(code @ (225 | 226)) => (format!("Windows blocked rustysteel-capture.exe (error {code}). Check Protection history in Windows Security or your antivirus report. Keep protection on."), true),
+        Some(2 | 3) => ("rustysteel-capture.exe is missing. Check your antivirus history and verify the installation before retrying.".into(), true),
+        _ => (format!("Could not start the recorder. {error}"), false),
+    }
+}
 /// Before a volume that could not be saved is tried again
 const AGAIN: Duration = Duration::from_secs(60);
 /// Between two looks for a new version, and after one that failed or was put off
@@ -64,6 +74,8 @@ pub struct App {
     restart_capture: AtomicBool,
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
+    capture_problem: Mutex<Option<String>>,
+    retry_capture: AtomicBool,
     save_clip: AtomicBool,
     /// Goes up with every change of the settings, under their lock. The volume of everything does not count.
     revision: AtomicU64,
@@ -97,6 +109,7 @@ pub struct App {
     leaving: AtomicBool,
     /// How far SteelSeries GG has come, see `get_gg`
     source: Mutex<Source>,
+    changing_channels: Mutex<()>,
     stop_gg: AtomicBool,
     update: Mutex<Update>,
     ready: Mutex<Option<update::Ready>>,
@@ -177,6 +190,7 @@ impl App {
             rescue: Mutex::default(),
             leaving: AtomicBool::new(false),
             source: Mutex::default(),
+            changing_channels: Mutex::default(),
             stop_gg: AtomicBool::new(false),
             update: Mutex::default(),
             ready: Mutex::default(),
@@ -192,6 +206,8 @@ impl App {
             restart_capture: AtomicBool::new(false),
             capture_pid: AtomicU32::new(0),
             capture_restarts: AtomicU32::new(0),
+            capture_problem: Mutex::default(),
+            retry_capture: AtomicBool::new(false),
             save_clip: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             free_keys: Mutex::default(),
@@ -603,6 +619,10 @@ impl App {
 
     /// The channels change while nobody plays them, so that everything of the old ones is given back first.
     fn other_channels(&self, change: fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+        let _changing = self
+            .changing_channels
+            .try_lock()
+            .map_err(|_| std::io::Error::other("Sound setup is already running"))?;
         let levels = {
             let mut sound = lock(&self.sound);
             let levels = sound.levels();
@@ -986,6 +1006,7 @@ impl App {
             uptime_seconds: self.started.elapsed().as_secs(),
             capture_pid: Some(self.capture_pid.load(SeqCst)).filter(|p| *p != 0),
             capture_restarts: self.capture_restarts.load(SeqCst),
+            capture_problem: lock(&self.capture_problem).clone(),
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             review: lock(&self.review).clone(),
@@ -1241,6 +1262,7 @@ impl App {
                     Response::Ok
                 }
                 Request::RestartCapture => {
+                    self.retry_capture.store(true, SeqCst);
                     self.restart_capture();
                     Response::Ok
                 }
@@ -1347,6 +1369,11 @@ impl App {
                 Request::AddChannel { channel } => done(self.add_channel(channel)),
                 Request::SetDefaults => done(lock(&self.sound).set_defaults()),
                 Request::InstallChannels => done(self.install_channels()),
+                Request::RestoreSonar { replace_own } => done(self.other_channels(if replace_own {
+                    crate::channels::switch_to_sonar
+                } else {
+                    crate::channels::restore
+                })),
                 Request::RemoveChannels => done(self.other_channels(crate::channels::remove)),
                 Request::TestSpeakers { channel } => done(self.test_speakers(channel)),
                 Request::Audition { head } => done(self.audition(head.as_deref())),
@@ -1466,8 +1493,12 @@ impl App {
                     continue;
                 }
                 self.restart_capture.store(false, SeqCst);
+                self.retry_capture.store(false, SeqCst);
                 let born = Instant::now();
-                let result = self.start("rustysteel-capture.exe").map(|c| self.watch(c));
+                let result = self.start("rustysteel-capture.exe").map(|c| {
+                    *lock(&self.capture_problem) = None;
+                    self.watch(c)
+                });
                 self.capture_pid.store(0, SeqCst);
                 *lock(&self.game) = None;
                 self.save_clip.store(false, SeqCst);
@@ -1477,7 +1508,17 @@ impl App {
                         continue;
                     }
                     Ok(false) => log!("capture died"),
-                    Err(e) => log!("capture did not start: {e}"),
+                    Err(e) => {
+                        log!("capture did not start: {e}");
+                        let (message, pause) = capture_failure(&e);
+                        *lock(&self.capture_problem) = Some(message);
+                        if pause {
+                            while !self.stopping.load(SeqCst) && !self.retry_capture.load(SeqCst) {
+                                std::thread::sleep(TICK * 4);
+                            }
+                            continue;
+                        }
+                    }
                 }
                 self.capture_restarts.fetch_add(1, SeqCst);
                 if born.elapsed() > Duration::from_secs(60) {
@@ -1519,6 +1560,16 @@ impl App {
 mod tests {
     use super::*;
     use config::Capture;
+
+    #[test]
+    fn blocked_or_missing_recorder_waits_for_manual_restart() {
+        for code in [225, 226, 2, 3, 32] {
+            let (message, pause) = capture_failure(&std::io::Error::from_raw_os_error(code));
+            assert_eq!(pause, code != 32);
+            assert_eq!(message.contains("Windows blocked"), matches!(code, 225 | 226));
+            assert_eq!(message.contains("missing"), matches!(code, 2 | 3));
+        }
+    }
 
     #[test]
     fn two_programs_are_news_only_once() {

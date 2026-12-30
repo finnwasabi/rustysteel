@@ -67,7 +67,7 @@ pub fn is_game(path: &str, in_front: bool, cfg: &Capture, profiles: &[Profile]) 
     }
     let low = path.to_lowercase();
     let by_folder = FOLDERS.iter().any(|f| low.contains(f)) && !NOT_GAMES.iter().any(|f| low.contains(f));
-    in_front && (by_folder || profiles.iter().any(|p| p.owns(path)))
+    in_front && (crate::events::Title::of(exe).is_some() || by_folder || profiles.iter().any(|p| p.owns(path)))
 }
 
 /// `VALORANT-Win64-Shipping.exe` becomes `VALORANT`.
@@ -163,6 +163,23 @@ pub fn screen(name: &str) -> HMONITOR {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supported_games_need_neither_a_store_folder_nor_an_imported_profile() {
+        let mut cfg = Capture::default();
+        for name in [
+            r"D:\Games\Custom\VALORANT-Win64-Shipping.exe",
+            "valorant-win64-shipping.EXE",
+            "League of Legends.exe",
+        ] {
+            assert!(is_game(name, true, &cfg, &[]));
+            assert!(!is_game(name, false, &cfg, &[]));
+        }
+        assert!(!is_game(r"D:\Games\VALORANT.exe", true, &cfg, &[]));
+        assert!(!is_game("Other-Win64-Shipping.exe", true, &cfg, &[]));
+        cfg.ignored_games.push("VALORANT-Win64-Shipping.exe".into());
+        assert!(!is_game("valorant-win64-shipping.exe", true, &cfg, &[]));
+    }
 
     #[test]
     fn folders_decide() {

@@ -100,6 +100,11 @@ fn open_folder(folder: &str) -> Result<(), String> {
     text(library::open_folder(folder))
 }
 
+#[tauri::command(async)]
+fn open_logs() -> Result<(), String> {
+    text(library::open_folder(&data_dir().join("logs").to_string_lossy()))
+}
+
 /// Windows' name of each screen, with its size and whether it is the main one
 #[tauri::command]
 fn screens(window: WebviewWindow) -> Vec<(String, u32, u32, bool)> {
@@ -461,6 +466,7 @@ fn main() {
             reveal_clip,
             check_folder,
             open_folder,
+            open_logs,
             program_icon,
             clip_tracks,
             clip_loudness,

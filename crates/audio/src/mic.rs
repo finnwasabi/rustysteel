@@ -62,6 +62,27 @@ const PIECES: [Duration; 3] = [Duration::from_millis(3), Duration::from_millis(5
 /// So many pieces that came too late within `CALM` are too many.
 const TOO_LATE: u32 = 3;
 const CALM: Duration = Duration::from_secs(20);
+
+/// Several late writes or empty queues within one window justify a longer period.
+/// After the last exclusive period, stay shared across short breaks between calls.
+struct Misses {
+    since: Instant,
+    count: u32,
+}
+
+impl Misses {
+    fn new(since: Instant) -> Self {
+        Self { since, count: 0 }
+    }
+
+    fn missed(&mut self, now: Instant, pace: usize) -> Option<usize> {
+        if now.duration_since(self.since) > CALM {
+            *self = Self::new(now);
+        }
+        self.count += 1;
+        (self.count >= TOO_LATE && pace < PIECES.len()).then_some(pace + 1)
+    }
+}
 /// Longest test recording in seconds
 const TAPE: usize = 10;
 /// Frames queued for hearing yourself
@@ -104,6 +125,7 @@ struct Shared {
     listen: AtomicBool,
     /// Go past the effects that Windows and the maker of the microphone put on it
     raw: AtomicBool,
+    compatibility: AtomicBool,
     /// f32 bits: what the slider of the virtual microphone does to the sound, see `Volume`
     gain: AtomicU32,
     /// An app records
@@ -138,7 +160,12 @@ pub struct Mic {
 impl Mic {
     /// `outputs` are for the tests.
     pub fn start(plan: Plan, inputs: Choice, outputs: Choice) -> Self {
+        Self::start_with_mode(plan, inputs, outputs, false)
+    }
+
+    pub fn start_with_mode(plan: Plan, inputs: Choice, outputs: Choice, compatibility: bool) -> Self {
         let shared = Arc::new(Shared {
+            compatibility: AtomicBool::new(compatibility),
             plan: Mutex::new(Some(plan)),
             inputs: Mutex::new(inputs),
             outputs: Mutex::new(outputs),
@@ -180,6 +207,13 @@ impl Mic {
     pub fn raw(&self, on: bool) {
         self.shared.raw.store(on, Relaxed);
         self.wake();
+    }
+
+    pub fn compatibility(&self, on: bool) {
+        if self.shared.compatibility.swap(on, Relaxed) != on {
+            self.shared.pace.store(0, Relaxed);
+            self.wake();
+        }
     }
 
     /// Hear yourself, on the output device.
@@ -278,12 +312,13 @@ impl Drop for Mic {
 struct Setup {
     input: Device,
     /// Render end of the virtual microphone
-    wire: String,
+    wire: Device,
     /// Where to hear yourself
     monitor: Option<String>,
     /// Output device whose sound is to be taken out of the voice
     echo: Option<String>,
     raw: bool,
+    compatibility: bool,
 }
 
 impl Setup {
@@ -291,15 +326,15 @@ impl Setup {
     /// the devices change: it also tells when an app starts to record.
     fn find(shared: &Shared, known: &mut Option<Programs>) -> std::result::Result<Option<Self>, String> {
         let text = |e: windows::core::Error| e.to_string();
-        let ends = |all: &[Device]| all.iter().find(|d| d.part() == Some(PART)).map(|d| d.id.clone());
+        let ends = |all: &[Device]| all.iter().find(|d| d.part() == Some(PART)).cloned();
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
         let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);
         let programs = match known {
             Some(k) => k,
             None => {
-                let id = ends(&device::inputs().map_err(text)?).ok_or("the virtual microphone is not there")?;
-                known.insert(Programs::watched(&id).map_err(text)?)
+                let input = ends(&device::inputs().map_err(text)?).ok_or("the virtual microphone is not there")?;
+                known.insert(Programs::watched(&input.id).map_err(text)?)
             }
         };
         // An error means that it has gone, so look for it again next time.
@@ -319,7 +354,7 @@ impl Setup {
         let outputs = device::list().map_err(text)?;
         let wire = ends(&outputs).ok_or("the virtual microphone is not there")?;
         let other = |(pid, _): &(u32, bool)| device::program(*pid).is_some_and(|p| p.eq_ignore_ascii_case(OTHER));
-        if !shared.beside.load(Relaxed) && device::sessions(&wire).map_err(text)?.iter().any(other) {
+        if !shared.beside.load(Relaxed) && device::sessions(&wire.id).map_err(text)?.iter().any(other) {
             return Err("SteelSeries GG is still running the microphone".into());
         }
         let input = device::pick(&inputs, &lock(&shared.inputs)).ok_or("no microphone found")?.clone();
@@ -332,6 +367,7 @@ impl Setup {
             echo: output.filter(|_| echo),
             // Windows takes out the echo with one of those effects.
             raw: shared.raw.load(Relaxed) && !echo,
+            compatibility: shared.compatibility.load(Relaxed),
         }))
     }
 }
@@ -380,7 +416,7 @@ fn supervise(shared: &Arc<Shared>) {
         let ended = session.as_ref().is_some_and(|(_, t)| t.is_finished());
         // Before the session starts, or somebody who has muted it would be heard for a moment.
         if let Some(wire) = wanted.as_ref().or(session.as_ref().map(|(s, _)| s)).map(|s| &s.wire) {
-            match volume.read(wire) {
+            match volume.read(&wire.id) {
                 Ok(gain) => shared.gain.store(gain.to_bits(), Relaxed),
                 Err(e) => {
                     volume = Volume::default();
@@ -420,7 +456,10 @@ fn supervise(shared: &Arc<Shared>) {
                     // Nobody listened to what is still in there. A sound that plays goes on when only the settings are new.
                     shared.board.clear();
                     // Perhaps the PC has more time now.
-                    shared.pace.store(shared.pace.load(Relaxed).saturating_sub(1), Relaxed);
+                    let pace = shared.pace.load(Relaxed);
+                    if pace < PIECES.len() {
+                        shared.pace.store(pace.saturating_sub(1), Relaxed);
+                    }
                 }
                 *lock(&shared.input) = Some(setup.input.id.clone());
                 let (s, now) = (shared.clone(), setup.clone());
@@ -584,7 +623,8 @@ impl Player {
     /// `real` is for a device that somebody hears, see `started`.
     fn new(id: &str, flags: u32, real: bool) -> Result<Self> {
         // One that is silent now counts too: a stream with a short period next to it would freeze the volume of the device.
-        let alone = device::sessions(id).is_ok_and(|s| s.is_empty());
+        // The shared virtual microphone uses the default period returned by GetDevicePeriod below.
+        let alone = real && device::sessions(id).is_ok_and(|s| s.is_empty());
         let fits = |f: &WAVEFORMATEX| alone && f.nSamplesPerSec == RATE && f.wBitsPerSample == 32;
         let (c, channels) = match started(id, real, |c| quick(c, flags, fits)) {
             Ok((c, Some(n))) => (c, n),
@@ -737,14 +777,21 @@ struct Wire {
 }
 
 impl Wire {
+    // Steam can accept a packed 24-bit stream yet produce noise on its 16-bit capture
+    // endpoint. Keep it on the shared mixer, including when measuring latency.
+    fn exclusive(wire: &Device, pace: usize, compatibility: bool) -> Option<Duration> {
+        PIECES.get(pace).copied().filter(|_| wire.is_sonar() && !compatibility)
+    }
+
     fn open(shared: &Shared, setup: &Setup, event: &Event) -> Result<Self> {
         // Whoever plays there now would be thrown out. What this app played there a moment ago may still be on the list.
         let me = std::process::id();
-        let free = || device::sessions(&setup.wire).is_ok_and(|s| !s.iter().any(|(pid, active)| *active && *pid != me));
-        let ours = PIECES.get(shared.pace.load(Relaxed)).filter(|_| shared.beside.load(Relaxed) || free());
-        let player = match ours.and_then(|p| Player::alone(&setup.wire, *p).ok()) {
+        let id = &setup.wire.id;
+        let free = || device::sessions(id).is_ok_and(|s| !s.iter().any(|(pid, active)| *active && *pid != me));
+        let ours = Self::exclusive(&setup.wire, shared.pace.load(Relaxed), setup.compatibility).filter(|_| shared.beside.load(Relaxed) || free());
+        let player = match ours.and_then(|p| Player::alone(id, p).ok()) {
             Some(p) => p,
-            None => Player::new(&setup.wire, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, false)?,
+            None => Player::new(id, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, false)?,
         };
         // SAFETY: the client is initialised, and the event lives as long as its user, see `run`.
         let usual = unsafe {
@@ -809,7 +856,8 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let mut margin = MARGIN;
     let mut dry = 0;
     let mut gain = f32::from_bits(shared.gain.load(Relaxed));
-    let (mut before, mut missed, mut since) = (Instant::now(), 0, Instant::now());
+    let mut before = Instant::now();
+    let mut misses = Misses::new(before);
     while !shared.reopen.load(Relaxed) {
         // SAFETY: the event is open. It comes when Windows has just taken a piece, so the next one is due in `period`.
         if unsafe { WaitForSingleObject(event.0, 500) } != WAIT_OBJECT_0 {
@@ -847,15 +895,17 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         }
         wire.write(&piece[..free])?;
         // Two pieces are on the way at any time. So this one was too late when two have gone since the wake-up before.
-        if wire.alone && std::mem::replace(&mut before, woke).elapsed() > period * 2 {
-            if since.elapsed() > CALM {
-                (missed, since) = (0, woke);
-            }
-            missed += 1;
-            shared.gaps.fetch_add(1, Relaxed);
-            if missed == TOO_LATE && shared.pace.load(Relaxed) + 1 < PIECES.len() {
-                log!("microphone: this PC is too busy for pieces of {} ms", period.as_millis());
-                shared.pace.fetch_add(1, Relaxed);
+        let late = wire.alone && std::mem::replace(&mut before, woke).elapsed() > period * 2;
+        let missing = out.line.dry - dry;
+        dry = out.line.dry;
+        shared.gaps.fetch_add(missing + u32::from(late), Relaxed);
+        if wire.alone && (late || missing > 0) {
+            if let Some(next) = misses.missed(woke, shared.pace.load(Relaxed)) {
+                match PIECES.get(next) {
+                    Some(piece) => log!("microphone: repeated gaps at {} ms, trying {} ms", period.as_millis(), piece.as_millis()),
+                    None => log!("microphone: repeated gaps at {} ms, switching to the shared mixer", period.as_millis()),
+                }
+                shared.pace.store(next, Relaxed);
                 shared.rewire.store(true, Relaxed);
             }
         }
@@ -864,15 +914,14 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
             Wire { player: wire, period, size } = Wire::open(shared, setup, &event)?;
             wire.start()?;
             piece.resize(size.max(LEAD), 0.0);
-            (before, missed) = (Instant::now(), 0);
+            before = Instant::now();
+            misses = Misses::new(before);
             continue;
         }
         if woke.elapsed() + Duration::from_micros(300) > period {
             shared.late.fetch_add(1, Relaxed);
             margin = (margin + MARGIN / 5).min(MOST_MARGIN);
         }
-        shared.gaps.fetch_add(out.line.dry - dry, Relaxed);
-        dry = out.line.dry;
         if let Some((p, line)) = &mut out.monitor {
             let free = LEAD.min(p.size).saturating_sub(p.queued()?);
             line.take(&mut piece[..free], 0);
@@ -913,6 +962,39 @@ fn play(shared: &Shared) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_microphone_stays_shared_at_every_pace() {
+        let wire = |name: &str, adapter: &str| Device {
+            id: String::new(),
+            name: name.into(),
+            adapter: adapter.into(),
+        };
+        let steam = wire("RustySteel - Microphone", "2- Steam Streaming Microphone");
+        let sonar = wire("SteelSeries Sonar - Microphone", "SteelSeries Sonar Virtual Audio Device");
+        for (pace, piece) in PIECES.into_iter().enumerate() {
+            assert_eq!(Wire::exclusive(&steam, pace, false), None);
+            assert_eq!(Wire::exclusive(&sonar, pace, true), None);
+            assert_eq!(Wire::exclusive(&sonar, pace, false), Some(piece));
+        }
+        assert_eq!(Wire::exclusive(&sonar, PIECES.len(), false), None);
+    }
+
+    #[test]
+    fn repeated_losses_reach_shared_mode_but_isolated_losses_do_not() {
+        let start = Instant::now();
+        let later = start + CALM + Duration::from_millis(1);
+        for pace in 0..=PIECES.len() {
+            let mut misses = Misses::new(start);
+            for _ in 1..TOO_LATE {
+                assert_eq!(misses.missed(start, pace), None);
+            }
+            for _ in 1..TOO_LATE {
+                assert_eq!(misses.missed(later, pace), None);
+            }
+            assert_eq!(misses.missed(later, pace), (pace < PIECES.len()).then_some(pace + 1));
+        }
+    }
 
     #[test]
     fn a_muted_microphone_is_silent() {

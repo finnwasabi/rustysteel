@@ -9,6 +9,46 @@ if (module.registerHooks) module.registerHooks(hooks);
 else module.register('./hooks.mjs', import.meta.url);
 const { T, restart, state } = await import('./host.mjs');
 
+test('a GG download failure opens the official website on request and keeps Steam available', async () => {
+  restart();
+  const setup = await import('../web/setup.js');
+  state.status.source = { problem: 'the server answered 403', steam: true };
+  const offer = setup.missing();
+  assert.match(offer.title, /403/);
+  assert.equal(offer.label, 'Open GG website');
+  assert.equal(T.commands.length, 0);
+  await offer.action();
+  assert.deepEqual(T.commands, [['open_site', { site: 'gg' }]]);
+  assert.equal(localStorage.presetsWanted, 1);
+  await offer.instead();
+  assert.ok(T.buttons.some(b => b.textContent === 'Set up channels'));
+  assert.equal(T.requests.length, 0);
+  await T.buttons.find(b => b.textContent === 'Retry download').onclick();
+  assert.deepEqual(T.requests, [{ type: 'get_gg' }]);
+  state.status.source.fetching = 0;
+  assert.equal(setup.missing().label, 'Stop');
+});
+
+test('restore is explicit even with Steam installed, and replacement requires confirmation', async () => {
+  restart();
+  const setup = await import('../web/setup.js');
+  state.config.sound.enabled = true;
+  state.status.source = { copy: true, steam: true, own: false };
+  const offer = setup.missing();
+  assert.equal(offer.label, 'Restore Sonar');
+  await offer.action();
+  assert.deepEqual(T.requests.pop(), { type: 'restore_sonar', replace_own: false });
+  await offer.instead();
+  assert.deepEqual(T.requests.pop(), { type: 'install_channels' });
+  state.status.source.own = true;
+  T.confirm = false;
+  await setup.restoreSonar();
+  assert.equal(T.requests.length, 0);
+  T.confirm = true;
+  await setup.restoreSonar();
+  assert.deepEqual(T.requests.pop(), { type: 'restore_sonar', replace_own: true });
+});
+
 const TRIES = 3; // as in sonar.js
 let fresh = 0;
 /// A new copy of sonar.js, so that no test sees what an earlier one left

@@ -79,7 +79,7 @@ GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for
 | Has neither SteelSeries GG nor Steam | Shows both ways next to each other. **SteelSeries GG** is the recommended one, because it brings over 400 presets: RustySteel downloads it from its maker, starts the installer, and takes the driver and the presets by itself. You need not set up anything in GG. **Steam** works as well, without those presets: install it, wait for its sign-in window, and the driver is there. You need no account |
 | Has Steam, never had SteelSeries GG | The same choice, and here Steam is the quickest: **Set up channels**, Windows asks once, done |
 | Uses SteelSeries GG | Copies your presets by itself. You press **Switch to RustySteel** when you are ready. Only one of the two can handle your sound, so RustySteel asks you to quit GG, starts with Windows itself, and then lets you choose: keep GG, and switch off its start with Windows, or uninstall it. You can go back at any time |
-| SteelSeries GG was uninstalled | Its uninstaller takes the sound channels along. RustySteel has a copy of the driver, and **Set up channels** brings them back. Your presets and volumes are still there |
+| SteelSeries GG was uninstalled | Choose **Restore Sonar** on the Audio page to use the saved driver, even with Steam installed. If you already use RustySteel channels, switch back under **Settings > Sound** |
 | Only for recording | Nothing more is needed. Recording, editing and saving clips work right away |
 
 <details>
@@ -219,7 +219,7 @@ Nói cho công bằng: GG còn lo đèn, chuột, bàn phím, tai nghe, những 
 | Chưa có cả SteelSeries GG lẫn Steam | Đưa ra hai cách cho bạn chọn. Nên chọn **SteelSeries GG** vì được thêm hơn 400 preset: RustySteel tải từ trang của hãng, mở bộ cài, rồi tự lấy driver và preset. Bạn không phải chỉnh gì trong GG. Chọn **Steam** cũng được, chỉ là không có mớ preset đó: cài xong, đợi cửa sổ đăng nhập hiện lên là đã có driver, khỏi cần tài khoản |
 | Có Steam, chưa cài SteelSeries GG bao giờ | Vẫn hai lựa chọn trên, nhưng lúc này Steam nhanh nhất: bấm **Set up channels**, Windows hỏi quyền một lần, xong |
 | Đang dùng SteelSeries GG | Tự chép preset của bạn sang. Khi nào sẵn sàng thì bấm **Switch to RustySteel**. Mỗi lúc chỉ một app lo được phần tiếng, nên RustySteel sẽ nhắc bạn thoát GG và tự chạy cùng Windows. Sau đó tuỳ bạn: giữ GG lại và tắt tự khởi động của nó, hoặc gỡ luôn. Đổi ý lúc nào cũng quay lại được |
-| Đã gỡ SteelSeries GG | GG bị gỡ thì các kênh âm thanh cũng mất theo. RustySteel còn giữ một bản driver, bấm **Set up channels** là có lại. Preset và âm lượng của bạn vẫn còn nguyên |
+| Đã gỡ SteelSeries GG | Bấm **Restore Sonar** ở trang Audio để dùng lại driver đã lưu, kể cả khi máy có Steam. Nếu đang dùng các kênh RustySteel, chuyển lại trong **Settings > Sound** |
 | Chỉ cần quay game | Khỏi cài thêm gì. Quay, cắt, lưu clip được ngay |
 
 <details>

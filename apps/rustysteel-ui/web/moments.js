@@ -66,6 +66,8 @@ const day = (d, short, full) => {
 
 $('moments').append(make('div', { className: 'capture' }), make('div', { className: 'lib' }), make('div', { className: 'clips' }));
 const [top, head, grid] = $('moments').children;
+const captureWarning = make('div', { className: 'notice bad', role: 'alert', hidden: true });
+top.after(captureWarning);
 const choosing = make('div', { className: 'choosing', hidden: true });
 grid.before(choosing);
 
@@ -74,10 +76,14 @@ grid.before(choosing);
 let shown;
 function bar() {
   if (!state.config) return;
-  const c = state.config.capture, game = state.status.game, now = JSON.stringify([c, game, state.status.capture_pid]);
+  const c = state.config.capture, game = state.status.game, problem = c.enabled && state.status.capture_problem;
+  const now = JSON.stringify([c, game, state.status.capture_pid, problem]);
   // A popup beside one of these buttons would lose its place, so that waits until it is closed.
   if (now === shown || top.querySelector('[aria-expanded]')) return;
   shown = now;
+  captureWarning.hidden = !problem;
+  if (problem) redraw(captureWarning, make('p', { textContent: problem }),
+    make('button', { textContent: 'Open logs', onclick: () => invoke('open_logs').catch(fail('Logs not opened')) }));
   const facts = make('button', { className: 'facts', ariaLabel: 'Clip settings', onclick: () => clipSettings(facts) }, ...[clock(c.clip_seconds), `${c.height}p`, `${c.fps} fps`, `${c.bitrate_kbps / 1000} Mbit/s`].map(t => text('', t)));
   const keys = make('button', { icon: 'clip', ariaLabel: `Key that saves a clip: ${c.save_hotkey || 'none'}`, onclick: () => popover(keys, 'wide', make('h2', { textContent: 'Save a clip' }),
     make('label', { className: 'stack' }, text('dim', 'Key'), hotkey('Key that saves a clip', () => state.config.capture.save_hotkey, (c, v) => { c.capture.save_hotkey = v; })), make('p', { className: 'dim', textContent: 'Click the field, then press the keys.' })) }, keycaps(c.save_hotkey));
@@ -87,7 +93,7 @@ function bar() {
     null,
     [c.enabled ? 'Turn off recording' : 'Turn on recording', 'power', () => change(c => { c.capture.enabled = !c.capture.enabled; })]]), 'square');
   const auto = make('button', { ariaLabel: 'Auto-clipping rules', onclick: () => rules(auto) }, 'Auto-clipping', icon('down'));
-  redraw(top, make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : game ? `Recording ${game}` : c.desktop ? 'Starting' : 'Ready, waiting for a game'),
+  redraw(top, make('div', {}, make('i', { className: game ? 'dot on' : 'dot' }), text('cut', !c.enabled ? 'Recording is off' : problem ? 'Recording unavailable' : game ? `Recording ${game}` : c.desktop || !state.status.capture_pid ? 'Starting' : 'Ready, waiting for a game'),
     make('button', { className: game ? 'main' : '', textContent: 'Save clip', disabled: !game, onclick: () => ask({ type: 'save_clip' }).catch(fail('Clip not saved')) })), make('div', { className: 'auto' }, auto, toggle('Auto-clipping', c.auto.enabled, v => change(c => { c.capture.auto.enabled = v; }))), facts, keys, more);
 }
 

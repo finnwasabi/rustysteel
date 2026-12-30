@@ -277,6 +277,8 @@ pub struct Sound {
     pub mic_boost: f64,
     /// Go past the effects that Windows and the maker put on the microphone
     pub mic_raw: bool,
+    /// Always use the shared Windows mixer for the virtual microphone.
+    pub mic_compatibility: bool,
     pub voice: Voice,
     pub studio: Studio,
     /// Microphones by device id, best first, like `outputs`
@@ -343,6 +345,7 @@ impl Default for Sound {
             mic: Channel::default(),
             mic_boost: 0.0,
             mic_raw: false,
+            mic_compatibility: false,
             voice: Voice::default(),
             studio: Studio::default(),
             inputs: vec![],

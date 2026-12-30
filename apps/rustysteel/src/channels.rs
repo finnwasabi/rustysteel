@@ -24,6 +24,7 @@ const MAKE: &str = "make";
 const UNMAKE: &str = "unmake";
 /// Sonar's driver, from the copy that this program keeps
 const INSTALL: &str = "install";
+const SWITCH: &str = "switch-sonar";
 /// Asks whether Sonar's channels are here without SteelSeries GG, so that nobody else would take them away. Needs no rights.
 const ORPHANS: &str = "orphans";
 /// Longest time for Windows to install the driver, and for the user to say yes
@@ -34,11 +35,7 @@ pub fn run(what: &str, dir: PathBuf) -> i32 {
     let result = match what {
         MAKE => cables::install(),
         UNMAKE => cables::remove(),
-        INSTALL => driver::install(&dir).inspect(|_| {
-            if let Err(e) = inherit(&dir) {
-                log!("driver: effects of other programs: {e}");
-            }
-        }),
+        INSTALL | SWITCH => restore_driver(&dir, what == SWITCH),
         ORPHANS if driver::installed() && !crate::gg::installed() => return 0,
         ORPHANS => return 1,
         "remove" => driver::remove().map_err(Into::into),
@@ -61,13 +58,21 @@ pub fn install(dir: &Path) -> io::Result<()> {
     if cables::possible() {
         return run_as_administrator(MAKE, dir);
     }
+    restore(dir)
+}
+
+pub fn restore(dir: &Path) -> io::Result<()> {
     if !driver::kept(dir) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "The channels need the sound drivers that Steam brings along. Install Steam, and try again.",
+            "The saved Sonar driver is missing. Install SteelSeries GG or set up channels with Steam.",
         ));
     }
     run_as_administrator(INSTALL, dir)
+}
+
+pub fn switch_to_sonar(dir: &Path) -> io::Result<()> {
+    run_as_administrator(SWITCH, dir)
 }
 
 /// Takes our own channels away.
@@ -105,9 +110,9 @@ fn run_as_administrator(what: &str, dir: &Path) -> io::Result<()> {
 /// Windows builds the sound devices a moment after the driver has started.
 fn wait() -> io::Result<()> {
     let end = Instant::now() + Duration::from_secs(10);
-    while !device::list()?.iter().any(device::Device::is_virtual) && device::hidden()?.is_empty() {
+    while !device::sonar_ready()? {
         if Instant::now() > end {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "no channels yet"));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "Sonar channels are not ready"));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -116,10 +121,19 @@ fn wait() -> io::Result<()> {
     Ok(())
 }
 
-/// The channels are there, so what goes wrong here is no reason to say that the driver was not installed.
-fn inherit(dir: &Path) -> io::Result<()> {
+/// A failed or incomplete install must leave the working Steam channels in place.
+fn restore_driver(dir: &Path, replace_own: bool) -> io::Result<bool> {
     let _com = device::Com::new()?;
+    let mut restart = false;
+    if !device::sonar_ready()? {
+        restart = driver::install(dir)?;
+    }
     wait()?;
-    heirs::effects(dir)?;
-    Ok(())
+    if let Err(e) = heirs::effects(dir) {
+        log!("driver: effects of other programs: {e}");
+    }
+    if replace_own {
+        restart |= cables::remove()?;
+    }
+    Ok(restart)
 }

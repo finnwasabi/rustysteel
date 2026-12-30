@@ -731,10 +731,11 @@ impl Sound {
         let voice = self.own_voice(&config);
         match &self.mic {
             Some(m) => {
+                m.compatibility(config.mic_compatibility);
                 m.set_devices(inputs, outputs.clone());
                 m.set(voice);
             }
-            None => self.mic = Some(Mic::start(voice, inputs, outputs.clone())),
+            None => self.mic = Some(Mic::start_with_mode(voice, inputs, outputs.clone(), config.mic_compatibility)),
         }
         if let Some(m) = &self.mic {
             m.raw(config.mic_raw);

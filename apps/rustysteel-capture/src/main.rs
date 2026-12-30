@@ -115,6 +115,13 @@ fn run() -> io::Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
     }
+    log!(
+        "watching for games, {} profiles, {} added, {} ignored, desktop: {}",
+        profiles.len(),
+        cfg.extra_games.len(),
+        cfg.ignored_games.len(),
+        cfg.desktop
+    );
     loop {
         match main.ask(&Request::Poll)? {
             Response::Stop => return Ok(()),
