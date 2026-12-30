@@ -23,7 +23,7 @@ use windows::{
 use std::{
     cell::Cell,
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         Arc,
     },
     time::{Duration, Instant},
@@ -36,13 +36,54 @@ pub const OURS: &str = "RustySteel - ";
 const HOLLOW: [&str; 3] = ["Steam Streaming Speakers", "Steam Streaming Microphone", "VB-Audio Virtual Cable"];
 /// Our own channels are on this PC, see `settle`.
 static OWN: AtomicBool = AtomicBool::new(false);
+static SONAR_NUMBER: AtomicU32 = AtomicU32::new(0);
+
+fn sonar_number(adapter: &str) -> Option<u32> {
+    if adapter == SONAR {
+        return Some(0);
+    }
+    let (number, name) = adapter.split_once("- ")?;
+    if name != SONAR || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok().filter(|n| *n > 0)
+}
+
+/// Pick a single pair, including disabled endpoints, before showing any channels.
+/// Otherwise Windows can connect the player and recorder to different drivers.
+fn sonar_pair(outputs: &[Device], inputs: &[Device]) -> Option<u32> {
+    let mic = "SteelSeries Sonar - Microphone";
+    outputs
+        .iter()
+        .filter(|d| d.name == mic)
+        .filter_map(|d| sonar_number(&d.adapter))
+        .filter(|n| inputs.iter().any(|d| d.name == mic && sonar_number(&d.adapter) == Some(*n)))
+        .min_by_key(|n| (!has_outputs(outputs, *n), *n))
+}
+
+fn has_outputs(outputs: &[Device], number: u32) -> bool {
+    ["SteelSeries Sonar - Gaming", "SteelSeries Sonar - Chat", "SteelSeries Sonar - Media"]
+        .iter()
+        .all(|name| outputs.iter().any(|d| d.name == *name && sonar_number(&d.adapter) == Some(number)))
+}
+
+/// Confirm that one adapter has both microphone ends and all three mixer outputs.
+pub fn sonar_ready() -> Result<bool> {
+    let (outputs, inputs) = everything()?;
+    Ok(sonar_pair(&outputs, &inputs).is_some_and(|n| has_outputs(&outputs, n)))
+}
 
 /// Looks which channels this PC has. Our own ones go before those of Sonar, because the user has asked for them. Returns true
 /// when it is another kind than before.
 pub fn settle() -> Result<bool> {
     let ours = |d: &Device| d.is_virtual() && d.name.starts_with(OURS);
-    let own = list()?.iter().any(ours) || hidden()?.iter().any(ours);
-    Ok(OWN.swap(own, Relaxed) != own)
+    let (outputs, inputs) = everything()?;
+    let own = outputs.iter().chain(&inputs).any(ours);
+    let number = sonar_pair(&outputs, &inputs)
+        .or_else(|| outputs.iter().filter_map(|d| sonar_number(&d.adapter)).min())
+        .unwrap_or_default();
+    let changed = SONAR_NUMBER.swap(number, Relaxed) != number;
+    Ok(OWN.swap(own, Relaxed) != own || changed)
 }
 
 /// Whether the channels are our own and not those of Sonar
@@ -69,21 +110,25 @@ pub struct Device {
 }
 
 impl Device {
+    pub fn is_sonar(&self) -> bool {
+        sonar_number(&self.adapter).is_some()
+    }
+
     /// A channel, ours or Sonar's. Windows still lists one of ours for a moment after its driver has gone, without an adapter.
     pub fn is_virtual(&self) -> bool {
-        self.adapter == SONAR || self.name.starts_with(OURS) && !self.adapter.is_empty()
+        self.is_sonar() || self.name.starts_with(OURS) && !self.adapter.is_empty()
     }
 
     /// Something to hear with, or to speak into
     pub fn is_real(&self) -> bool {
-        self.adapter != SONAR && !self.name.starts_with(OURS) && !HOLLOW.iter().any(|h| self.adapter.ends_with(h))
+        !self.is_sonar() && !self.name.starts_with(OURS) && !HOLLOW.iter().any(|h| self.adapter.ends_with(h))
     }
 
     /// The last part of the name of a channel, see `channel`. `None` for a device that is none, or of the kind that is not in use.
     pub fn part(&self) -> Option<&str> {
         let part = if own() {
             self.name.strip_prefix(OURS)
-        } else if self.adapter == SONAR {
+        } else if sonar_number(&self.adapter) == Some(SONAR_NUMBER.load(Relaxed)) {
             self.name.strip_prefix("SteelSeries Sonar - ")
         } else {
             None
@@ -467,7 +512,17 @@ impl Slider {
 
     /// Position from 0 to 1, and the volume in dB that Windows makes of it. Zero and minus infinity for silence.
     pub fn volume(&self) -> Result<(f32, f32)> {
-        let (at, muted) = self.gauge.volume()?;
+        self.volume_under(1.0)
+    }
+
+    /// Apply the playback ceiling to a reconnected endpoint or a slider moved in Windows.
+    pub(crate) fn volume_under(&self, ceiling: f32) -> Result<(f32, f32)> {
+        let (mut at, muted) = self.gauge.volume()?;
+        if at > ceiling + 0.005 || (ceiling == 0.0 && at > 0.0) {
+            // SAFETY: the gauge owns this interface on the supervisor thread.
+            unsafe { self.gauge.volume.SetMasterVolumeLevelScalar(ceiling, std::ptr::null())? };
+            at = self.gauge.volume()?.0;
+        }
         if muted || at <= 0.0 {
             Ok((0.0, f32::NEG_INFINITY))
         } else {
@@ -779,6 +834,31 @@ mod tests {
         assert_eq!(insist(what, || false, Duration::ZERO), Some("ready"));
         tries.set(-100);
         assert_eq!(insist(what, || tries.get() >= -98, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn numbered_adapters_stay_virtual_and_both_ends_match() {
+        let mic = |adapter: &str| Device {
+            id: String::new(),
+            name: "SteelSeries Sonar - Microphone".into(),
+            adapter: adapter.into(),
+        };
+        let pair = [mic(&format!("2- {SONAR}")), mic(SONAR)];
+        assert!(pair[0].is_virtual() && !pair[0].is_real());
+        assert_eq!(sonar_pair(&pair, &pair), Some(0));
+        assert_eq!(sonar_pair(&pair, &pair[..1]), Some(2));
+        assert_eq!(sonar_pair(&pair[1..], &pair[..1]), None);
+        let mut all = pair.to_vec();
+        for part in ["Gaming", "Chat", "Media"] {
+            all.push(Device {
+                name: format!("SteelSeries Sonar - {part}"),
+                ..pair[0].clone()
+            });
+        }
+        assert_eq!(sonar_pair(&all, &pair), Some(2));
+        assert!(!has_outputs(&all, 0));
+        assert!(sonar_number(&format!("Virtual- {SONAR}")).is_none());
+        assert!(sonar_number(&format!("2- {SONAR} extra")).is_none());
     }
 
     #[test]

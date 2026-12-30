@@ -17,8 +17,8 @@ use windows::{
         Devices::DeviceAndDriverInstallation::{
             DiUninstallDevice, SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList,
             SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW,
-            SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW, DICD_GENERATE_ID, DIF_REGISTERDEVICE, GUID_DEVCLASS_MEDIA,
-            HDEVINFO, INSTALLFLAG_FORCE, SETUP_DI_GET_CLASS_DEVS_FLAGS, SPDRP_HARDWAREID, SP_DEVINFO_DATA,
+            SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW, DICD_GENERATE_ID, DIF_REGISTERDEVICE, DIGCF_ALLCLASSES,
+            DIGCF_PRESENT, GUID_DEVCLASS_MEDIA, HDEVINFO, INSTALLFLAG_FORCE, SETUP_DI_GET_CLASS_DEVS_FLAGS, SPDRP_HARDWAREID, SP_DEVINFO_DATA,
         },
         Foundation::HWND,
         System::SystemInformation::GetSystemDirectoryW,
@@ -99,13 +99,24 @@ fn list_of(s: &str) -> Vec<u8> {
 
 /// Every device with that hardware id, also those that are not started, and its place in the device tree
 fn devices(hardware: &str) -> Result<(Set, Vec<(SP_DEVINFO_DATA, String)>)> {
+    matching(hardware, false)
+}
+
+fn matching(hardware: &str, present_all_classes: bool) -> Result<(Set, Vec<(SP_DEVINFO_DATA, String)>)> {
     // SAFETY: every buffer is passed with its size and lives through the call.
     unsafe {
+        // Uninstalling GG can leave a present root node with no media class.
+        // Reuse it instead of creating a second Sonar device on the next install.
+        let sonar = present_all_classes;
         let set = Set(SetupDiGetClassDevsW(
-            Some(&GUID_DEVCLASS_MEDIA),
+            (!sonar).then_some(&GUID_DEVCLASS_MEDIA as *const _),
             PCWSTR::null(),
             None,
-            SETUP_DI_GET_CLASS_DEVS_FLAGS(0),
+            if sonar {
+                DIGCF_ALLCLASSES | DIGCF_PRESENT
+            } else {
+                SETUP_DI_GET_CLASS_DEVS_FLAGS(0)
+            },
         )?);
         let mut found = vec![];
         for i in 0.. {
@@ -139,7 +150,8 @@ pub fn install(dir: &Path) -> io::Result<bool> {
     if !kept(dir) {
         return Err(io::Error::new(io::ErrorKind::NotFound, "there is no copy of the driver"));
     }
-    add(HARDWARE, &dir.join(FOLDER).join(INF), "MEDIA", !installed() as usize)
+    let missing = matching(HARDWARE, true)?.1.is_empty();
+    add(HARDWARE, &dir.join(FOLDER).join(INF), "MEDIA", usize::from(missing))
 }
 
 /// Makes `count` devices, and gives every device with that hardware id the driver.

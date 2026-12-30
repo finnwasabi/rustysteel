@@ -7,6 +7,24 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Changed
 - Game presets now switch as soon as you bring a game to the front.
 
+## [0.13.3] - 2026-12-31
+
+### Fixed
+- Playback faders already at the Master limit now follow it up and down, including after an upgrade. Independently set channel levels are restored without overshooting, and the microphone stays independent.
+- RustySteel checks for updates when its window is opened, including from the tray or Start menu. Rapid reopens share a cooldown, automatic checks wait until gameplay ends, and installation still requires confirmation.
+
+## [0.13.2] - 2026-12-30
+
+### Fixed
+- Master now caps Game, Chat, Media and Aux without moving quieter sliders. Raising it restores the previous levels, even after a restart. The microphone stays independent.
+- The RustySteel microphone on Steam devices now uses the Windows mixer to prevent loud digital noise.
+- When Sonar repeatedly misses audio, RustySteel tries longer buffers and then the shared mixer. You can also turn on **Microphone compatibility mode** in Settings if your voice crackles.
+- **Restore Sonar** uses the saved driver even when Steam is installed. RustySteel checks the replacement channels before removing its own devices, recognizes numbered Sonar adapters and pairs both microphone endpoints on the same adapter.
+- If the GG download fails, RustySteel automatically tries an official SteelSeries CDN installer and verifies its publisher before opening it. If both attempts fail, the Audio page offers the official website and a retry.
+- RustySteel now reports when Windows blocks the recorder or the executable is missing. It stops retrying until you request a restart. Check your antivirus history before trying again.
+- Foreground VALORANT and League of Legends windows are recognized by executable name outside the usual game folders, including on PCs without GG profiles. Ignored games stay excluded.
+- **Settings > About > Open logs** opens the current installation's log folder. The recording log now says when RustySteel starts watching for games.
+
 ## [0.13.1] - 2026-12-29
 
 ### Fixed

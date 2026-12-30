@@ -102,6 +102,8 @@ struct Shared {
     sliders: Vec<[AtomicU32; 2]>,
     /// Linear gain of everything, f32 bits
     master: AtomicU32,
+    /// Playback endpoint limit. Only the supervisor touches this, never the render thread.
+    ceiling: Mutex<Option<f32>>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -168,6 +170,10 @@ impl Engine {
     /// Linear gain of everything
     pub fn set_master(&self, gain: f32) {
         self.shared.master.store(gain.to_bits(), Relaxed);
+    }
+
+    pub fn set_ceiling(&self, ceiling: f32) {
+        *lock(&self.shared.ceiling) = Some(ceiling.clamp(0.0, 1.0));
     }
 
     pub fn stats(&self) -> Stats {
@@ -336,7 +342,7 @@ impl End {
         })
     }
 
-    fn look(&mut self, now: Instant) -> Option<(f32, f32, u32)> {
+    fn look(&mut self, now: Instant, ceiling: &Mutex<Option<f32>>) -> Option<(f32, f32, u32)> {
         let mut came = true;
         if let Some(p) = &mut self.programs {
             came = p.rung();
@@ -352,7 +358,7 @@ impl End {
         let before = self.seen.take();
         let (at, live) = match before {
             Some((at, live, _)) if !volume => (at, live),
-            _ => self.slider.volume().ok()?,
+            _ => self.slider.volume_under(lock(ceiling).unwrap_or(1.0)).ok()?,
         };
         let round = match before {
             Some((.., round)) if !pace => round,
@@ -423,7 +429,9 @@ fn supervise(shared: &Arc<Shared>) {
             if !stuck.iter().any(|(d, _)| *d == id) {
                 end.seen = None; // to begin with what is true now
             }
-            let Some((at, live, round)) = end.look(now) else { continue };
+            let Some((at, live, round)) = end.look(now, &shared.ceiling) else {
+                continue;
+            };
             let n = stuck.iter().position(|(d, _)| *d == id).unwrap_or_else(|| {
                 stuck.push((id.clone(), Stuck::new(round, live)));
                 stuck.len() - 1

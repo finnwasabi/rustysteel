@@ -212,7 +212,8 @@ pub mod tests {
                 let agent = lines.take_while(|l| !l.is_empty()).any(|l| l.starts_with("User-Agent: RustySteel/"));
                 let path = asked.split(' ').nth(1).unwrap_or_default();
                 let found = files.iter().find(|f| f.0 == path).filter(|_| agent);
-                let (code, data) = found.map_or(("404 Not Found", &[][..]), |f| ("200 OK", &f.1[..]));
+                let missing = if path == "/refused" { "403 Forbidden" } else { "404 Not Found" };
+                let (code, data) = found.map_or((missing, &[][..]), |f| ("200 OK", &f.1[..]));
                 let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
                 let _ = s.write_all(data);
             }

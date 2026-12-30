@@ -111,7 +111,22 @@ function strip(number) {
   const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
   s.slider = make('input', { type: 'range', min: 0, max: 100, step: 1, ariaLabel: `${name} volume` });
   s.show = v => { if (s.shown === +v) return; s.shown = +v; s.slider.value = v; s.value.textContent = v; s.meter.set(v / 100); };
-  s.slider.oninput = () => { s.held = Date.now(); s.show(s.slider.value); send(s.slider.value / 100); };
+  s.slider.oninput = () => {
+    const ceiling = number && number !== 2 ? strips.get(0)?.shown ?? 100 : 100;
+    const value = Math.min(+s.slider.value, ceiling);
+    s.slider.value = value;
+    if (value === s.shown) return;
+    s.held = Date.now();
+    s.show(value);
+    if (!number) {
+      for (const [n, channel] of strips) {
+        if (!n || n === 2) continue;
+        channel.held = 0;
+        if (channel.shown > value) channel.show(value);
+      }
+    }
+    send(value / 100);
+  };
   s.mute = square('sound', `Mute ${name}`, () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).catch(fail('Not changed')), 'square');
   s.astray = square('alert', `${name} is not the default device of Windows. Set as default`, () => $('defaults').click(), 'square plain astray');
   s.astray.hidden = true;
@@ -286,7 +301,8 @@ function mixer(all) {
   for (const a of all) {
     const s = strips.get(a.channel);
     // Do not move the slider under the hand.
-    if (Date.now() - s.held > 600) s.show(Math.round(a.volume * 100));
+    const ceiling = a.channel && a.channel !== 2 ? strips.get(0)?.shown ?? 100 : 100;
+    if (Date.now() - s.held > 600 || s.shown > ceiling) s.show(Math.min(ceiling, Math.round(a.volume * 100)));
     if (s.mute.ariaPressed !== String(a.muted)) {
       s.mute.ariaPressed = a.muted;
       s.mute.replaceChildren(icon(a.muted ? 'muted' : 'sound'));

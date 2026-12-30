@@ -9,6 +9,46 @@ if (module.registerHooks) module.registerHooks(hooks);
 else module.register('./hooks.mjs', import.meta.url);
 const { T, restart, state } = await import('./host.mjs');
 
+test('a GG download failure opens the official website on request and keeps Steam available', async () => {
+  restart();
+  const setup = await import('../web/setup.js');
+  state.status.source = { problem: 'the server answered 403', steam: true };
+  const offer = setup.missing();
+  assert.match(offer.title, /403/);
+  assert.equal(offer.label, 'Open GG website');
+  assert.equal(T.commands.length, 0);
+  await offer.action();
+  assert.deepEqual(T.commands, [['open_site', { site: 'gg' }]]);
+  assert.equal(localStorage.presetsWanted, 1);
+  await offer.instead();
+  assert.ok(T.buttons.some(b => b.textContent === 'Set up channels'));
+  assert.equal(T.requests.length, 0);
+  await T.buttons.find(b => b.textContent === 'Retry download').onclick();
+  assert.deepEqual(T.requests, [{ type: 'get_gg' }]);
+  state.status.source.fetching = 0;
+  assert.equal(setup.missing().label, 'Stop');
+});
+
+test('restore is explicit even with Steam installed, and replacement requires confirmation', async () => {
+  restart();
+  const setup = await import('../web/setup.js');
+  state.config.sound.enabled = true;
+  state.status.source = { copy: true, steam: true, own: false };
+  const offer = setup.missing();
+  assert.equal(offer.label, 'Restore Sonar');
+  await offer.action();
+  assert.deepEqual(T.requests.pop(), { type: 'restore_sonar', replace_own: false });
+  await offer.instead();
+  assert.deepEqual(T.requests.pop(), { type: 'install_channels' });
+  state.status.source.own = true;
+  T.confirm = false;
+  await setup.restoreSonar();
+  assert.equal(T.requests.length, 0);
+  T.confirm = true;
+  await setup.restoreSonar();
+  assert.deepEqual(T.requests.pop(), { type: 'restore_sonar', replace_own: true });
+});
+
 const TRIES = 3; // as in sonar.js
 let fresh = 0;
 /// A new copy of sonar.js, so that no test sees what an earlier one left
@@ -28,6 +68,47 @@ const settings = marker => ({
   smartVolume: { enabled: false, volumeLevel: 0.5, loudness: 'balanced' }, generalGain: 0,
 });
 const last = id => T.gets.findLast(g => g.id === id);
+
+test('Master caps the playback faders, including stale frames, and leaves Mic independent', async () => {
+  const ui = await page();
+  T.elements.set('addaux', null);
+  ui.listen();
+  const levels = T.commands.find(([name]) => name === 'levels')[1].to;
+  const frame = (master, game, mic) => levels.onmessage([master, game, mic, 30, 70, 65].map((v, channel) =>
+    ({ channel, volume: v / 100, muted: false, sides: [0, 0] })));
+  const fader = name => T.faders.get(`${name} volume`);
+  const move = (name, value) => { const f = fader(name); f.value = String(value); f.oninput(); };
+  const read = () => ['Master', 'Game', 'Chat', 'Media', 'Aux', 'Mic'].map(n => +fader(n).value);
+  frame(100, 80, 85);
+  move('Master', 50);
+  assert.deepEqual(read(), [50, 50, 30, 50, 50, 85]);
+  frame(100, 80, 85);
+  move('Game', 90);
+  assert.deepEqual(read(), [50, 50, 30, 50, 50, 85]);
+  move('Mic', 95);
+  move('Master', 100);
+  frame(100, 80, 95);
+  assert.deepEqual(read(), [100, 80, 30, 70, 65, 95]);
+  assert.deepEqual(T.requests.filter(r => r.type === 'set_volume').map(r => [r.channel, r.volume]), [[0, 0.5], [2, 0.95], [0, 1]]);
+});
+test('a full playback strip follows a raised Master frame without moving quiet channels or Mic', async () => {
+  const ui = await page();
+  T.elements.set('addaux', null);
+  ui.listen();
+  const levels = T.commands.find(([name]) => name === 'levels')[1].to;
+  const frame = (master, game, mic, chat, media, aux) => levels.onmessage([master, game, mic, chat, media, aux].map((v, channel) =>
+    ({ channel, volume: v / 100, muted: false, sides: [0, 0] })));
+  const fader = name => T.faders.get(`${name} volume`);
+  const read = () => ['Master', 'Game', 'Chat', 'Media', 'Aux', 'Mic'].map(n => +fader(n).value);
+  frame(52, 52, 75, 30, 52, 52);
+  const master = fader('Master');
+  master.value = '80';
+  master.oninput();
+  frame(80, 80, 75, 30, 80, 80);
+  assert.deepEqual(read(), [80, 80, 30, 80, 80, 75]);
+  assert.deepEqual(T.requests.filter(r => r.type === 'set_volume'), [{ type: 'set_volume', channel: 0, volume: 0.8 }]);
+});
+
 const answer = id => { const data = settings(id); last(id).resolve({ data, curve: [0, 0], changed: false, original: structuredClone(data) }); };
 const asked = id => T.gets.filter(g => g.id === id).length;
 /// Moves the Gain slider that is on the page now, and answers where the change went

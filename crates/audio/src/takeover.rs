@@ -297,7 +297,7 @@ fn read(dir: &Path) -> io::Result<Vec<Effect>> {
 /// COM must be ready on this thread.
 pub fn add_channel(name: &str) -> io::Result<()> {
     let _turn = turn();
-    let hidden = device::hidden()?.into_iter().find(|d| d.name == name);
+    let hidden = device::hidden()?.into_iter().find(|d| d.part().is_some() && d.name == name);
     let d = hidden.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{name} is not there to add")))?;
     let policy = Policy::new()?;
     let before = defaults(eRender);
@@ -338,7 +338,7 @@ pub fn taken(dir: &Path) -> bool {
 /// Channels of these names that are hidden now
 fn missing(names: &[&str]) -> io::Result<Vec<device::Device>> {
     let mut all = device::hidden()?;
-    all.retain(|d| names.contains(&d.name.as_str()));
+    all.retain(|d| d.part().is_some() && names.contains(&d.name.as_str()));
     Ok(all)
 }
 

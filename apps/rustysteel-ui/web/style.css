@@ -173,6 +173,7 @@ dialog .buttons .first { margin-right: auto; margin-left: -14px; }
 #bar strong { font-weight: 600; font-stretch: 112%; }
 #live { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding-left: 12px; overflow: hidden; white-space: nowrap; color: var(--dim); font-size: 13px; }
 #bar button { height: 39px; width: 46px; padding: 0; border: 0; border-radius: 0; }
+#bar #live button { width: auto; padding: 0 8px; color: var(--bad); overflow: hidden; text-overflow: ellipsis; }
 #bar button .icon { width: 18px; height: 18px; stroke-width: 1.4; }
 #bar button[data-window=close]:hover { background: #c42b1c; color: #fff; }
 #bar button:focus-visible { outline-offset: -3px; }

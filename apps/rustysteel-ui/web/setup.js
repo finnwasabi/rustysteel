@@ -15,29 +15,39 @@ const stopGg = () => tell('stop_gg', 'Not stopped');
 const settings = site => invoke('open_site', { site }).catch(fail('Settings not opened'));
 export const startup = () => settings('startup'), apps = () => settings('apps');
 const steam = () => invoke('open_site', { site: 'steam' }).catch(fail('Page not opened'));
+const ggSite = () => {
+  localStorage.presetsWanted = 1;
+  return invoke('open_site', { site: 'gg' }).catch(fail('Page not opened'));
+};
 
-const swap = async (type, words) => {
-  try { await ask({ type }); } catch (e) { fail(words)(e); return false; }
+const swap = async (type, words, fields = {}) => {
+  try { await ask({ type, ...fields }); } catch (e) { fail(words)(e); return false; }
   await refresh();
   dispatchEvent(new Event('channels'));
   return true;
 };
 /// Makes the channels, and takes the sound over when nobody else has it.
-export const install = once(async () => {
-  if (!await swap('install_channels', 'Channels not set up')) return;
+const setup = once(async (restore, replace = false) => {
+  if (replace && !await question({ title: 'Switch to Sonar?', action: 'Restore Sonar',
+    detail: 'RustySteel checks the Sonar channels before removing its own virtual devices. Audio pauses briefly. In apps with a fixed input, select SteelSeries Sonar - Microphone again.' })) return;
+  const changed = restore ? await swap('restore_sonar', 'Sonar not restored', { replace_own: replace }) : await swap('install_channels', 'Channels not set up');
+  if (!changed) return;
   if (!state.config.sound.enabled && !state.status.sonar) {
     await change(c => { c.sound.enabled = c.general.start_with_windows = true; });
     toast('Your sound channels are ready', 'RustySteel now starts with Windows, so that they always play. You can change that in Settings.');
   }
 });
+export const install = () => setup(false);
+export const restoreSonar = () => setup(true, state.status.source.own);
 /// The two places a driver can come from, side by side
 export function ways(done = () => {}) {
-  const { steam: here } = state.status.source;
+  const { steam: here, problem } = state.status.source;
   const way = (name, tag, points, label, action, main) => make('section', {}, make('h3', {}, name, tag && make('span', { textContent: tag })),
     make('ul', {}, ...points.map(textContent => make('li', { textContent }))),
     make('button', { className: main ? 'main' : '', textContent: label, onclick: () => { done(); action(); } }));
   return make('div', { className: 'ways' },
-    way('SteelSeries GG', 'Recommended', ['Over 400 presets for games, and RustySteel copies them for you.', 'Free, a download of about 420 MB. RustySteel starts the installer.', 'You can uninstall it when everything is copied. RustySteel says when.'], 'Download GG', getGg, true),
+    problem ? way('SteelSeries GG', '', ['The in-app download did not finish.', 'Try again here, or open the GG website from the Audio page.'], 'Retry download', getGg, true)
+      : way('SteelSeries GG', 'Recommended', ['Over 400 presets for games, and RustySteel copies them for you.', 'RustySteel downloads the installer from SteelSeries and verifies its signature.', 'You can uninstall it when everything is copied. RustySteel says when.'], 'Download GG', getGg, true),
     way('Steam', here ? 'Quickest' : '', here ? ['Already on this PC, so nothing is downloaded.', 'Windows asks once, and your channels are there.', 'You start with the 10 presets of RustySteel.']
       : ['Free, about 1.9 GB on your disk. You need no account.', 'Install it, wait for its sign-in window, and come back here.', 'You start with the 10 presets of RustySteel.'],
     here ? 'Set up channels' : 'Get Steam', here ? install : steam));
@@ -79,10 +89,12 @@ export function missing() {
   const failed = s.problem && `SteelSeries GG was not installed. ${s.problem}.`;
   // Who has GG, or had it, is not asked to choose.
   const open = !s.gg && !s.copy;
-  const again = s.copy && !s.gg && state.config.sound.enabled;
-  if (s.copy || s.steam && !open) return { title: failed || (again ? 'The sound channels went with SteelSeries GG.' : 'Set up the sound channels.'), detail: `${again ? 'One button brings them back, and your volumes and presets are still here.' : WHAT} ${s.steam ? 'Steam has a driver for them on this PC, so nothing is downloaded.' : 'RustySteel kept a copy of their driver.'} Windows asks for permission.`,
-    label: 'Set up channels', action: install, main: true };
-  if (s.gg) return { title: failed || 'SteelSeries GG has no channels yet.', detail: 'Open GG, switch Sonar on there, and come back. The channels then appear here by themselves.' };
+  if (s.copy && !s.gg) return { title: 'Restore your Sonar channels.', detail: 'RustySteel saved the driver on this PC. Your presets and settings stay in place.',
+    label: 'Restore Sonar', action: restoreSonar, main: true, other: s.steam ? 'Use Steam' : undefined, instead: install };
+  if (failed && open) return { title: failed, detail: 'Download GG in your browser or choose another option.',
+    label: 'Open GG website', action: ggSite, main: true, other: 'Choose', instead: choose, open };
+  if (s.gg) return { title: 'SteelSeries GG has no channels yet.', detail: 'Open GG, switch Sonar on there, and come back. The channels then appear here by themselves.',
+    label: s.steam ? 'Use Steam' : undefined, action: install };
   return { title: failed || 'The sound channels need a driver.', detail: `${WHAT} Take it from SteelSeries GG or from Steam.`, label: 'Choose', action: choose, main: true, open };
 }
 
@@ -120,7 +132,7 @@ export function updates() {
   if (u.ready) return [`RustySteel ${u.version} is ready to install.`, 'Install', update];
   if (u.version) return [`Downloading RustySteel ${u.version}, ${Math.floor(u.done * 100)}%`];
   if (u.looking) return ['Looking for a new version'];
-  return [u.problem ? `Could not look for updates: ${u.problem}.` : u.looked ? 'You have the newest version.' : 'Looks once a day, and downloads while no game runs. You decide when to install.', 'Check now', look];
+  return [u.problem ? `Could not look for updates: ${u.problem}.` : u.looked ? 'You have the newest version.' : 'Looks when opened and once a day, and downloads while no game runs. You decide when to install.', 'Check now', look];
 }
 
 $('update').onclick = update;

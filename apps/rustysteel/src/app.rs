@@ -42,11 +42,23 @@ fn time_to_stop(c: &config::Capture) -> Duration {
     Duration::from_secs(8 + c.clip_seconds as u64 / 20)
 }
 const MAX_DELAY: Duration = Duration::from_secs(30);
+
+/// Windows can report a security block once and only a missing file on later
+/// attempts. Keep that first diagnosis until the user requests a restart.
+fn capture_failure(error: &std::io::Error) -> (String, bool) {
+    match error.raw_os_error() {
+        Some(code @ (225 | 226)) => (format!("Windows blocked rustysteel-capture.exe (error {code}). Check Protection history in Windows Security or your antivirus report. Keep protection on."), true),
+        Some(2 | 3) => ("rustysteel-capture.exe is missing. Check your antivirus history and verify the installation before retrying.".into(), true),
+        _ => (format!("Could not start the recorder. {error}"), false),
+    }
+}
 /// Before a volume that could not be saved is tried again
 const AGAIN: Duration = Duration::from_secs(60);
 /// Between two looks for a new version, and after one that failed or was put off
 const DAY: Duration = Duration::from_secs(24 * 3600);
 const LATER: Duration = Duration::from_secs(1800);
+/// Reopening the window is not a reason to ask GitHub again right after a look.
+const UPDATE_OPEN_COOLDOWN: Duration = Duration::from_secs(60);
 /// Time for the installer of GG, which the user goes through
 const SETUP: Duration = Duration::from_secs(3600);
 /// Time for the window to save what was changed, when nobody can be asked. It takes at most 1.5 s.
@@ -65,6 +77,8 @@ pub struct App {
     restart_capture: AtomicBool,
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
+    capture_problem: Mutex<Option<String>>,
+    retry_capture: AtomicBool,
     save_clip: AtomicBool,
     /// Goes up with every change of the settings, under their lock. The volume of everything does not count.
     revision: AtomicU64,
@@ -98,11 +112,14 @@ pub struct App {
     leaving: AtomicBool,
     /// How far SteelSeries GG has come, see `get_gg`
     source: Mutex<Source>,
+    changing_channels: Mutex<()>,
     stop_gg: AtomicBool,
     update: Mutex<Update>,
     ready: Mutex<Option<update::Ready>>,
     /// The user wants to know now whether there is a new version.
     look_now: AtomicBool,
+    /// The window was opened, without overriding the automatic update preference.
+    look_on_open: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -205,6 +222,54 @@ fn game_check(now: Instant, poll: Instant, settled: Option<Instant>, round: u32)
     }
 }
 
+/// One schedule for daily, on-open and explicit update requests.
+struct UpdateSchedule {
+    next: Instant,
+    last: Option<Instant>,
+    pending_open: bool,
+}
+
+impl UpdateSchedule {
+    fn new(now: Instant) -> Self {
+        // Signing in is busy enough. An explicit opening need not wait.
+        Self {
+            next: now + Duration::from_secs(90),
+            last: None,
+            pending_open: false,
+        }
+    }
+
+    fn due(&mut self, now: Instant, asked: bool, opened: bool, automatic: bool, plays: impl FnOnce() -> bool) -> bool {
+        if !automatic {
+            self.pending_open = false;
+        } else if opened && self.last.is_none_or(|t| now.saturating_duration_since(t) >= UPDATE_OPEN_COOLDOWN) {
+            self.pending_open = true;
+        }
+        if asked {
+            self.pending_open = false;
+            return true;
+        }
+        if !automatic || (!self.pending_open && now < self.next) {
+            return false;
+        }
+        if plays() {
+            // Keep a request from opening the window until the game ends. Daily
+            // background checks still back off when somebody plays.
+            if !self.pending_open {
+                self.next = now + LATER;
+            }
+            return false;
+        }
+        self.pending_open = false;
+        true
+    }
+
+    fn finished(&mut self, now: Instant, known: bool) {
+        self.last = Some(now);
+        self.next = now + if known { DAY } else { LATER };
+    }
+}
+
 impl App {
     pub fn new(dir: PathBuf, config: Config, problem: Option<String>) -> Self {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
@@ -219,10 +284,12 @@ impl App {
             rescue: Mutex::default(),
             leaving: AtomicBool::new(false),
             source: Mutex::default(),
+            changing_channels: Mutex::default(),
             stop_gg: AtomicBool::new(false),
             update: Mutex::default(),
             ready: Mutex::default(),
             look_now: AtomicBool::new(false),
+            look_on_open: AtomicBool::new(false),
             dir,
             config: Mutex::new(config),
             job,
@@ -234,6 +301,8 @@ impl App {
             restart_capture: AtomicBool::new(false),
             capture_pid: AtomicU32::new(0),
             capture_restarts: AtomicU32::new(0),
+            capture_problem: Mutex::default(),
+            retry_capture: AtomicBool::new(false),
             save_clip: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             free_keys: Mutex::default(),
@@ -262,9 +331,9 @@ impl App {
             if revision.is_some_and(|r| r != self.revision.load(SeqCst)) {
                 return Ok(false);
             }
-            let now = (c.sound.master, c.sound.master_muted, c.capture.gg_notes);
+            let now = (c.sound.master, c.sound.capped, c.sound.master_muted, c.capture.gg_notes);
             *c = new;
-            (c.sound.master, c.sound.master_muted, c.capture.gg_notes) = now;
+            (c.sound.master, c.sound.capped, c.sound.master_muted, c.capture.gg_notes) = now;
             Ok(true)
         })
     }
@@ -376,46 +445,41 @@ impl App {
     }
 
     fn set_volume(&self, channel: u32, volume: f32) -> std::io::Result<()> {
-        if channel != 0 {
-            let linked = lock(&self.config).sound.linked;
-            let sound = lock(&self.sound);
-            if channel == presets::MIC {
-                return sound.set_volume(channel, volume);
-            }
-            if linked {
-                sound.set_volumes(channel, volume)?;
-            } else {
-                sound.set_volume(channel, volume)?;
-            }
-            drop(sound);
-            // No channel is louder than Master, as in Sonar.
-            return if volume > lock(&self.config).sound.master {
-                self.set_master(|s| s.master = volume)
-            } else {
-                Ok(())
-            };
+        let sound = lock(&self.sound);
+        if channel == presets::MIC {
+            return sound.set_volume(channel, volume);
         }
-        let from = lock(&self.config).sound.master;
-        lock(&self.sound).follow_master(from, volume)?;
-        self.set_master(|s| s.master = volume)
+        let (master, linked, mut capped) = {
+            let c = lock(&self.config);
+            (c.sound.master.clamp(0.0, 1.0), c.sound.linked, c.sound.capped)
+        };
+        let volume = volume.clamp(0.0, 1.0);
+        if channel == 0 {
+            sound.follow_master(master, volume, &mut capped)?;
+        } else {
+            sound.set_playback(channel, volume.min(master), master, linked, &mut capped)?;
+        }
+        let mut c = lock(&self.config);
+        if channel == 0 || c.sound.capped != capped {
+            c.sound.capped = capped;
+            if channel == 0 {
+                c.sound.master = volume;
+                sound.set_master(&c.sound);
+            }
+            self.unsaved.store(true, SeqCst);
+        }
+        Ok(())
     }
 
     fn set_mute(&self, channel: u32, muted: bool) -> std::io::Result<()> {
         if channel != 0 {
             return lock(&self.sound).set_mute(channel, muted);
         }
-        self.set_master(|s| s.master_muted = muted)
-    }
-
-    /// Takes effect at once. The settings file follows later, because a knob sends many small steps.
-    fn set_master(&self, edit: impl FnOnce(&mut config::Sound)) -> std::io::Result<()> {
+        let sound = lock(&self.sound);
         let mut config = lock(&self.config);
-        edit(&mut config.sound);
-        config.sound.master = config.sound.master.clamp(0.0, 1.0);
-        let now = config.sound.clone();
-        drop(config);
+        config.sound.master_muted = muted;
+        sound.set_master(&config.sound);
         self.unsaved.store(true, SeqCst);
-        lock(&self.sound).set_master(&now);
         Ok(())
     }
 
@@ -645,6 +709,10 @@ impl App {
 
     /// The channels change while nobody plays them, so that everything of the old ones is given back first.
     fn other_channels(&self, change: fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+        let _changing = self
+            .changing_channels
+            .try_lock()
+            .map_err(|_| std::io::Error::other("Sound setup is already running"))?;
         let levels = {
             let mut sound = lock(&self.sound);
             let levels = sound.levels();
@@ -666,6 +734,7 @@ impl App {
             }
             for (channel, volume, muted) in levels {
                 // One that is not there any more needs none.
+                let volume = if channel == presets::MIC { volume } else { volume.min(sound.master) };
                 let _ = sounds.set_volume(channel, volume).and_then(|_| sounds.set_mute(channel, muted));
             }
         }
@@ -853,7 +922,6 @@ impl App {
         let games = crate::sound::quickset(&self.dir).map_err(|e| log!("QuickSet: {e}")).ok();
         let keys = crate::sound::hotkeys().map_err(|e| log!("hotkeys: {e}")).unwrap_or_default();
         let exclusions = crate::sound::exclusions();
-        let loudest = lock(&self.sound).loudest().ok().filter(|v| *v > 0.0);
         let mut profiles = 0;
         self.update(|config| {
             let old = config.clone();
@@ -864,9 +932,6 @@ impl App {
                 }
             }
             crate::sound::take_hotkeys(s, &keys);
-            if let Some(v) = loudest {
-                s.master = v;
-            }
             if s.outputs.is_empty() {
                 s.outputs.extend(found.output);
             }
@@ -999,6 +1064,9 @@ impl App {
         if ui.as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None))) {
             *ui = Some(child);
         }
+        // The tray and a second Start menu launch both come through here, even
+        // when the UI is already running and the second child only restores it.
+        self.look_on_open.store(true, SeqCst);
         Ok(())
     }
 
@@ -1055,6 +1123,7 @@ impl App {
             uptime_seconds: self.started.elapsed().as_secs(),
             capture_pid: Some(self.capture_pid.load(SeqCst)).filter(|p| *p != 0),
             capture_restarts: self.capture_restarts.load(SeqCst),
+            capture_problem: lock(&self.capture_problem).clone(),
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             review: lock(&self.review).clone(),
@@ -1127,15 +1196,14 @@ impl App {
         lock(&self.playing).is_some() || lock(&self.game).as_deref().is_some_and(|g| g != "Desktop")
     }
 
-    /// Looks for a new version once a day, and when the user asks.
+    /// Looks for a new version daily, when opening the window, and when the user asks.
     pub fn follow_updates(self: Arc<Self>) {
         let test = !rustysteel_common::instance().is_empty() && std::env::var_os("RUSTYSTEEL_FEED").is_none();
         named("updates", move || {
             gg::tidy();
             let mut copied = Instant::now();
             let mut both = Both::default();
-            // Signing in is busy enough.
-            let mut next = Instant::now() + Duration::from_secs(90);
+            let mut schedule = UpdateSchedule::new(Instant::now());
             while !self.stopping.load(SeqCst) {
                 std::thread::sleep(Duration::from_millis(500));
                 // Somebody can install GG at any time without us.
@@ -1156,12 +1224,11 @@ impl App {
                     }
                 }
                 let asked = self.look_now.swap(false, SeqCst);
-                if !asked && (test || Instant::now() < next || !lock(&self.config).general.updates) {
-                    continue;
-                }
-                next = Instant::now() + LATER;
-                if (asked || !self.plays()) && self.look_for_update(asked) {
-                    next = Instant::now() + DAY;
+                let opened = self.look_on_open.swap(false, SeqCst);
+                let automatic = !test && lock(&self.config).general.updates;
+                if schedule.due(Instant::now(), asked, opened, automatic, || self.plays()) {
+                    let known = self.look_for_update(asked);
+                    schedule.finished(Instant::now(), known);
                 }
             }
         });
@@ -1310,6 +1377,7 @@ impl App {
                     Response::Ok
                 }
                 Request::RestartCapture => {
+                    self.retry_capture.store(true, SeqCst);
                     self.restart_capture();
                     Response::Ok
                 }
@@ -1382,8 +1450,9 @@ impl App {
                     Response::Ok
                 }
                 Request::Mixer => {
+                    let sound = lock(&self.sound);
                     let config = self.config().sound;
-                    tell(lock(&self.sound).mixer(&config, &mut gauges, f32::from_bits(self.direct_peak.load(Relaxed))))
+                    tell(sound.mixer(&config, &mut gauges, f32::from_bits(self.direct_peak.load(Relaxed))))
                 }
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
@@ -1416,6 +1485,11 @@ impl App {
                 Request::AddChannel { channel } => done(self.add_channel(channel)),
                 Request::SetDefaults => done(lock(&self.sound).set_defaults()),
                 Request::InstallChannels => done(self.install_channels()),
+                Request::RestoreSonar { replace_own } => done(self.other_channels(if replace_own {
+                    crate::channels::switch_to_sonar
+                } else {
+                    crate::channels::restore
+                })),
                 Request::RemoveChannels => done(self.other_channels(crate::channels::remove)),
                 Request::TestSpeakers { channel } => done(self.test_speakers(channel)),
                 Request::Audition { head } => done(self.audition(head.as_deref())),
@@ -1535,8 +1609,12 @@ impl App {
                     continue;
                 }
                 self.restart_capture.store(false, SeqCst);
+                self.retry_capture.store(false, SeqCst);
                 let born = Instant::now();
-                let result = self.start("rustysteel-capture.exe").map(|c| self.watch(c));
+                let result = self.start("rustysteel-capture.exe").map(|c| {
+                    *lock(&self.capture_problem) = None;
+                    self.watch(c)
+                });
                 self.capture_pid.store(0, SeqCst);
                 *lock(&self.game) = None;
                 self.save_clip.store(false, SeqCst);
@@ -1546,7 +1624,17 @@ impl App {
                         continue;
                     }
                     Ok(false) => log!("capture died"),
-                    Err(e) => log!("capture did not start: {e}"),
+                    Err(e) => {
+                        log!("capture did not start: {e}");
+                        let (message, pause) = capture_failure(&e);
+                        *lock(&self.capture_problem) = Some(message);
+                        if pause {
+                            while !self.stopping.load(SeqCst) && !self.retry_capture.load(SeqCst) {
+                                std::thread::sleep(TICK * 4);
+                            }
+                            continue;
+                        }
+                    }
                 }
                 self.capture_restarts.fetch_add(1, SeqCst);
                 if born.elapsed() > Duration::from_secs(60) {
@@ -1618,6 +1706,65 @@ mod tests {
                 game_check(poll, poll, None, round % 5),
                 if round == 5 { GameCheck::Search } else { GameCheck::Poll }
             );
+        }
+    }
+
+    #[test]
+    fn opening_the_window_checks_between_daily_looks_but_not_repeatedly() {
+        let start = Instant::now();
+        let mut s = UpdateSchedule::new(start);
+        assert!(!s.due(start, false, false, true, || false)); // background startup
+        assert!(s.due(start, false, true, true, || false)); // first opening
+        s.finished(start, true);
+        assert!(!s.due(start + Duration::from_secs(1), false, true, true, || false));
+        assert!(!s.due(start + UPDATE_OPEN_COOLDOWN, false, false, true, || false));
+        assert!(s.due(start + UPDATE_OPEN_COOLDOWN, false, true, true, || false));
+        s.finished(start + UPDATE_OPEN_COOLDOWN, true);
+        assert!(!s.due(start + Duration::from_secs(90), false, false, true, || false));
+        assert!(s.due(start + UPDATE_OPEN_COOLDOWN + DAY, false, false, true, || false));
+    }
+
+    #[test]
+    fn opening_while_playing_waits_until_idle_without_forcing_a_download() {
+        let start = Instant::now();
+        let mut s = UpdateSchedule::new(start);
+        assert!(!s.due(start, false, true, true, || true));
+        assert!(!s.due(start + Duration::from_secs(5), false, false, true, || true));
+        assert!(s.due(start + Duration::from_secs(6), false, false, true, || false));
+        s.finished(start + Duration::from_secs(7), true);
+        assert!(!s.due(start + Duration::from_secs(8), false, true, true, || false));
+
+        // A regular background check still backs off when a game is running.
+        let daily = start + Duration::from_secs(7) + DAY;
+        assert!(!s.due(daily, false, false, true, || true));
+        assert!(!s.due(daily + Duration::from_secs(1), false, false, true, || false));
+        assert!(s.due(daily + LATER, false, false, true, || false));
+    }
+
+    #[test]
+    fn auto_update_preference_and_manual_check_still_work_on_open() {
+        let start = Instant::now();
+        let mut s = UpdateSchedule::new(start);
+        assert!(!s.due(start, false, true, false, || panic!("disabled")));
+        assert!(!s.due(start, false, false, true, || false)); // discarded, not pending
+        assert!(!s.due(start, false, true, true, || true)); // pending while playing
+        assert!(!s.due(start, false, false, false, || panic!("disabled")));
+        assert!(!s.due(start, false, false, true, || false));
+        assert!(s.due(start, true, false, false, || panic!("manual checks may download while playing")));
+        s.finished(start, false);
+        assert!(!s.due(start, false, true, true, || false)); // failure also gets a cooldown
+        assert!(s.due(start, true, false, false, || panic!("manual ignores the cooldown")));
+        s.finished(start, false);
+        assert!(s.due(start + LATER, false, false, true, || false));
+    }
+
+    #[test]
+    fn blocked_or_missing_recorder_waits_for_manual_restart() {
+        for code in [225, 226, 2, 3, 32] {
+            let (message, pause) = capture_failure(&std::io::Error::from_raw_os_error(code));
+            assert_eq!(pause, code != 32);
+            assert_eq!(message.contains("Windows blocked"), matches!(code, 225 | 226));
+            assert_eq!(message.contains("missing"), matches!(code, 2 | 3));
         }
     }
 

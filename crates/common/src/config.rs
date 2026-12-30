@@ -240,8 +240,10 @@ pub struct Sound {
     pub enabled: bool,
     /// Take Sonar's own effect off the channels while the sound path runs. Without this everything is heard twice.
     pub take_over: bool,
-    /// Slider position from 0 to 1. It moves the sliders of the channels along, as in Sonar, and changes nothing by itself.
+    /// Upper limit for the playback sliders, from 0 to 1.
     pub master: f32,
+    /// Desired levels at or behind the Master limit, in Game, Chat, Media, Aux order. Zero means no saved target.
+    pub capped: [f32; 4],
     pub master_muted: bool,
     /// dB on top of everything. The default is as loud as Sonar with the same sliders.
     pub extra: f64,
@@ -277,6 +279,8 @@ pub struct Sound {
     pub mic_boost: f64,
     /// Go past the effects that Windows and the maker put on the microphone
     pub mic_raw: bool,
+    /// Always use the shared Windows mixer for the virtual microphone.
+    pub mic_compatibility: bool,
     pub voice: Voice,
     pub studio: Studio,
     /// Microphones by device id, best first, like `outputs`
@@ -321,6 +325,7 @@ impl Default for Sound {
             enabled: false,
             take_over: true,
             master: 1.0,
+            capped: [0.0; 4],
             master_muted: false,
             extra: 0.0,
             chat_mix: 0.0,
@@ -343,6 +348,7 @@ impl Default for Sound {
             mic: Channel::default(),
             mic_boost: 0.0,
             mic_raw: false,
+            mic_compatibility: false,
             voice: Voice::default(),
             studio: Studio::default(),
             inputs: vec![],
@@ -584,6 +590,18 @@ mod tests {
         c.sound.routes.insert("my game.exe".into(), 4);
         c.save(&d).unwrap();
         assert_eq!(Config::load(&d), (c, None));
+    }
+
+    #[test]
+    fn master_remembers_limited_channels_after_restart() {
+        let d = dir("master");
+        let mut c = Config::default();
+        c.sound.master = 0.5;
+        c.sound.capped = [0.8, 0.0, 0.6, 1.0];
+        c.save(&d).unwrap();
+        let (back, warning) = Config::load(&d);
+        assert_eq!(warning, None);
+        assert_eq!(back.sound, c.sound);
     }
 
     #[test]

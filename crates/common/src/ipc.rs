@@ -159,6 +159,10 @@ pub enum Request {
     /// Makes our own channels, or installs the driver of Sonar's from the copy that the app keeps. Windows asks for an
     /// administrator.
     InstallChannels,
+    /// Explicitly restore Sonar. Switching from Steam requires separate confirmation.
+    RestoreSonar {
+        replace_own: bool,
+    },
     /// Takes our own channels away. Windows asks for an administrator.
     RemoveChannels,
     /// Plays a quiet test sound from one speaker after the other into a channel. `None` stops it.
@@ -316,6 +320,8 @@ pub struct Status {
     pub uptime_seconds: u64,
     pub capture_pid: Option<u32>,
     pub capture_restarts: u32,
+    #[serde(default)]
+    pub capture_problem: Option<String>,
     pub game: Option<String>,
     pub last_clip: Option<Result<String, String>>,
     /// Clips of the match that has just ended, until they were looked at

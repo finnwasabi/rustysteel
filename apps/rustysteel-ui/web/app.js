@@ -1,6 +1,6 @@
 // The frame: title bar, pages and theme.
 import { icon } from './icons.js';
-import { $, change, empty, invoke, menu, onRefresh, refresh, settled, shutPopup, state, text, toast, unseen } from './ui.js';
+import { $, change, empty, invoke, make, menu, onRefresh, refresh, settled, shutPopup, state, text, toast, unseen } from './ui.js';
 import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as board from './board.js';
@@ -43,8 +43,10 @@ $('bar').onmousedown = e => {
 onRefresh(() => {
   theme(['light', 'dark'].includes(state.config.general.theme) ? state.config.general.theme : '');
   const game = state.status.game;
+  const blocked = state.config.capture.enabled && state.status.capture_problem;
   const voice = state.config.sound.voice.on && state.status.sound;
   $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), text('cut', `Recording ${game}`)] : [],
+    ...blocked ? [make('button', { textContent: 'Recording unavailable', title: blocked, onclick: () => go('moments') })] : [],
     ...voice ? [Object.assign(document.createElement('i'), { className: 'dot voice' }), 'Voice changer is on'] : []);
 });
 let clip;

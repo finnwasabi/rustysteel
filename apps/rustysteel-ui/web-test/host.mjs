@@ -27,9 +27,10 @@ export function restart() {
     config: { sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
+    requests: [], commands: [], confirm: true, faders: new Map(),
   });
   state.config = T.config;
-  state.status = { source: {} };
+  state.status = { source: {}, update: {} };
 }
 
 globalThis.document = fake();
@@ -42,6 +43,7 @@ globalThis.dispatchEvent = (...a) => events.dispatchEvent(...a);
 export const state = {};
 export const $ = id => { if (!T.elements.has(id)) T.elements.set(id, fake()); return T.elements.get(id); };
 export function ask(request) {
+  T.requests.push(request);
   if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
   if (request.type === 'save_preset') {
     T.saves.push({ id: request.id, data: request.data });
@@ -49,7 +51,13 @@ export function ask(request) {
   }
   return Promise.resolve({});
 }
-export const make = (tag, { icon, data, css, ...props } = {}) => { const e = fake(); Object.assign(e, props); if (tag === 'button') T.buttons.push(e); return e; };
+export const make = (tag, { icon, data, css, ...props } = {}) => {
+  const e = fake();
+  Object.assign(e, props);
+  if (tag === 'button') T.buttons.push(e);
+  if (tag === 'input' && props.type === 'range') T.faders.set(props.ariaLabel, e);
+  return e;
+};
 export const fail = what => e => { T.toasts.push(`${what}: ${e}`); };
 export const onRefresh = f => { T.refreshers.push(f); };
 export const refresh = async () => T.onRefreshCall?.();
@@ -60,8 +68,10 @@ export const square = (name, label, onclick) => make('button', { onclick });
 export const decibels = v => `${v} dB`;
 export const readable = e => String(e?.message ?? e);
 export const unseen = () => false;
-export const question = async () => true;
-export const invoke = async () => {};
+export const question = async () => T.confirm;
+export const invoke = async (name, args) => { T.commands.push([name, args]); };
+export const dialog = (_, build) => build(() => {});
+export const once = f => f;
 export const redraw = () => {}, menu = () => {}, toast = () => {};
 export const boost = fake, empty = fake, hotkey = fake, keycaps = fake, search = fake, segments = fake, text = fake, toggle = fake;
 
