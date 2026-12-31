@@ -159,131 +159,130 @@ test('decodeMonitorPreviews rejects oversized BMP dimensions even with a small c
   assert.throws(() => decodeMonitorPreviews(encodePreviews([bmp]), 1));
 });
 
-const { monitorPreview } = await import('../web/monitor-previews.js');
+
+const { monitorPreview, selectedMonitor } = await import('../web/monitor-previews.js');
 const { T, restart, state } = await import('./host.mjs');
 const screens = [['DISPLAY1', 1920, 1080, true], ['DISPLAY2', 1080, 1920, false]];
-function mounted(enabled = true, selected = '', phase = undefined) {
-  restart(); state.config.capture = { enabled, screen: selected }; state.status.manual_desktop_capture = false;
+const tick = () => new Promise(resolve => setImmediate(resolve));
+function prepare(enabled = true, phase) {
+  restart();
+  state.config.capture = { enabled, screen: '' };
+  state.status.manual_desktop_capture = false;
   if (phase) state.status.screen_recording = { phase, generation: 1 };
-  const wrapper = monitorPreview(screens, selected, () => {});
-  const btn = wrapper.children[0];
-  let open = true, onToggle;
-  btn.closest = () => ({ matches: () => open, addEventListener: (_, listener) => onToggle = listener });
-  return { btn, cards: wrapper.children[3], close: () => { open = false; onToggle?.({newState:'closed'}); } };
+  T.previewResult = () => encodePreviews([makeBmp(1, 1, 0)]);
 }
-test('preview never queries on creation or while master is paused', async () => {
-  const { btn } = mounted(false);
-  assert.equal(btn.disabled, true);
-  await btn.onclick();
-  assert.deepEqual(T.commands, []);
+function mounted(selected = '') {
+  let open = true;
+  const owner = new EventTarget();
+  owner.matches = () => open;
+  const wrapper = monitorPreview(screens, selected, owner);
+  return { wrapper, close: () => { open = false; const e = new Event('beforetoggle'); e.newState = 'closed'; owner.dispatchEvent(e); } };
+}
+const calls = () => T.commands.filter(([name]) => name === 'monitor_previews');
+
+test('selected monitor resolves exact ID or primary and never falls back for missing devices', () => {
+  assert.equal(selectedMonitor(screens, '')[0], 'DISPLAY1');
+  assert.equal(selectedMonitor(screens, 'DISPLAY2')[0], 'DISPLAY2');
+  assert.equal(selectedMonitor(screens, 'disconnected'), undefined);
 });
-test('explicit preview fetches once, creates transient URL and chooses exact screen through confirmation', async () => {
-  const { btn, cards, close } = mounted(true);
-  assert.deepEqual(T.commands, []);
-  T.previewResult = () => encodePreviews([makeBmp(1,1,0), null]);
-  await btn.onclick();
-  assert.equal(T.commands.filter(([name]) => name === 'monitor_previews').length, 1);
-  assert.deepEqual(T.commands[0][1].ids, ['DISPLAY1','DISPLAY2']);
-  assert.equal(cards.hidden, false);
-  assert.equal(cards.children[0].ariaPressed,'true');
-  assert.equal(cards.children[1].ariaPressed,'false');
-  await cards.children[0].onclick();
-  assert.equal(T.questions.length, 0);
-  T.confirm = false;
-  await cards.children[1].onclick();
-  assert.equal(state.config.capture.screen, '');
-  assert.equal(T.questions.length, 1);
+test('on open exactly one selected monitor is requested and never polled', async () => {
+  prepare();
+  const {wrapper,close} = mounted('DISPLAY2');
+  await tick();
+  assert.deepEqual(calls().map(([, args]) => args.ids), [['DISPLAY2']]);
+  assert.equal(wrapper.hidden, false);
+  assert.equal(T.nodes.filter(n => n.tag === 'img').length, 1);
+  await tick();
+  assert.equal(calls().length, 1);
   close();
-  assert.equal(cards.hidden,true);
 });
-test('hide or close cancels a pending batch and drops late images', async () => {
-  const { btn, cards, close } = mounted(true);
+test('Windows main screen uses precisely its concrete ID', async () => {
+  prepare();
+  const {close} = mounted('');
+  await tick();
+  assert.deepEqual(calls().map(([, args]) => args.ids), [['DISPLAY1']]);
+  close();
+});
+test('paused, disconnected, and all active video phases request no preview', async () => {
+  for (const [enabled, selected, phase] of [[false,'',undefined],[true,'missing',undefined],[true,'','starting'],[true,'','recording'],[true,'','saving']]) {
+    prepare(enabled, phase);
+    const {wrapper, close} = mounted(selected);
+    await tick();
+    assert.equal(wrapper.hidden, true);
+    assert.equal(calls().length, 0);
+    close();
+  }
+});
+test('close before request starts prevents capture entirely', async () => {
+  prepare();
+  const {close} = mounted();
+  close();
+  await tick();
+  assert.equal(calls().length, 0);
+});
+test('close cancels exact token, then stale A drops and queued B loads', async () => {
+  prepare();
   let finish;
-  T.previewResult = () => new Promise(resolve => finish=resolve);
-  const task = btn.onclick();
-  close();
+  T.previewResult = args => args.ids[0] === 'DISPLAY1' ? new Promise(resolve => finish=resolve) : encodePreviews([makeBmp(1,1,0)]);
+  const a = mounted();
+  await tick();
+  a.close();
   assert.equal(T.commands[1][0], 'cancel_monitor_previews');
   assert.equal(T.commands[1][1].token, T.commands[0][1].token);
-  finish(encodePreviews([makeBmp(1,1,0), null]));
-  await task;
-  assert.equal(cards.hidden, true);
-  assert.equal(T.nodes.filter(n => n.tag === 'img').length, 0);
+  const b = mounted('DISPLAY2');
+  await tick();
+  assert.equal(calls().length, 1);
+  finish(encodePreviews([makeBmp(1,1,0)]));
+  await tick();
+  assert.deepEqual(calls().map(([,args]) => args.ids), [['DISPLAY1'],['DISPLAY2']]);
+  assert.equal(a.wrapper.hidden, true);
+  assert.equal(b.wrapper.hidden, false);
+  assert.equal(T.nodes.filter(n => n.tag === 'img').length, 1);
+  b.close();
 });
-
-test('native away/minimize clears existing thumbnails and revokes the object URL while the popover stays open', async () => {
-  const {btn,cards,close} = mounted(true);
-  const revoked = [], revoke = URL.revokeObjectURL;
-  URL.revokeObjectURL = url => { revoked.push(url); revoke(url); };
-  try {
-    T.previewResult = () => encodePreviews([makeBmp(1,1,0),null]);
-    await btn.onclick();
-    assert.equal(cards.hidden,false);
-    dispatchEvent(new CustomEvent('away',{detail:true}));
-    assert.equal(cards.hidden,true);
-    assert.equal(btn.textContent,'Preview screens');
-    assert.equal(revoked.length,1);
-    dispatchEvent(new CustomEvent('away',{detail:false}));
-    assert.equal(T.commands.filter(([name]) => name === 'monitor_previews').length,1);
-    close();
-    assert.equal(revoked.length,1);
-  } finally { URL.revokeObjectURL = revoke; }
-});
-test('document hidden cancels the batch and ignores the late reply even if the popover remains open', async () => {
-  const {btn,cards} = mounted(true);
-  const events = new EventTarget(), previous = document.addEventListener;
-  let finish;
-  document.addEventListener = (...args) => events.addEventListener(...args);
-  try {
-    T.previewResult = () => new Promise(resolve => finish=resolve);
-    const task = btn.onclick();
-    document.hidden = true;
-    events.dispatchEvent(new Event('visibilitychange'));
-    assert.equal(T.commands[1][0],'cancel_monitor_previews');
-    finish(encodePreviews([makeBmp(1,1,0),null]));
-    await task;
-    assert.equal(cards.hidden,true);
-    assert.equal(T.nodes.filter(n => n.tag === 'img').length,0);
-  } finally { document.hidden=false; document.addEventListener=previous; }
-});
-
-test('full recording enables previews only while actually recording, not while saving', async () => {
-  for (const [enabled, phase, permitted] of [
-    [false,'starting',false], [false,'recording',true], [false,'saving',false],
-    [true,'starting',true], [true,'recording',true], [true,'saving',false],
-  ]) {
-    const {btn, cards, close} = mounted(enabled, '', phase);
-    assert.equal(btn.disabled, !permitted);
-    T.previewResult = () => encodePreviews([makeBmp(1,1,0), null]);
-    await btn.onclick();
-    assert.equal(T.commands.filter(([name]) => name === 'monitor_previews').length, Number(permitted));
-    assert.equal(cards.hidden, !permitted);
-    close();
+test('away, blur and native clear revoke the URL exactly once without loading again', async () => {
+  for (const event of ['away','blur','monitor-preview-clear']) {
+    prepare();
+    const {wrapper,close}=mounted();
+    const revoked=[], revoke=URL.revokeObjectURL;
+    URL.revokeObjectURL=url=>{revoked.push(url); revoke(url);};
+    try {
+      await tick();
+      assert.equal(wrapper.hidden,false);
+      dispatchEvent(event==='away' ? new CustomEvent('away',{detail:true}) : new Event(event));
+      assert.equal(wrapper.hidden,true);
+      assert.equal(revoked.length,1);
+      close();
+      dispatchEvent(new Event('focus'));
+      await tick();
+      assert.equal(revoked.length,1);
+      assert.equal(calls().length,1);
+    } finally { URL.revokeObjectURL=revoke; }
   }
 });
-test('a late preview is discarded when full recording reaches saving', async () => {
-  const {btn, cards, close} = mounted(false, '', 'recording');
+test('recording starts during preview: late still never appears', async () => {
+  prepare();
   let finish;
-  T.previewResult = () => new Promise(resolve => finish=resolve);
-  const task = btn.onclick();
-  state.status.screen_recording.phase = 'saving';
-  finish(encodePreviews([makeBmp(1,1,0), null]));
-  await task;
-  assert.equal(cards.hidden, true);
-  assert.equal(T.nodes.filter(n => n.tag === 'img').length, 0);
+  T.previewResult=()=>new Promise(resolve=>finish=resolve);
+  const {wrapper,close}=mounted();
+  await tick();
+  state.status.screen_recording={phase:'recording',generation:1};
+  finish(encodePreviews([makeBmp(1,1,0)]));
+  await tick();
+  assert.equal(wrapper.hidden,true);
+  assert.equal(T.nodes.filter(n=>n.tag==='img').length,0);
   close();
 });
-
-test('losing window focus clears thumbnails without requesting new ones', async () => {
-  for (const event of ['blur', 'monitor-preview-clear']) {
-    const {btn,cards,close} = mounted(true);
-    T.previewResult = () => encodePreviews([makeBmp(1,1,0),null]);
-    await btn.onclick();
-    assert.equal(cards.hidden,false);
-    dispatchEvent(new Event(event));
-    assert.equal(cards.hidden,true);
-    assert.equal(btn.textContent,'Preview screens');
-    dispatchEvent(new Event('focus'));
-    assert.equal(T.commands.filter(([name])=>name==='monitor_previews').length,1);
-    close();
-  }
+test('unavailable preview keeps screen selection usable and queue recovers', async () => {
+  prepare();
+  T.previewResult=()=>encodePreviews([null]);
+  const a=mounted();
+  await tick();
+  assert.equal(a.wrapper.children[1].textContent, 'Preview unavailable');
+  a.close();
+  T.previewResult=()=>encodePreviews([makeBmp(1,1,0)]);
+  const b=mounted('DISPLAY2');
+  await tick();
+  assert.equal(T.nodes.filter(n=>n.tag==='img').length,1);
+  b.close();
 });

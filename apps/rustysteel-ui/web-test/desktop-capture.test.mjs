@@ -30,24 +30,18 @@ const choiceByName = label => T.choices.findLast(t => t.label === label);
 const actions = () => T.requests.filter(r => r.type !== 'clip_inputs');
 const waitPickers = () => new Promise(resolve => setImmediate(resolve));
 
-test('Ready to Capture expands without starting capture, Start and Stop are separate ephemeral IPC', async () => {
+test('Capture expands without starting video or replay; only one manual recording action', async () => {
   configured({ ...paused, enabled: true });
   const before = structuredClone(state.config.capture);
   const ready = open();
   assert.match(ready.ariaLabel, /No automatic capture source/);
   assert.deepEqual(actions(), []);
   await waitPickers();
-  assert.equal(choiceByName('Screen for desktop').value, 'Screen 2');
-  assert.ok(T.nodes.some(n => String(n.textContent).includes('Save the last 60 seconds with Alt+S')));
-  await button('Start Desktop Capture').onclick();
-  assert.deepEqual(actions(), [{ type: 'desktop_capture', active: true }]);
-  assert.deepEqual(state.config.capture, before);
-
-  state.status.manual_desktop_capture = true;
-  state.status.game = 'Screen';
-  assert.match(open().ariaLabel, /Capturing Desktop/);
-  await button('Stop Desktop Capture').onclick();
-  assert.deepEqual(actions(), [{ type: 'desktop_capture', active: true }, { type: 'desktop_capture', active: false }]);
+  assert.equal(choiceByName('Screen').value, 'Screen 2');
+  assert.ok(T.nodes.some(n => n.textContent === '60s replay · Alt+S'));
+  assert.ok(button('Record Screen'));
+  assert.equal(button('Start Desktop Capture'), undefined);
+  assert.equal(button('Stop Desktop Capture'), undefined);
   assert.deepEqual(state.config.capture, before);
 });
 
@@ -58,12 +52,12 @@ test('the master switch reflects a temporary capture over a paused configuration
   assert.equal(masterRecordingEnabled(state.config.capture, true), true);
   assert.equal(toggleByName('Enable recording').on, true);
   await waitPickers();
-  assert.equal(choiceByName('Microphone input for clips').value, 'none');
+  assert.equal(choiceByName('Microphone').value, 'none');
   await toggleByName('Enable recording').edit(false);
   assert.deepEqual(actions(), [{ type: 'set_recording_enabled', enabled: false }]);
   assert.deepEqual(state.config.capture, paused);
 
-  await choiceByName('Microphone input for clips').edit('');
+  await choiceByName('Microphone').edit('');
   assert.equal(state.config.capture.microphone, true);
   assert.equal(state.config.capture.enabled, false);
   assert.equal(state.config.capture.games, false);
@@ -80,7 +74,6 @@ test('automatic recording continues only according to the saved choices after St
     configured({ ...paused, enabled: true, games, desktop }, { manual_desktop_capture: true });
     open();
     assert.match(automaticCaptureAfterStop(state.config.capture), expected);
-    assert.ok(T.nodes.some(n => expected.test(String(n.textContent))));
     assert.equal(toggleByName('Automatic game capture').on, games);
     assert.equal(toggleByName('Automatic desktop capture').on, desktop);
   }
@@ -91,20 +84,8 @@ test('disconnected selected screen is labelled as waiting rather than previewing
   T.screens = [['Screen 1', 1920, 1080, true]];
   open();
   await new Promise(resolve => setImmediate(resolve));
-  assert.ok(choiceByName('Screen for desktop').options.some(([id,label]) => id === 'Screen 2' && label.includes('not connected')));
+  assert.ok(choiceByName('Screen').options.some(([id,label]) => id === 'Screen 2' && label.includes('not connected')));
   assert.deepEqual(actions(), []);
-});
-
-test('Start failure leaves the control enabled and does not pretend to record', async () => {
-  configured(paused);
-  T.requestError = 'RustySteel is closing';
-  open();
-  const start = button('Start Desktop Capture');
-  await start.onclick();
-  assert.equal(start.disabled, false);
-  assert.ok(T.toasts.some(t => t.includes('RustySteel is closing')));
-  assert.equal(state.status.manual_desktop_capture, undefined);
-  assert.deepEqual(state.config.capture, paused);
 });
 
 test('temporary permission waits for an actual buffer, then reflects desktop, loss and no automatic source', async () => {
@@ -124,12 +105,12 @@ test('mic track and mute are separate; mute preserves config/rolling buffer', as
   const before = structuredClone(state.config.capture);
   open();
   await waitPickers();
-  assert.equal(choiceByName('Microphone input for clips').value, '');
+  assert.equal(choiceByName('Microphone').value, '');
   assert.equal(toggleByName('Mute microphone in clips').on, true);
   await toggleByName('Mute microphone in clips').edit(false);
   assert.deepEqual(actions(), [{ type: 'microphone', off: false }]);
   assert.deepEqual(state.config.capture, before);
-  assert.ok(T.nodes.some(n => String(n.textContent).includes('previous buffered audio is kept')));
+  assert.ok(T.nodes.some(n => String(n.title).includes('previous buffered audio is kept')));
   configured(paused, { clip_mic_muted: true });
   open();
   assert.equal(toggleByName('Mute microphone in clips'), undefined);
@@ -146,18 +127,6 @@ test('the open picker updates the readiness label from existing status refresh',
   state.status.capture_problem = 'encoder failed';
   refreshCapturePicker();
   assert.equal(label.textContent, 'Recording unavailable');
-});
-
-test('Start and Stop notifications acknowledge permission, not unverified video frames', async () => {
-  configured({...paused, enabled: true, desktop: true});
-  open();
-  T.onRefreshCall = () => { state.status.manual_desktop_capture = true; state.status.capture_problem = 'encoder failed'; };
-  await button('Start Desktop Capture').onclick();
-  assert.ok(T.toasts.some(t => t.includes('Temporary capture enabled: Recording unavailable')));
-  open();
-  T.onRefreshCall = () => { state.status.manual_desktop_capture = false; state.status.game = 'Screen'; state.status.capture_problem = null; };
-  await button('Stop Desktop Capture').onclick();
-  assert.ok(T.toasts.some(t => t.includes('Temporary capture ended: After Stop, automatic desktop recording continues')));
 });
 
 test('automatic desktop or both modes wait for real frames, and the legacy desktop label is recognized', () => {
@@ -177,13 +146,14 @@ test('screen and clip microphone pickers enumerate once and show device IDs, def
   configured({...paused, microphone: true, microphone_device: 'virtual-mic'});
   open();
   await waitPickers();
-  const display = choiceByName('Screen for desktop');
-  const mic = choiceByName('Microphone input for clips');
+  const display = choiceByName('Screen');
+  const mic = choiceByName('Microphone');
   const slots = T.nodes.filter(n => n.className === 'capture-device-options');
   assert.equal(slots.length, 2);
-  // Successful snapshots have a select, plus the explicit screen preview control only.
+  // The paused screen picker has a select and a hidden preview container.
   assert.deepEqual(slots.map(slot => slot.children.length), [2, 1]);
-  assert.equal(button('Preview screens').disabled, true);
+  assert.equal(button('Preview screens'), undefined);
+  assert.equal(T.nodes.find(n => n.className === 'monitor-preview').hidden, true);
   assert.equal(T.commands.filter(([cmd]) => cmd === 'monitor_previews').length, 0);
   assert.equal(display.value, 'Screen 2');
   assert.ok(display.options.some(([id,label]) => id === 'Screen 1' && label.includes('1920') && label.includes('main')));
@@ -202,17 +172,17 @@ test('screen and clip microphone pickers enumerate once and show device IDs, def
   assert.equal(T.questions.length, 0);
 });
 
-test('active screen changes: cancel has no side effect, confirm warns temporary capture ends', async () => {
+test('active screen changes: cancel has no side effect, confirm warns unsaved buffer is cleared', async () => {
   configured({...paused, enabled: true, games: true, desktop:false}, { manual_desktop_capture: true, game: 'Screen' });
   open();
   await waitPickers();
   const before = structuredClone(state.config.capture);
   T.confirm = false;
-  assert.equal(await choiceByName('Screen for desktop').edit('Screen 1'), false);
+  assert.equal(await choiceByName('Screen').edit('Screen 1'), false);
   assert.deepEqual(state.config.capture, before);
-  assert.match(T.questions[0].detail, /ends temporary desktop capture/);
+  assert.match(T.questions[0].detail, /clears the unsaved clip buffer/);
   T.confirm = true;
-  assert.equal(await choiceByName('Screen for desktop').edit('Screen 1'), true);
+  assert.equal(await choiceByName('Screen').edit('Screen 1'), true);
   assert.equal(state.config.capture.screen, 'Screen 1');
   assert.equal(state.config.capture.desktop, false);
   assert.equal(state.config.capture.enabled, true);
@@ -224,18 +194,18 @@ test('clip microphone selection saves include and endpoint atomically, preserves
   open();
   await waitPickers();
   T.confirm = false;
-  assert.equal(await choiceByName('Microphone input for clips').edit('device:virtual-mic'), false);
+  assert.equal(await choiceByName('Microphone').edit('device:virtual-mic'), false);
   assert.equal(state.config.capture.microphone_device, 'physical-mic');
   T.confirm = true;
-  assert.equal(await choiceByName('Microphone input for clips').edit('device:virtual-mic'), true);
+  assert.equal(await choiceByName('Microphone').edit('device:virtual-mic'), true);
   assert.equal(state.config.capture.microphone_device, 'virtual-mic');
   assert.equal(state.config.capture.microphone, true);
   assert.equal(state.status.clip_mic_muted, true);
   assert.equal(state.config.capture.screen, 'Screen 2');
-  await choiceByName('Microphone input for clips').edit('none');
+  await choiceByName('Microphone').edit('none');
   assert.equal(state.config.capture.microphone, false);
   assert.equal(state.config.capture.microphone_device, 'virtual-mic');
-  await choiceByName('Microphone input for clips').edit('');
+  await choiceByName('Microphone').edit('');
   assert.equal(state.config.capture.microphone, true);
   assert.equal(state.config.capture.microphone_device, '');
   assert.equal(state.status.clip_mic_muted, true);
@@ -246,7 +216,7 @@ test('missing selected mic stays selected, runtime availability and enumeration 
   configured({...paused, microphone:true, microphone_device:'unplugged'}, {clip_mic_available:false});
   open();
   await waitPickers();
-  const mic = choiceByName('Microphone input for clips');
+  const mic = choiceByName('Microphone');
   assert.equal(mic.value, 'device:unplugged');
   assert.ok(mic.options.some(([id,label]) => id === 'device:unplugged' && label.includes('not connected')));
   const warning = T.nodes.find(n => String(n.textContent).includes('track is silent'));
@@ -259,7 +229,7 @@ test('missing selected mic stays selected, runtime availability and enumeration 
   T.requestErrors.clip_inputs = 'Enumeration failed';
   open();
   await waitPickers();
-  const unknown = choiceByName('Microphone input for clips');
+  const unknown = choiceByName('Microphone');
   assert.equal(unknown.value, 'device:unplugged');
   assert.ok(unknown.options.some(([id,label]) => id === 'device:unplugged' && label === 'Selected microphone'));
   assert.ok(T.nodes.some(n => n.textContent === 'Microphone inputs could not be loaded.'));
@@ -273,12 +243,12 @@ test('idle device changes still confirm to protect a buffer that may start concu
   open();
   await waitPickers();
   T.confirm = false;
-  assert.equal(await choiceByName('Microphone input for clips').edit('device:physical-mic'), false);
+  assert.equal(await choiceByName('Microphone').edit('device:physical-mic'), false);
   assert.equal(state.config.capture.microphone, false);
   assert.equal(T.questions.length, 1);
   assert.match(T.questions[0].detail, /If capture is active/);
   T.confirm = true;
-  assert.equal(await choiceByName('Microphone input for clips').edit('device:'), false);
+  assert.equal(await choiceByName('Microphone').edit('device:'), false);
   assert.equal(state.config.capture.microphone, false);
   assert.equal(T.questions.length, 1);
 });
