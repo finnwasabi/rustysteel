@@ -38,7 +38,7 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 
 **Microphone**
 - Noise removal with a neural network that runs on the CPU, echo removal, noise gate, compressor, and up to 30 dB of boost.
-- Studio voice, tuned to how you speak, and a voice changer.
+- Studio voice, tuned to how you speak, and a voice changer. The base mic preset and personal correction are shown separately; compare a new tuning with your current one (or no tuning) before applying or discarding it.
 - A soundboard: drop a file, give it a key, and play it into your microphone.
 
 **Clips**
@@ -233,7 +233,7 @@ Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả 
 
 **Mic**
 - Lọc ồn bằng AI chạy ngay trên CPU, khử vọng, noise gate, compressor. Mic nhỏ quá thì kéo thêm được tới 30 dB.
-- Studio voice chỉnh theo đúng giọng bạn. Thích phá thì có đổi giọng.
+- Studio voice chỉnh theo đúng giọng bạn. Thiết lập mic gốc và hiệu chỉnh cá nhân được hiển thị riêng; nghe thử hiệu chỉnh mới rồi chọn áp dụng hoặc bỏ qua. Thích phá thì có đổi giọng.
 - Soundboard: thả file vào, gán phím, bấm là cả team nghe.
 
 **Clip**

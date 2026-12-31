@@ -7,7 +7,7 @@ import { devices, importSonar, ordered, prefer, sound } from './settings.js';
 import { missing, startup } from './setup.js';
 import { find, HEAD } from './fit.js';
 import { check, voice } from './voice.js';
-import { changer, studio } from './changer.js';
+import { changer, studio, tuningSummary } from './changer.js';
 import { meter } from './meter.js';
 
 let page = 0; // 0 is the mixer
@@ -35,6 +35,7 @@ export function open(n) {
   for (const t of $('tabs').children) { t.ariaSelected = t.id === `tab${n}`; t.tabIndex = t.id === `tab${n}` ? 0 : -1; }
   $('mixer').hidden = n !== 0;
   $('channel').hidden = n === 0;
+  if (n !== 2) own?.resumeTuning?.();
   listen();
   $('sonar').scrollTop = 0;
   browsing = false;
@@ -492,7 +493,7 @@ const more = (anchor, p) => menu(anchor, [
 const starred = p => { const b = square('star', p.favourite ? tr("sonar.remove_value_from_favourites", "Remove {preset} from favourites", { preset: p.name }) : tr("sonar.add_value_to_favourites", "Add {preset} to favourites", { preset: p.name }), () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
 
 let part = ['studio', 'changer'].includes(localStorage.micPart) ? localStorage.micPart : 'preset';
-let mic, gain, fun, own; // the microphone test, its boost, the voice changer and the studio voice, which must survive a new drawing
+let mic, gain, fun, own, correction; // the microphone test, its boost, the voice changer and the studio voice, which must survive a new drawing
 function stronger() {
   const b = boost();
   return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: tr("sonar.microphone_boost", "Microphone boost") })), make('div', { className: 'body' }, make('p', { className: 'dim', textContent: tr("sonar.makes_your_voice_louder_than_the_slider_allows_whatever_preset_is_on_a", "Makes your voice louder than the slider allows, whatever preset is on. A limiter keeps shouts from distorting. Noise gets louder too, so use AI noise cancelling with a high boost.") }), make('label', { className: 'slide' }, text('', tr("sonar.boost", "Boost")), b, b.out)));
@@ -503,7 +504,7 @@ function draw() {
   resets = [];
   const now = list.find(p => p.id === id), favourites = list.filter(p => p.favourite), at = $('sonar').scrollTop;
   current = { tile: tile(now), note: text('dim') };
-  const card = make('div', { className: 'box current' }, current.tile, make('div', { className: 'cut' }, make('strong', { className: 'cut', textContent: now?.name || tr("sonar.no_preset", "No preset"), title: now?.name || '' }), current.note),
+  const card = make('div', { className: 'box current' }, current.tile, make('div', { className: 'cut' }, page === 2 && text('dim base-preset-label', tr("sonar.base_preset", "Base preset")), make('strong', { className: 'cut', textContent: now?.name || tr("sonar.no_preset", "No preset"), title: now?.name || '' }), current.note),
     make('div', { className: 'side' }, ...now ? [starred(now), square('more', tr("sonar.more_for_value", "More for {name}", { name: now.name }), e => more(e.currentTarget, now))] : []));
   const browse = make('button', { icon: browsing ? 'close' : 'search', ariaLabel: browsing ? tr("sonar.close_presets", "Close presets") : tr("sonar.browse_presets", "Browse presets"), title: browsing ? tr("sonar.close_presets", "Close presets") : tr("sonar.browse_presets", "Browse presets"), ariaExpanded: browsing, onclick: () => { browsing = !browsing; draw(); } });
   const slots = Array.from({ length: 9 }, (_, i) => favourites[i]);
@@ -512,14 +513,16 @@ function draw() {
   const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, state.status.source.presets ? empty('bring', tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.bring_yours_over_from_steelseries_sonar_sonar_keeps_its_own_copy", "Bring yours over from SteelSeries Sonar. Sonar keeps its own copy."), make('button', { className: 'main', textContent: tr("sonar.import_from_sonar", "Import from Sonar"), onclick: importSonar })) : empty(symbol(page), tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.import_one_from_a_file_with_the_button_above", "Import one from a file with the button above.")))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), tr("sonar.no_preset_on_this_channel", "No preset on this channel"), tr("sonar.the_sound_goes_through_as_it_is_pick_a_preset_to_shape_it", "The sound goes through as it is. Pick a preset to shape it."), make('button', { className: 'main', textContent: tr("sonar.browse_presets", "Browse presets"), onclick: () => { browsing = true; draw(); } })))]
       : editor();
-  if (page !== 2) redraw($('channel'), top, ...rest);
+  if (page !== 2) { redraw($('channel'), top, ...rest); own?.resumeTuning?.(); }
   else {
     // Browsing is about presets, so the other parts have to wait.
     const shown = browsing ? 'preset' : part;
     const parts = segments(tr("sonar.part_of_the_microphone_page", "Part of the microphone page"), [['preset', 'Preset'], ['studio', tr("sonar.studio_voice", "Studio voice")], ['changer', tr("sonar.voice_changer", "Voice changer")]], shown, v => { part = localStorage.micPart = v; browsing = false; draw(); });
     parts.classList.add('parts');
+    const openStudio = () => { part = localStorage.micPart = 'studio'; browsing = false; draw(); };
     redraw($('channel'), top, mic = mic?.isConnected ? mic : check(), parts,
-      ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : rest);
+      ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : [correction ??= tuningSummary(openStudio), ...rest]);
+    own?.resumeTuning?.();
   }
   status();
   $('sonar').scrollTop = at;

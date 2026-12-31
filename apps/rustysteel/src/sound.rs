@@ -217,6 +217,77 @@ pub fn analyse(tape: &[f32]) -> io::Result<serde_json::Value> {
     Ok(serde_json::to_value(found)?)
 }
 
+/// A recording belongs to the input selection and signal path that made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TuneRoute {
+    inputs: Vec<String>,
+    excluded: Vec<String>,
+    fallback: bool,
+    raw: bool,
+    compatibility: bool,
+    preset: String,
+}
+
+impl TuneRoute {
+    fn new(config: &config::Sound) -> Self {
+        Self {
+            inputs: config.inputs.clone(),
+            excluded: config.excluded_inputs.clone(),
+            fallback: config.fallback,
+            raw: config.mic_raw,
+            compatibility: config.mic_compatibility,
+            preset: config.mic.preset.clone(),
+        }
+    }
+}
+
+pub struct TuneReview {
+    generation: u64,
+    route: TuneRoute,
+    input: String,
+    tape: Vec<f32>,
+    found: serde_json::Value,
+}
+
+impl TuneReview {
+    /// Applying a correction never changes the base preset or its other controls.
+    pub fn apply(&self, sound: &mut config::Sound) -> io::Result<()> {
+        if !sound.enabled || self.route != TuneRoute::new(sound) {
+            return Err(io::Error::other("The microphone settings changed. Please tune again."));
+        }
+        sound.studio.found = Some(self.found.clone());
+        sound.studio.on = true;
+        Ok(())
+    }
+}
+
+/// Preview only the correction on the existing tune sample. It already went
+/// through the voice preset's dynamics during analysis; don't apply those twice.
+fn correction_preview(tape: &[f32], found: &serde_json::Value) -> io::Result<Vec<f32>> {
+    let studio = Studio::deserialize(found).map_err(io::Error::other)?;
+    if !sound_of(&studio) {
+        return Err(io::Error::other("Invalid voice tuning"));
+    }
+    let plan = voice::Plan {
+        settings: voice::Settings::OFF,
+        bands: Plan::default().bands,
+        gain: 1.0,
+        echo: false,
+        changer: None,
+        polish: polish::Settings::OFF,
+        studio: Some(studio),
+    };
+    let mut dsp = voice::Mic::new(&plan);
+    let mut result = Vec::with_capacity(tape.len());
+    let mut frames = [[0.0; 1]; 480];
+    for chunk in tape.chunks(frames.len()) {
+        let frames = &mut frames[..chunk.len()];
+        frames.as_flattened_mut().copy_from_slice(chunk);
+        dsp.process(frames, |out| result.extend_from_slice(out.as_flattened()));
+    }
+    Ok(result)
+}
+
 /// Linear gain of a sound that is in no channel, so that the master slider moves it too
 fn heard(s: &config::Sound) -> f32 {
     master(s) * s.master.clamp(0.0, 1.0)
@@ -565,6 +636,11 @@ pub struct Sound {
     fitting: Board,
     /// The microphone is recorded as it is, to find what suits the voice.
     tuning: bool,
+    analysing: bool,
+    tune_generation: u64,
+    tune_route: Option<TuneRoute>,
+    candidate: Option<TuneReview>,
+    studio_active: bool,
     /// Why that found nothing
     untuned: Option<String>,
     /// How loud the user wants the soundboard, before Master
@@ -586,6 +662,11 @@ impl Sound {
             board: Board::default(),
             fitting: Board::default(),
             tuning: false,
+            analysing: false,
+            tune_generation: 0,
+            tune_route: None,
+            candidate: None,
+            studio_active: false,
             untuned: None,
             own: 0.0,
             usual: Default::default(),
@@ -678,6 +759,10 @@ impl Sound {
         if !config.enabled {
             return self.stop();
         }
+        if self.tune_route.as_ref().is_some_and(|r| *r != TuneRoute::new(config)) {
+            self.cancel_tune();
+            self.untuned = Some("The microphone settings changed. Please tune again.".into());
+        }
         let mut config = config.clone();
         let mut used = vec![];
         // Before any name of a device is needed
@@ -727,6 +812,7 @@ impl Sound {
             strict: !config.fallback,
         };
         let voice = self.own_voice(&config);
+        self.studio_active = voice.studio.is_some();
         match &self.mic {
             Some(m) => {
                 m.compatibility(config.mic_compatibility);
@@ -835,41 +921,205 @@ impl Sound {
     }
 
     /// Starts to record for `analyse`.
-    pub fn tune(&mut self, config: &config::Sound) -> io::Result<()> {
-        if self.mic.is_none() {
-            return Err(io::Error::other("the sound does not go through RustySteel"));
+    pub fn tune(&mut self, config: &config::Sound) -> io::Result<u64> {
+        let m = self
+            .mic
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the sound does not go through RustySteel"))?;
+        if self.tuning || self.analysing || self.candidate.is_some() || m.stats().test != Test::Idle {
+            return Err(io::Error::other("Finish the current voice test first."));
         }
-        if self.tuning {
-            return Err(io::Error::other("your voice is being recorded already"));
-        }
+        self.tune_generation = self.tune_generation.wrapping_add(1);
+        self.tune_route = Some(TuneRoute::new(config));
         (self.tuning, self.untuned) = (true, None);
+        self.studio_active = false;
         let plan = self.own_voice(config);
         if let Some(m) = &self.mic {
             m.set(plan);
-            m.test(Test::Recording);
+            m.record_tuning();
+        }
+        Ok(self.tune_generation)
+    }
+
+    /// The recording for this generation still goes on.
+    pub fn tuning(&self, generation: u64) -> bool {
+        generation == self.tune_generation && self.tuning && self.mic.as_ref().is_some_and(|m| m.stats().test == Test::Recording)
+    }
+
+    /// End recording, restore the live plan before analysis, and hand off the sample.
+    pub fn tuned(&mut self, generation: u64) -> Option<io::Result<(String, Vec<f32>)>> {
+        if self.tune_generation != generation || !self.tuning {
+            return None;
+        }
+        self.tuning = false;
+        self.analysing = true;
+        Some((|| {
+            let m = self.mic.as_ref().ok_or_else(|| io::Error::other("the sound was switched off"))?;
+            m.test(Test::Idle);
+            let problem = m.stats().problem;
+            let clipped = m.cut_off();
+            let tape = m.take_tuning_tape();
+            match problem {
+                Some(p) => Err(io::Error::other(p)),
+                None if clipped => Err(io::Error::other(studio::Problem::Clipped.to_string())),
+                None => tape,
+            }
+        })())
+    }
+
+    pub fn complete_tune(&mut self, generation: u64, result: io::Result<(String, Vec<f32>, serde_json::Value)>) {
+        // A cancelled, superseded, or disconnected test can never publish a stale result.
+        if self.tune_generation != generation || !self.analysing {
+            return;
+        }
+        self.analysing = false;
+        match (result, self.tune_route.clone()) {
+            (Ok((input, tape, found)), Some(route)) => {
+                self.candidate = Some(TuneReview {
+                    generation,
+                    route,
+                    input,
+                    tape,
+                    found,
+                });
+                self.untuned = None;
+            }
+            (Err(e), _) => {
+                self.tune_route = None;
+                self.untuned = Some(e.to_string());
+            }
+            _ => self.tune_route = None,
+        }
+    }
+
+    /// Stop/forget an unfinished or unapplied tune; returns true if the live plan needs restoring.
+    pub fn cancel_tune(&mut self) -> bool {
+        let restore = self.tuning;
+        if restore || self.analysing || self.candidate.is_some() {
+            self.tune_generation = self.tune_generation.wrapping_add(1);
+            self.tuning = false;
+            self.analysing = false;
+            self.tune_route = None;
+            self.candidate = None;
+            self.untuned = None;
+            if let Some(m) = &self.mic {
+                m.test(Test::Idle);
+                if restore {
+                    let _ = m.take_tuning_tape();
+                }
+            }
+        }
+        restore
+    }
+
+    pub fn finish_tune_sample(&self, generation: u64) -> io::Result<()> {
+        if self.tune_generation != generation {
+            return Err(io::Error::other("This voice tuning is no longer available."));
+        }
+        if self.tuning {
+            if let Some(m) = &self.mic {
+                m.test(Test::Idle);
+            }
         }
         Ok(())
     }
 
-    /// The recording for that still goes on.
-    pub fn tuning(&self) -> bool {
-        self.mic.as_ref().is_some_and(|m| m.stats().test == Test::Recording)
-    }
-
-    /// Ends the recording, and gives what is on it.
-    pub fn tuned(&mut self) -> io::Result<Vec<f32>> {
-        self.tuning = false;
-        let m = self.mic.as_ref().ok_or_else(|| io::Error::other("the sound was switched off"))?;
-        m.test(Test::Idle);
-        match m.stats().problem {
-            Some(p) => Err(io::Error::other(p)),
-            None if m.cut_off() => Err(io::Error::other(studio::Problem::Clipped.to_string())),
-            None => Ok(m.tape()),
+    /// Leaving the panel cancels unfinished sampling, but preserves a finished correction for review.
+    pub fn leave_tune(&mut self, generation: u64, discard: bool) -> bool {
+        if self.tune_generation != generation {
+            return false;
         }
+        if discard || self.tuning || self.analysing {
+            return self.cancel_tune();
+        }
+        if self.candidate.is_some() {
+            if let Some(m) = &self.mic {
+                m.test(Test::Idle);
+            }
+        }
+        false
     }
 
-    pub fn untuned(&mut self, why: Option<String>) {
-        self.untuned = why;
+    pub fn stop_preview(&self, generation: u64) -> io::Result<()> {
+        if self.candidate.as_ref().is_none_or(|r| r.generation != generation) {
+            return Err(io::Error::other("This voice tuning is no longer available."));
+        }
+        if let Some(m) = &self.mic {
+            m.test(Test::Idle);
+        }
+        Ok(())
+    }
+
+    fn review(&self, generation: u64, config: &config::Sound) -> io::Result<&TuneReview> {
+        let r = self
+            .candidate
+            .as_ref()
+            .filter(|r| r.generation == generation)
+            .ok_or_else(|| io::Error::other("This voice tuning is no longer available."))?;
+        if !config.enabled || r.route != TuneRoute::new(config) {
+            return Err(io::Error::other("The microphone settings changed. Please tune again."));
+        }
+        let _com = Com::new()?;
+        let available = device::inputs()?;
+        let choice = Choice {
+            wanted: config.inputs.clone(),
+            excluded: config.excluded_inputs.clone(),
+            usual: self.usual.1.clone(),
+            strict: !config.fallback,
+        };
+        if device::pick(&available, &choice).is_none_or(|d| d.id != r.input) {
+            return Err(io::Error::other("The microphone changed. Please tune again."));
+        }
+        Ok(r)
+    }
+
+    pub fn preview_tune(&self, generation: u64, config: &config::Sound, after: bool) -> io::Result<()> {
+        let r = self.review(generation, config)?;
+        let m = self.mic.as_ref().ok_or_else(|| io::Error::other("the sound was switched off"))?;
+        if m.stats().test != Test::Idle {
+            return Err(io::Error::other("Finish the current voice test first."));
+        }
+        if m.listening() {
+            return Err(io::Error::other("Turn off Hear yourself before comparing the sample."));
+        }
+        // Both choices use the same local test sample. Retuning compares the saved correction
+        // with the candidate, not a second application of the preset's dynamics.
+        let saved = &config.studio;
+        let current = saved
+            .found
+            .as_ref()
+            .filter(|f| saved.on && Studio::deserialize(*f).ok().as_ref().is_some_and(sound_of));
+        let found = if after { Some(&r.found) } else { current };
+        let samples = match found {
+            Some(f) => correction_preview(&r.tape, f)?,
+            None => r.tape.clone(),
+        };
+        m.play_sample(samples);
+        Ok(())
+    }
+
+    pub fn discard_tune(&mut self, generation: u64) -> io::Result<()> {
+        if self.candidate.as_ref().is_none_or(|r| r.generation != generation) {
+            return Err(io::Error::other("This voice tuning is no longer available."));
+        }
+        self.cancel_tune();
+        Ok(())
+    }
+
+    pub fn take_review(&mut self, generation: u64, config: &config::Sound) -> io::Result<TuneReview> {
+        self.review(generation, config)?;
+        if let Some(m) = &self.mic {
+            m.test(Test::Idle);
+        }
+        self.tune_route = None;
+        Ok(self.candidate.take().expect("verified review"))
+    }
+
+    pub fn restore_review(&mut self, r: TuneReview, config: &config::Sound) {
+        if self.tune_generation == r.generation && self.candidate.is_none() && r.route == TuneRoute::new(config) {
+            self.tune_route = Some(r.route.clone());
+            self.candidate = Some(r);
+        }
     }
 
     pub fn mic(&self, action: MicAction) -> io::Result<()> {
@@ -877,6 +1127,12 @@ impl Sound {
             .mic
             .as_ref()
             .ok_or_else(|| io::Error::other("the sound does not go through RustySteel"))?;
+        if matches!(action, MicAction::Record | MicAction::Play | MicAction::Stop) && (self.tuning || self.analysing || self.candidate.is_some()) {
+            return Err(io::Error::other("Finish the voice tuning first."));
+        }
+        if action == MicAction::Listen && self.candidate.is_some() && m.stats().test == Test::Playing {
+            return Err(io::Error::other("Finish the tuning sample preview first."));
+        }
         match action {
             MicAction::Record => m.test(Test::Recording),
             MicAction::Play => m.test(Test::Playing),
@@ -899,6 +1155,8 @@ impl Sound {
     }
 
     pub fn stop(&mut self) {
+        self.cancel_tune();
+        self.studio_active = false;
         self.keeper = None;
         self.engine = None;
         self.mic = None;
@@ -1131,6 +1389,13 @@ impl Sound {
                     listening: m.listening(),
                     recorded: s.recorded,
                     tuning: self.tuning,
+                    analysing: self.analysing,
+                    tune_generation: (self.tuning || self.analysing || self.candidate.is_some()).then_some(self.tune_generation),
+                    studio_active: self.studio_active,
+                    candidate: self.candidate.as_ref().map(|r| ipc::TuneCandidate {
+                        generation: r.generation,
+                        found: r.found.clone(),
+                    }),
                     untuned: self.untuned.clone(),
                 }
             });
@@ -1230,6 +1495,132 @@ pub fn step(all: &[String], outputs: &[String], now: Option<&String>, next: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn correction() -> serde_json::Value {
+        serde_json::to_value(Studio {
+            bands: [studio::Peak {
+                hz: 1000.0,
+                db: -2.0,
+                q: 1.0,
+            }; studio::BANDS],
+            highpass: 80.0,
+            gain: 8.7,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn tuning_review_applies_only_the_correction_and_requires_same_route() {
+        let mut config = config::Sound {
+            enabled: true,
+            inputs: vec!["my mic".into()],
+            mic: config::Channel {
+                preset: "preset".into(),
+                ..Default::default()
+            },
+            studio: config::Studio {
+                on: false,
+                found: Some(serde_json::json!({"old":true})),
+                level: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let before = config.clone();
+        let r = TuneReview {
+            generation: 1,
+            route: TuneRoute::new(&config),
+            input: "my mic".into(),
+            tape: vec![0.0; 32],
+            found: correction(),
+        };
+        let mut wrong = config.clone();
+        wrong.inputs = vec!["another mic".into()];
+        let wrong_before = wrong.clone();
+        assert!(r.apply(&mut wrong).is_err());
+        assert_eq!(wrong, wrong_before);
+        r.apply(&mut config).unwrap();
+        assert_eq!(config.studio.found, Some(correction()));
+        assert!(config.studio.on);
+        config.studio.found = before.studio.found.clone();
+        config.studio.on = before.studio.on;
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn discard_and_stale_workers_cannot_replace_saved_tuning() {
+        let config = config::Sound {
+            enabled: true,
+            studio: config::Studio {
+                on: true,
+                found: Some(correction()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let before = config.clone();
+        let mut sound = Sound::new(Path::new("unused"));
+        let complete = || Ok(("mic".into(), vec![0.01; 20], correction()));
+        sound.tune_generation = 1;
+        sound.tune_route = Some(TuneRoute::new(&config));
+        sound.analysing = true;
+        sound.complete_tune(1, complete());
+        assert!(sound.candidate.is_some());
+        assert!(!sound.leave_tune(2, true)); // Stale request must not discard the new generation.
+        assert!(!sound.leave_tune(1, false)); // Leaving review preserves the result.
+        assert!(sound.candidate.is_some());
+        assert!(sound.discard_tune(2).is_err());
+        assert!(sound.candidate.is_some());
+        sound.discard_tune(1).unwrap();
+        assert!(sound.candidate.is_none());
+        sound.complete_tune(1, complete());
+        assert!(sound.candidate.is_none());
+        assert_eq!(config, before);
+        // Failure retains the original saved profile, and leaves no review.
+        sound.tune_generation = 3;
+        sound.tune_route = Some(TuneRoute::new(&config));
+        sound.analysing = true;
+        sound.complete_tune(3, Err(io::Error::other("analysis failed")));
+        assert!(sound.candidate.is_none());
+        assert_eq!(sound.untuned.as_deref(), Some("analysis failed"));
+        assert_eq!(config, before);
+        assert!(!sound.analysing);
+    }
+
+    #[test]
+    fn candidate_preview_uses_same_sample_count_and_bounds_peaks() {
+        let tape = (0..48_137).map(|n| ((n as f32) * 0.053).sin() * 0.45).collect::<Vec<_>>();
+        let original = tape.clone();
+        let preview = correction_preview(&tape, &correction()).unwrap();
+        assert_eq!(tape, original);
+        assert_eq!(preview.len(), tape.len());
+        assert!(preview.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        assert_ne!(preview, tape);
+        assert!(correction_preview(&tape, &serde_json::json!({"gain":100})).is_err());
+    }
+
+    #[test]
+    fn a_failed_save_can_restore_only_the_current_candidate() {
+        let config = config::Sound::default();
+        let mut sound = Sound::new(Path::new("unused"));
+        sound.tune_generation = 2;
+        let review = |generation| TuneReview {
+            generation,
+            route: TuneRoute::new(&config),
+            input: "mic".into(),
+            tape: vec![],
+            found: correction(),
+        };
+        sound.restore_review(review(1), &config);
+        assert!(sound.candidate.is_none());
+        sound.restore_review(review(2), &config);
+        assert_eq!(sound.candidate.as_ref().unwrap().generation, 2);
+        let mut changed = config.clone();
+        changed.inputs.push("other".into());
+        sound.cancel_tune();
+        sound.restore_review(review(3), &changed);
+        assert!(sound.candidate.is_none());
+    }
 
     #[test]
     fn chat_mix_only_turns_down() {

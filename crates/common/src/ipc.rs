@@ -205,6 +205,11 @@ pub enum Request {
     Mic {
         action: MicAction,
     },
+    /// Review a transient voice-tuning result; only Apply writes settings.
+    TuneReview {
+        generation: u64,
+        action: TuneReviewAction,
+    },
     /// Plays a sound of the soundboard, or stops it when it plays. `quiet` keeps it out of the microphone.
     PlaySound {
         id: String,
@@ -240,6 +245,25 @@ pub enum MicAction {
     Deafen,
     /// Records the voice for up to 10 seconds, or until `Stop`, and finds the settings that suit it.
     Tune,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TuneReviewAction {
+    Finish,
+    Cancel,
+    Leave,
+    StopPreview,
+    Before,
+    After,
+    Apply,
+    Discard,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TuneCandidate {
+    pub generation: u64,
+    pub found: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -477,6 +501,17 @@ pub struct Mic {
     /// That recording is for `MicAction::Tune`.
     #[serde(default)]
     pub tuning: bool,
+    #[serde(default)]
+    pub analysing: bool,
+    /// Binds all test/review actions to their current session.
+    #[serde(default)]
+    pub tune_generation: Option<u64>,
+    /// The saved correction in the current voice plan, not the other Studio effects.
+    #[serde(default)]
+    pub studio_active: bool,
+    /// A proposed correction, never part of the saved settings until applied.
+    #[serde(default)]
+    pub candidate: Option<TuneCandidate>,
     /// Why the last tuning found nothing
     #[serde(default)]
     pub untuned: Option<String>,
