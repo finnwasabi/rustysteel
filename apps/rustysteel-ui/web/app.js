@@ -41,7 +41,8 @@ function theme(name) {
   $('theme').replaceChildren(icon(picture), tr("app.theme", "Theme"));
   $('theme').ariaLabel = tr("app.theme_label", "Theme: {label}", { label });
 }
-theme(localStorage.theme || '');
+theme(document.documentElement.dataset.themePreference ?? localStorage.theme ?? '');
+delete document.documentElement.dataset.themePreference;
 $('theme').onclick = () => menu($('theme'), THEMES.map(([v, label, picture]) => [label, picture, () => { theme(v); change(c => { c.general.theme = v; }); }, { checked: v === document.documentElement.dataset.theme }]), 'right');
 
 for (const b of document.querySelectorAll('[data-window]')) b.onclick = () => invoke('window', { action: b.dataset.window });
@@ -92,7 +93,8 @@ addEventListener('error', e => toast(tr("app.something_went_wrong_in_the_window"
 addEventListener('unhandledrejection', e => toast(tr("app.something_went_wrong_in_the_window", "Something went wrong in the window"), String(e.reason), true));
 
 go(localStorage.page in pages ? localStorage.page : 'sonar');
-refresh().finally(() => invoke('window', { action: 'show' })).then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
+export const ready = refresh();
+ready.then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
   // Once for each broken file, and after the guide, which would lie over it.
   const e = state.status?.problem;
   if (e && localStorage.problem !== e) toast(...(e.includes('All of it is used') ? [tr("app.some_settings_could_not_be_read", "Some settings could not be read"), e] : [tr("app.your_settings_could_not_be_read", "Your settings could not be read"), tr("app.default_settings_error", "RustySteel started with the standard ones. {error}", { error: e })]), true);

@@ -1194,7 +1194,20 @@ impl App {
 
     fn start(&self, exe: &str) -> std::io::Result<Child> {
         let path = std::env::current_exe()?.with_file_name(exe);
-        let child = std::process::Command::new(path).spawn()?;
+        let mut command = std::process::Command::new(path);
+        if exe == "rustysteel-ui.exe" {
+            let config = lock(&self.config);
+            let light = overlay::is_light(&config.general);
+            let preference = match config.general.theme.as_str() {
+                "light" => "light",
+                "dark" => "dark",
+                _ => "",
+            };
+            command
+                .env("RUSTYSTEEL_UI_THEME", if light { "light" } else { "dark" })
+                .env("RUSTYSTEEL_UI_THEME_PREFERENCE", preference);
+        }
+        let child = command.spawn()?;
         if let Some(job) = &self.job {
             if let Err(e) = job.add(&child) {
                 log!("{exe} is not tied to this process: {e}");
