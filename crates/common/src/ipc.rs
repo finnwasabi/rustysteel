@@ -682,6 +682,40 @@ mod tests {
     }
 
     #[test]
+    fn clip_microphone_availability_round_trips_independently_of_mute() {
+        assert_eq!(Status::default().clip_mic_available, None);
+        for available in [None, Some(false), Some(true)] {
+            for muted in [false, true] {
+                let status = Status {
+                    clip_mic_available: available,
+                    clip_mic_muted: muted,
+                    ..Status::default()
+                };
+                let text = serde_json::to_string(&status).unwrap();
+                let read: Status = serde_json::from_str(&text).unwrap();
+                assert_eq!(read.clip_mic_available, available);
+                assert_eq!(read.clip_mic_muted, muted);
+            }
+        }
+    }
+
+    #[test]
+    fn status_without_clip_microphone_availability_is_still_read() {
+        for muted in [false, true] {
+            let status = Status {
+                clip_mic_available: Some(true),
+                clip_mic_muted: muted,
+                ..Status::default()
+            };
+            let mut old = serde_json::to_value(&status).unwrap();
+            assert_eq!(old.as_object_mut().unwrap().remove("clip_mic_available"), Some(true.into()));
+            let previous = serde_json::from_value::<Status>(old).unwrap();
+            assert_eq!(previous.clip_mic_available, None);
+            assert_eq!(previous.clip_mic_muted, muted);
+        }
+    }
+
+    #[test]
     fn install_update_can_bind_to_the_confirmed_version_and_read_old_requests() {
         let old: Request = serde_json::from_str(r#"{"type":"install_update"}"#).unwrap();
         assert_eq!(old, Request::InstallUpdate { version: None });
