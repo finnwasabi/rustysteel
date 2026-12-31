@@ -87,8 +87,9 @@ export function check() {
     const tuning = !!(m?.tuning || m?.analysing || m?.candidate);
     play.disabled ||= tuning || m.recording || !m.recorded;
     record.disabled ||= tuning || m.playing;
+    listen.disabled ||= !!(m?.candidate && m?.playing);
     listen.checked = !!m?.listening;
-    news.textContent = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : m.problem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
+    news.textContent = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : m.problem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : tuning ? tr("voice.finish_tuning_first", "Finish voice tuning to record another test.") : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
     news.title = news.textContent;
   }
   let timer, run = 0;

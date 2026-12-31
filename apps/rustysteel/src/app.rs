@@ -1114,6 +1114,15 @@ impl App {
     fn review_tune(&self, generation: u64, action: TuneReviewAction) -> std::io::Result<()> {
         let _operation = lock(&self.tune_operations);
         match action {
+            TuneReviewAction::Finish => lock(&self.sound).finish_tune_sample(generation),
+            TuneReviewAction::StopPreview => lock(&self.sound).stop_preview(generation),
+            TuneReviewAction::Cancel | TuneReviewAction::Leave => {
+                let restore = lock(&self.sound).leave_tune(generation, action == TuneReviewAction::Cancel);
+                if restore {
+                    self.apply_sound();
+                }
+                Ok(())
+            }
             TuneReviewAction::Before | TuneReviewAction::After => {
                 lock(&self.sound).preview_tune(generation, &self.config().sound, action == TuneReviewAction::After)
             }
@@ -1723,12 +1732,6 @@ impl App {
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
                 Request::Inputs => tell(crate::sound::inputs()),
                 Request::Mic { action: MicAction::Tune } => done(self.tune()),
-                Request::Mic {
-                    action: MicAction::CancelTune,
-                } => {
-                    self.cancel_tune();
-                    Response::Ok
-                }
                 Request::TuneReview { generation, action } => done(self.review_tune(generation, action)),
                 Request::Voices => Response::Voices {
                     voices: crate::sound::voices(),

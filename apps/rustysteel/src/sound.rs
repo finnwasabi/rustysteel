@@ -224,6 +224,8 @@ struct TuneRoute {
     excluded: Vec<String>,
     fallback: bool,
     raw: bool,
+    compatibility: bool,
+    preset: String,
 }
 
 impl TuneRoute {
@@ -233,6 +235,8 @@ impl TuneRoute {
             excluded: config.excluded_inputs.clone(),
             fallback: config.fallback,
             raw: config.mic_raw,
+            compatibility: config.mic_compatibility,
+            preset: config.mic.preset.clone(),
         }
     }
 }
@@ -932,7 +936,7 @@ impl Sound {
         let plan = self.own_voice(config);
         if let Some(m) = &self.mic {
             m.set(plan);
-            m.test(Test::Recording);
+            m.record_tuning();
         }
         Ok(self.tune_generation)
     }
@@ -1008,6 +1012,44 @@ impl Sound {
         restore
     }
 
+    pub fn finish_tune_sample(&self, generation: u64) -> io::Result<()> {
+        if self.tune_generation != generation {
+            return Err(io::Error::other("This voice tuning is no longer available."));
+        }
+        if self.tuning {
+            if let Some(m) = &self.mic {
+                m.test(Test::Idle);
+            }
+        }
+        Ok(())
+    }
+
+    /// Leaving the panel cancels unfinished sampling, but preserves a finished correction for review.
+    pub fn leave_tune(&mut self, generation: u64, discard: bool) -> bool {
+        if self.tune_generation != generation {
+            return false;
+        }
+        if discard || self.tuning || self.analysing {
+            return self.cancel_tune();
+        }
+        if self.candidate.is_some() {
+            if let Some(m) = &self.mic {
+                m.test(Test::Idle);
+            }
+        }
+        false
+    }
+
+    pub fn stop_preview(&self, generation: u64) -> io::Result<()> {
+        if self.candidate.as_ref().is_none_or(|r| r.generation != generation) {
+            return Err(io::Error::other("This voice tuning is no longer available."));
+        }
+        if let Some(m) = &self.mic {
+            m.test(Test::Idle);
+        }
+        Ok(())
+    }
+
     fn review(&self, generation: u64, config: &config::Sound) -> io::Result<&TuneReview> {
         let r = self
             .candidate
@@ -1037,9 +1079,21 @@ impl Sound {
         if m.stats().test != Test::Idle {
             return Err(io::Error::other("Finish the current voice test first."));
         }
-        // The same local test sample is used for both choices. It is not routed to apps.
-        let samples = if after { correction_preview(&r.tape, &r.found)? } else { r.tape.clone() };
-        m.listen(false); // Listen to the sample, not the sample plus your live monitor.
+        if m.listening() {
+            return Err(io::Error::other("Turn off Hear yourself before comparing the sample."));
+        }
+        // Both choices use the same local test sample. Retuning compares the saved correction
+        // with the candidate, not a second application of the preset's dynamics.
+        let saved = &config.studio;
+        let current = saved
+            .found
+            .as_ref()
+            .filter(|f| saved.on && Studio::deserialize(*f).ok().as_ref().is_some_and(sound_of));
+        let found = if after { Some(&r.found) } else { current };
+        let samples = match found {
+            Some(f) => correction_preview(&r.tape, f)?,
+            None => r.tape.clone(),
+        };
         m.play_sample(samples);
         Ok(())
     }
@@ -1073,8 +1127,11 @@ impl Sound {
             .mic
             .as_ref()
             .ok_or_else(|| io::Error::other("the sound does not go through RustySteel"))?;
-        if matches!(action, MicAction::Record | MicAction::Play) && (self.tuning || self.analysing || self.candidate.is_some()) {
+        if matches!(action, MicAction::Record | MicAction::Play | MicAction::Stop) && (self.tuning || self.analysing || self.candidate.is_some()) {
             return Err(io::Error::other("Finish the voice tuning first."));
+        }
+        if action == MicAction::Listen && self.candidate.is_some() && m.stats().test == Test::Playing {
+            return Err(io::Error::other("Finish the tuning sample preview first."));
         }
         match action {
             MicAction::Record => m.test(Test::Recording),
@@ -1082,7 +1139,7 @@ impl Sound {
             MicAction::Stop => m.test(Test::Idle),
             MicAction::Listen => m.listen(true),
             MicAction::Deafen => m.listen(false),
-            MicAction::Tune | MicAction::CancelTune => {} // needs the settings, see `App::tune`
+            MicAction::Tune => {} // needs the settings, see `App::tune`
         }
         Ok(())
     }
@@ -1333,6 +1390,7 @@ impl Sound {
                     recorded: s.recorded,
                     tuning: self.tuning,
                     analysing: self.analysing,
+                    tune_generation: (self.tuning || self.analysing || self.candidate.is_some()).then_some(self.tune_generation),
                     studio_active: self.studio_active,
                     candidate: self.candidate.as_ref().map(|r| ipc::TuneCandidate {
                         generation: r.generation,
@@ -1494,6 +1552,9 @@ mod tests {
         sound.tune_route = Some(TuneRoute::new(&config));
         sound.analysing = true;
         sound.complete_tune(1, complete());
+        assert!(sound.candidate.is_some());
+        assert!(!sound.leave_tune(2, true)); // Stale request must not discard the new generation.
+        assert!(!sound.leave_tune(1, false)); // Leaving review preserves the result.
         assert!(sound.candidate.is_some());
         assert!(sound.discard_tune(2).is_err());
         assert!(sound.candidate.is_some());

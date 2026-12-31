@@ -115,6 +115,34 @@ struct Tape {
     samples: Vec<f32>,
     input: Option<String>,
     changed: bool,
+    one_input: bool,
+}
+
+impl Tape {
+    fn append(&mut self, input: &str, x: &[f32]) -> bool {
+        if let Some(previous) = &self.input {
+            if self.one_input && previous != input {
+                self.changed = true;
+                return true;
+            }
+        } else {
+            self.input = Some(input.to_owned());
+        }
+        let room = self.samples.capacity() - self.samples.len();
+        self.samples.extend_from_slice(&x[..x.len().min(room)]);
+        self.samples.len() == self.samples.capacity()
+    }
+}
+
+fn next_play_token(current: &AtomicUsize) -> usize {
+    let mut old = current.load(Relaxed);
+    loop {
+        let token = (old & !1).wrapping_add(3);
+        match current.compare_exchange_weak(old, token, Relaxed, Relaxed) {
+            Ok(_) => return token,
+            Err(actual) => old = actual,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -242,20 +270,33 @@ impl Mic {
         match what {
             Test::Idle => {}
             Test::Recording => {
-                let mut tape = lock(&s.tape);
-                *tape = Tape {
-                    samples: Vec::with_capacity(TAPE * RATE as usize),
-                    ..Tape::default()
-                };
-                s.taped.store(0, Relaxed);
-                s.cut_off.store(0, Relaxed);
-                s.recording.store(true, Relaxed);
-                self.wake();
+                self.record_test(false);
             }
             Test::Playing => {
                 self.play_sample(lock(&s.tape).samples.clone());
             }
         }
+    }
+
+    /// For analysis the captured voice must come from one physical microphone.
+    pub fn record_tuning(&self) {
+        self.record_test(true);
+    }
+
+    fn record_test(&self, one_input: bool) {
+        let s = &self.shared;
+        s.recording.store(false, Relaxed);
+        s.play_token.fetch_and(!1, Relaxed);
+        let mut tape = lock(&s.tape);
+        *tape = Tape {
+            samples: Vec::with_capacity(TAPE * RATE as usize),
+            one_input,
+            ..Tape::default()
+        };
+        s.taped.store(0, Relaxed);
+        s.cut_off.store(0, Relaxed);
+        s.recording.store(true, Relaxed);
+        self.wake();
     }
 
     /// Whether the microphone was too loud for its own electronics in the last recording
@@ -266,14 +307,7 @@ impl Mic {
     /// Listen to a supplied test sample only on the output device, never the virtual microphone.
     pub fn play_sample(&self, samples: Vec<f32>) {
         let s = self.shared.clone();
-        let mut old = s.play_token.load(Relaxed);
-        let token = loop {
-            let token = (old & !1).wrapping_add(3);
-            match s.play_token.compare_exchange_weak(old, token, Relaxed, Relaxed) {
-                Ok(_) => break token,
-                Err(actual) => old = actual,
-            }
-        };
+        let token = next_play_token(&s.play_token);
         named("microphone test", move || {
             if let Err(e) = play(&s, token, &samples) {
                 log!("microphone test: {e}");
@@ -834,19 +868,9 @@ impl Out<'_> {
         if self.shared.recording.load(Relaxed) {
             // Only starting a new recording holds this lock, and that throws the old sound away anyway.
             if let Ok(mut tape) = self.shared.tape.try_lock() {
-                if let Some(input) = &tape.input {
-                    if input != self.input {
-                        tape.changed = true;
-                        self.shared.recording.store(false, Relaxed);
-                        return;
-                    }
-                } else {
-                    tape.input = Some(self.input.to_owned());
-                }
-                let room = tape.samples.capacity() - tape.samples.len();
-                tape.samples.extend_from_slice(&x[..x.len().min(room)]);
+                let done = tape.append(self.input, x);
                 self.shared.taped.store(tape.samples.len(), Relaxed);
-                if tape.samples.len() == tape.samples.capacity() {
+                if done {
                     self.shared.recording.store(false, Relaxed);
                 }
             }
@@ -1124,6 +1148,42 @@ fn play(shared: &Shared, token: usize, sound: &[f32]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuning_recording_rejects_a_second_physical_input_without_mixing_samples() {
+        let mut tape = Tape {
+            samples: Vec::with_capacity(8),
+            one_input: true,
+            ..Tape::default()
+        };
+        assert!(!tape.append("mic A", &[0.1, 0.2]));
+        assert!(!tape.append("mic A", &[0.3]));
+        assert!(tape.append("mic B", &[0.5, 0.6]));
+        assert!(tape.changed);
+        assert_eq!(tape.input.as_deref(), Some("mic A"));
+        assert_eq!(tape.samples, vec![0.1, 0.2, 0.3]);
+        let mut ordinary = Tape {
+            samples: Vec::with_capacity(8),
+            ..Tape::default()
+        };
+        assert!(!ordinary.append("mic A", &[0.1]));
+        assert!(!ordinary.append("mic B", &[0.2]));
+        assert!(!ordinary.changed);
+        assert_eq!(ordinary.samples, vec![0.1, 0.2]);
+    }
+
+    #[test]
+    fn old_preview_completion_cannot_clear_a_new_playback() {
+        let current = AtomicUsize::new(0);
+        let first = next_play_token(&current);
+        current.fetch_and(!1, Relaxed);
+        let second = next_play_token(&current);
+        assert_ne!(first, second);
+        assert!(current.compare_exchange(first, first & !1, Relaxed, Relaxed).is_err());
+        assert_eq!(current.load(Relaxed), second);
+        assert!(current.compare_exchange(second, second & !1, Relaxed, Relaxed).is_ok());
+        assert_eq!(current.load(Relaxed) & 1, 0);
+    }
 
     #[test]
     fn a_discontinuity_fades_without_delaying_or_changing_other_packets() {

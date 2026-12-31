@@ -123,11 +123,13 @@ export function studio() {
     } catch (e) { fail(tr("changer.voice_not_tuned", "Voice not tuned"))(e); }
     finally {
       busy = false;
+      paint();
       await tell(true);
     }
   };
-  const go = make('button', { className: 'main', onclick: () => act({ type: 'mic', action: mic?.tuning ? 'stop' : 'tune' }) });
-  const cancel = make('button', { textContent: tr("changer.cancel_tuning", "Cancel tuning"), onclick: () => act({ type: 'mic', action: 'cancel_tune' }) });
+  const sessionAction = action => Number.isSafeInteger(mic?.tune_generation) && act({ type: 'tune_review', generation: mic.tune_generation, action });
+  const go = make('button', { className: 'main', onclick: () => mic?.tuning ? sessionAction('finish') : act({ type: 'mic', action: 'tune' }) });
+  const cancel = make('button', { textContent: tr("changer.cancel_tuning", "Cancel tuning"), onclick: () => sessionAction('cancel') });
   const news = make('p', { className: 'dim', role: 'status' }), bar = make('i');
   const preview = make('div', { className: 'tuning-review', hidden: true });
   const candidateGraph = make('div', { className: 'tuning-graph' });
@@ -138,18 +140,19 @@ export function studio() {
       return act({ type: 'tune_review', generation: mic.candidate.generation, action });
     }
   };
-  const before = make('button', { icon: 'play', textContent: tr("changer.preview_without_tuning", "Without new tuning"), onclick: () => candidateAction('before') });
+  const before = make('button', { icon: 'play', textContent: tr("changer.preview_without_tuning", "Without tuning"), onclick: () => candidateAction('before') });
   const after = make('button', { icon: 'play', textContent: tr("changer.preview_new_tuning", "With new tuning"), onclick: () => candidateAction('after') });
-  const stop = make('button', { icon: 'stop', textContent: tr("changer.stop_preview", "Stop preview"), onclick: () => act({ type: 'mic', action: 'stop' }) });
+  const stop = make('button', { icon: 'stop', textContent: tr("changer.stop_preview", "Stop preview"), onclick: () => sessionAction('stop_preview') });
   const apply = make('button', { className: 'main', textContent: tr("changer.apply_tuning", "Apply tuning"), onclick: () => candidateAction('apply') });
   const discard = make('button', { textContent: tr("changer.discard_tuning", "Discard"), onclick: () => candidateAction('discard') });
+  const listenWarning = make('p', { className: 'dim', textContent: tr("changer.preview_turn_off_monitor", "Turn off Hear yourself above to compare the sample."), hidden: true });
   preview.append(make('div', { className: 'tuning-review-top' }, make('div', {}, make('h3', { textContent: tr("changer.new_tuning_not_applied", "New tuning · not applied") }), candidateGain), candidateGraph),
-    make('p', { className: 'dim', textContent: tr("changer.tuning_preview_explain", "Compare the same local test sample without or with the new correction. This does not change the sound sent to other apps.") }),
-    make('div', { className: 'tuning-preview-actions' }, before, after, stop),
+    make('p', { className: 'dim', textContent: tr("changer.tuning_preview_explain", "Compare an approximation of the new correction using the same local sample. Use headphones. Your microphone settings stay unchanged.") }),
+    listenWarning, make('div', { className: 'tuning-preview-actions' }, before, after, stop),
     make('div', { className: 'tuning-review-actions' }, discard, apply));
   const box = panel(tr("changer.studio_voice", "Studio voice"), undefined,
     active,
-    make('div', { className: 'tune' }, make('div', {}, make('h3', { textContent: tr("changer.tune_to_my_voice", "Tune to my voice") }), news, make('div', { className: 'bar' }, bar)), make('div', { className: 'tuning-preview-actions' }, cancel, go)),
+    make('div', { className: 'tune' }, make('div', {}, make('h3', { textContent: tr("changer.tune_to_my_voice", "Tune to my voice") }), news, make('p', { className: 'dim tuning-warning', textContent: tr("changer.tuning_live_warning", "While sampling your voice, the active EQ is temporarily bypassed. Tune outside of calls.") }), make('div', { className: 'bar' }, bar)), make('div', { className: 'tuning-preview-actions' }, cancel, go)),
     preview,
     make('div', { className: 'rows' },
       flip('level', tr("changer.one_loudness", "One loudness"), tr("changer.follows_your_voice_slowly_so_you_stay_as_loud_when_you_lean_back", "Follows your voice slowly, so you stay as loud when you lean back.")),
@@ -172,7 +175,10 @@ export function studio() {
       : candidate ? tr("changer.tuning_ready", "Your new correction is ready. Listen and choose whether to apply it.")
       : mic.untuned || tr("changer.talk_for_ten_seconds_an_equaliser_is_then_made_for_your_voice_and_your", "Talk for ten seconds. An equaliser is then made for your voice and your microphone.");
     preview.hidden = !candidate;
-    before.disabled = after.disabled = busy || playing;
+    const current = now().on && validCorrection(now().found);
+    before.replaceChildren(icon('play'), current ? tr("changer.preview_current_tuning", "Current tuning") : tr("changer.preview_without_tuning", "Without tuning"));
+    listenWarning.hidden = !mic?.listening;
+    before.disabled = after.disabled = busy || playing || !!mic?.listening;
     stop.hidden = !playing || !candidate;
     stop.disabled = busy;
     apply.disabled = discard.disabled = busy;
@@ -196,7 +202,7 @@ export function studio() {
         // An already completed candidate can be revisited, but never changes the live settings.
         if (!busy && !leaving && (mic?.tuning || mic?.analysing || mic?.playing && mic?.candidate)) {
           leaving = true;
-          try { await ask({ type: 'mic', action: mic.tuning || mic.analysing ? 'cancel_tune' : 'stop' }); }
+          try { await ask({ type: 'tune_review', generation: mic.tune_generation, action: 'leave' }); }
           catch { /* a closed connection cancels its tuning in the main process */ }
           finally { leaving = false; }
         }

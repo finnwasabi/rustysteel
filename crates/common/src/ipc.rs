@@ -245,13 +245,15 @@ pub enum MicAction {
     Deafen,
     /// Records the voice for up to 10 seconds, or until `Stop`, and finds the settings that suit it.
     Tune,
-    /// Cancel an unfinished tuning recording or analysis.
-    CancelTune,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TuneReviewAction {
+    Finish,
+    Cancel,
+    Leave,
+    StopPreview,
     Before,
     After,
     Apply,
@@ -501,6 +503,9 @@ pub struct Mic {
     pub tuning: bool,
     #[serde(default)]
     pub analysing: bool,
+    /// Binds all test/review actions to their current session.
+    #[serde(default)]
+    pub tune_generation: Option<u64>,
     /// The saved correction in the current voice plan, not the other Studio effects.
     #[serde(default)]
     pub studio_active: bool,
