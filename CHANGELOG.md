@@ -4,6 +4,20 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.12] - 2026-12-31
+
+### Fixed
+- Failed virtual-device installation now rolls back only newly created devices; existing working channels and unreadable recovery metadata are preserved. Propagate device enumeration errors and release owned COM strings.
+- Account for complete physical microphone packets through the DSP pipeline, reset stale exclusive-mode timing and gain when reopening, and fail closed on unavailable gain metadata. In a synthetic latency regression test, startup underruns decreased from three to zero.
+- Bound replay-ring memory and reject pathological encoder output without keyframes. Detach bounded manual-recording batches so a running writer cannot pin the newest replay allocation; verified long checked recording and playable synthetic H.264/AAC output. Stop producers promptly on explicit stop and privacy boundaries, preserve timestamp-safe trailing sound at natural game end, and safely recover old partial clips without replacing other files.
+- Preserve user configuration and recovery metadata on failed writes. Revalidate clip identity and current notes before automatic retention cleanup; protect presets and sticker references when metadata is incomplete.
+- Drain pending settings, preset and clip edits on close or language change; correct rejected-toggle display, stop live microphone monitoring when the window becomes hidden, and keep capture status and focus accurate without extra polling.
+- Retry blocked capture only on explicit request, preserve a retiring recorder's original timeout budget, and serialize audio-device changes safely. Bound temporary native media workers, balance COM/media resources, and retain export ownership until child exit. Preserve old and newly completed files when replacement fails.
+
+### Changed
+- Run a smoke test on the exact release installer before signing, with a bounded timeout and checksum verification.
+- Expanded synthetic regression coverage, including allocation bounds, microphone timing, recording boundaries, configuration recovery, and cancellation/replacement. Physical audio, actual gameplay FPS and specific device behavior require real-world validation.
+
 ## [0.13.11] - 2026-12-31
 
 ### Added
