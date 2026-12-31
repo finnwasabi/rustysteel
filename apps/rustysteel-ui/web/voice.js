@@ -56,7 +56,7 @@ export function voice(data, mic, panel, edited) {
 const act = action => ask({ type: 'mic', action }).then(() => true, e => { fail(tr("voice.microphone_test", "Microphone test"))(e); return false; });
 
 /// Which microphone, and how it sounds. Asks for news as long as it is on the page.
-export function check() {
+export function check(active = () => true) {
   const device = make('div', { className: 'cut' });
   let listed, request = 0;
   // The microphone can be chosen in the mixer, in the settings and with a key as well.
@@ -79,16 +79,18 @@ export function check() {
   list();
 
   // One after the other, or a late `listen` could win over the `deafen` for somebody who has left.
-  let turn = Promise.resolve(), steps = 0, busy = 0, hearing = false;
-  const visible = () => box.isConnected && box.checkVisibility() && !unseen();
+  let turn = Promise.resolve(), steps = 0, busy = 0, hearing = false, epoch = 0;
+  const shown = () => active() && box.isConnected && box.checkVisibility();
+  const visible = () => shown() && !unseen();
   const monitor = on => {
     hearing = on;
+    const mine = ++epoch;
     steps++;
     busy++;
-    return turn = turn.then(() => on && !visible() ? false : act(on ? 'listen' : 'deafen')).then(ok => {
+    return turn = turn.then(() => on && (!visible() || mine !== epoch || !hearing) ? false : act(on ? 'listen' : 'deafen')).then(ok => {
       steps++;
       busy--;
-      if (!ok && on) hearing = false;
+      if (!ok && on && mine === epoch) hearing = false;
       return ok;
     });
   };
@@ -120,10 +122,25 @@ export function check() {
     news.textContent = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : m.problem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : tuning ? tr("voice.finish_tuning_first", "Finish voice tuning to record another test.") : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
     news.title = news.textContent;
   }
-  let timer, run = 0, wasVisible = true;
+  let timer, run = 0, wasVisible = true, listeningEvents = false;
   async function loop() {
     clearTimeout(timer);
-    const mine = ++run, shown = box.isConnected && box.checkVisibility(), showing = shown && !unseen();
+    const mine = ++run, showing = visible();
+    if (!box.isConnected) {
+      hush();
+      if (listeningEvents) {
+        listeningEvents = false;
+        removeEventListener('away', loop);
+        document.removeEventListener('visibilitychange', loop);
+      }
+      return;
+    }
+    if (!listeningEvents) {
+      listeningEvents = true;
+      addEventListener('away', loop);
+      document.addEventListener('visibilitychange', loop);
+    }
+    if (!showing) hush();
     if (showing && !wasVisible) listed = undefined;
     wasVisible = showing;
     if (showing) {
@@ -131,17 +148,17 @@ export function check() {
       try { await tell(); } catch { /* the settings poll tells of a lost connection */ }
     }
     if (mine !== run) return;
-    if (!shown || unseen()) hush();
-    if (!box.isConnected) { removeEventListener('away', loop); document.removeEventListener('visibilitychange', loop); return; }
-    if (showing) timer = setTimeout(loop, 250);
+    if (!visible()) hush();
+    if (!box.isConnected) {
+      listeningEvents = false;
+      removeEventListener('away', loop);
+      document.removeEventListener('visibilitychange', loop);
+      return;
+    }
+    if (visible()) timer = setTimeout(loop, 250);
   }
   box.sync = loop;
   // After the caller has put it on the page
-  timer = setTimeout(() => {
-    if (!box.isConnected) return;
-    addEventListener('away', loop);
-    document.addEventListener('visibilitychange', loop);
-    loop();
-  });
+  timer = setTimeout(loop);
   return box;
 }
