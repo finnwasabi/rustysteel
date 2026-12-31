@@ -58,8 +58,8 @@ export async function play(c) {
       const results = await Promise.all(work);
       await saved();
       if (results.includes(false) || refused !== before) return false;
-      if (closed) return false;
       if (dirty === undefined && !unsaved && !titleUnsaved && !aboutUnsaved && !tagsUnsaved) return true;
+      if (closed) return false;
     }
   };
 

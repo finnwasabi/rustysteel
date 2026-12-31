@@ -512,3 +512,38 @@ test('a save refused on the second round stops the action with one message and k
   await moments.saved();
   assert.equal(c.edit.from, 9, 'pending second-round edit must be kept and saved on next flush');
 });
+
+test('leaving while Save trim waits for a succeeding save still makes the trim once', async () => {
+  const c = { id: 'clip-leave-trim', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', edit: {} };
+  moments.library.clips = [c];
+  await editor.play(c);
+  const viewer = document.getElementById('viewer');
+  const video = viewer.querySelector('video');
+
+  video.currentTime = 6;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
+
+  let resolveSave, exports = 0, exportedFrom;
+  mock.editHandler = args => {
+    if (args.id !== c.id) return;
+    return new Promise(r => { resolveSave = r; });
+  };
+  mock.exportHandler = args => {
+    exports++;
+    exportedFrom = args.job.parts[0].from;
+    return { id: 'trim-leave', name: 'trim.mp4', seconds: 24, bytes: 500 };
+  };
+
+  const saveTrimBtn = viewer.querySelectorAll('button').find(b => b.children.includes('Save trim'));
+  const clickDone = saveTrimBtn.onclick();
+  await tick();
+  assert.ok(resolveSave, 'save should be in flight');
+
+  // User closes/leaves the editor while Save trim is waiting for the save
+  viewer.leave();
+  resolveSave();
+  await clickDone;
+
+  assert.equal(exports, 1, 'trim must still be made once when the in-flight save succeeds after leave');
+  assert.equal(exportedFrom, 6);
+});
