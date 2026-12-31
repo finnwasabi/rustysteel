@@ -72,6 +72,8 @@ pub struct Capture {
     /// Empty means `Videos\RustySteel`.
     pub clip_dir: String,
     pub microphone: bool,
+    /// Empty follows the Windows default input; otherwise use only this capture endpoint.
+    pub microphone_device: String,
     /// Record what plays on the Media and Aux channels, each on a track of its own
     pub media: bool,
     /// Sound and message when a clip is saved
@@ -443,6 +445,7 @@ impl Default for Capture {
             save_hotkey: "Alt+S".into(),
             clip_dir: String::new(),
             microphone: true,
+            microphone_device: String::new(),
             media: true,
             notify: true,
             show_gg_clips: true,
@@ -595,6 +598,50 @@ mod tests {
         c.sound.routes.insert("my game.exe".into(), 4);
         c.save(&d).unwrap();
         assert_eq!(Config::load(&d), (c, None));
+    }
+
+    #[test]
+    fn legacy_capture_without_microphone_device_uses_the_windows_default() {
+        let d = dir("legacy-clip-mic-device");
+        for microphone in [false, true] {
+            fs::write(
+                d.join(FILE),
+                format!("[capture]\nfps = 30\nclip_seconds = 45\ndesktop = true\ngames = false\nmicrophone = {microphone}\n"),
+            )
+            .unwrap();
+            let (c, w) = Config::load(&d);
+            assert_eq!(w, None);
+            assert_eq!(c.capture.microphone, microphone);
+            assert_eq!(c.capture.microphone_device, "");
+            assert_eq!((c.capture.fps, c.capture.clip_seconds), (30, 45));
+            assert!(c.capture.desktop);
+            assert!(!c.capture.games);
+        }
+    }
+
+    #[test]
+    fn explicit_microphone_device_round_trips_even_when_the_track_is_off() {
+        let d = dir("explicit-clip-mic-device");
+        let id = r"Synthetic\Mic#{Opaque-Id}.01";
+        for microphone in [false, true] {
+            let mut c = Config::default();
+            c.capture.microphone = microphone;
+            c.capture.microphone_device = id.into();
+            c.capture.fps = 30;
+            c.capture.clip_seconds = 45;
+            c.sound.excluded = vec!["synthetic-excluded-device".into()];
+            c.sound.mic_boost = 6.0;
+            c.sound.mic_compatibility = true;
+            c.save(&d).unwrap();
+
+            let (loaded, w) = Config::load(&d);
+            assert_eq!(w, None);
+            assert_eq!(loaded.capture.microphone, microphone);
+            assert_eq!(loaded.capture.microphone_device, id);
+            // Covers the global microphone, the outputs and every other capture setting.
+            assert_eq!(loaded.sound, c.sound);
+            assert_eq!(loaded, c);
+        }
     }
 
     #[test]

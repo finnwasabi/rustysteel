@@ -4,6 +4,17 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.10] - 2026-12-31
+
+### Added
+- Select the screen and clip microphone directly in the Moments Capture menu or in Settings. Windows default input retains its existing behavior; an explicitly selected, disconnected microphone never silently falls back to a different device. The capture microphone is independent of the Sonar microphone configuration.
+
+### Changed
+- Changing a capture source warns that unsaved buffered clips may be discarded; switching screens ends temporary desktop capture. Start/Stop remains a rolling-buffer control and the configured clip shortcut saves clips as before.
+
+### Fixed
+- The Capture source picker reports when an explicitly selected microphone is unavailable or reconnects rather than substituting another device.
+
 ## [0.13.9] - 2026-12-31
 
 ### Added

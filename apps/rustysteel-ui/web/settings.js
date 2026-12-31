@@ -2,6 +2,7 @@ import { currentLanguage, languages, saveLanguage, t as tr } from './i18n.js';
 // Settings that have no better place.
 import { masterRecordingEnabled, recordingActive, setRecordingSource } from './recording.js';
 import { setRecordingEnabled } from './capture-controls.js';
+import { clipMicValue, micOptions, readCaptureScreens, readClipInputs, screenOptions, setCaptureDevice } from './capture-devices.js';
 import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, settled, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 import { pick as fits } from './fit.js';
@@ -57,11 +58,9 @@ const readAudio = () => Promise.all([
     return inputs;
   }),
 ]);
-const readScreens = () => load('screens', async () => {
-  const screens = await invoke('screens');
-  if (!Array.isArray(screens)) throw Error(tr("settings.no_screen_list_returned", "No screen list returned"));
-  return screens;
-});
+const readScreens = () => load('screens', readCaptureScreens);
+const readCaptureMics = () => load('clip_inputs', readClipInputs);
+const readCaptureDevices = () => Promise.all([readScreens(), readCaptureMics()]);
 
 export async function show(section) {
   if ($('settings').hidden) return;
@@ -79,7 +78,7 @@ export async function show(section) {
     draw();
   }
   if (selected === 'audio') await readAudio();
-  else if (selected === 'capture') await readScreens();
+  else if (selected === 'capture') await readCaptureDevices();
 }
 
 export const devices = () => ask({ type: 'outputs' });
@@ -193,7 +192,7 @@ function draw() {
   panel.ariaLabel = tr("settings.section_region", "{section} settings", { section: sections.find(([id]) => id === selected)[1] });
   if (!state.config) return;
   const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts, source, manual_desktop_capture: manual } = state.status, [news, label, act] = updates();
-  const now = JSON.stringify([selected, revision, general, { ...s, master: 0, profiles: 0 }, capture, manual, capture_pid, capture_restarts, state.status.capture_problem, state.status.sonar, source, news, label]);
+  const now = JSON.stringify([selected, revision, general, { ...s, master: 0, profiles: 0 }, capture, manual, capture_pid, capture_restarts, state.status.capture_problem, selected === 'capture' && state.status.clip_mic_available, state.status.sonar, source, news, label]);
   if (now === filled || inUse(panel)) return;
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
@@ -236,15 +235,21 @@ function draw() {
     if (info?.value !== undefined) return render(info.value);
     if (info?.error) return make('div', { className: 'settings-load', role: 'status' },
       make('p', { textContent: info.error }), make('button', {
-        textContent: tr("settings.try_again", "Try again"), ariaLabel: tr("settings.retry_value", "Retry {devices}", { devices: name === 'outputs' ? tr("settings.output_devices", "output devices") : name === 'inputs' ? tr("settings.microphones_lower", "microphones") : tr("settings.screens_lower", "screens") }), onclick: retry,
+        textContent: tr("settings.try_again", "Try again"), ariaLabel: tr("settings.retry_value", "Retry {devices}", { devices: name === 'outputs' ? tr("settings.output_devices", "output devices") : (name === 'inputs' || name === 'clip_inputs') ? tr("settings.microphones_lower", "microphones") : tr("settings.screens_lower", "screens") }), onclick: retry,
       }));
     return make('p', { className: 'dim', role: 'status', textContent: tr("settings.loading", "Loading…") });
   };
-  const screenChoose = () => loaded('screens', screens => {
-    const displays = [['', tr("settings.main_screen", "Main screen")], ...screens.filter(s => !s[3]).map(([name, w, h]) => [name, tr("settings.value_value_by_value", "{screen}, {width} by {height}", { screen: name.replace(/^\W+DISPLAY/i, tr("settings.screen", "Screen ")), width: w, height: h })])];
-    if (!displays.some(d => d[0] === capture.screen)) displays.push([capture.screen, tr("settings.chosen_screen_not_connected", "Chosen screen, not connected")]);
-    return choose(tr("settings.screen_for_the_desktop", "Screen for the desktop"), displays, capture.screen, set('capture', 'screen'));
-  }, readScreens);
+  const screenChoose = () => loaded('screens', screens =>
+    choose(tr("settings.screen_for_the_desktop", "Screen for the desktop"), screenOptions(screens, capture.screen), capture.screen || '', id => setCaptureDevice('screen', id)), readScreens);
+  const micInput = inputs => choose(tr("capture-devices.mic_label", "Microphone input for clips"), micOptions(inputs, capture), clipMicValue(capture), id => setCaptureDevice('mic', id));
+  const micChoose = () => {
+    const input = lists.clip_inputs?.error
+      ? make('div', { className: 'settings-load' }, micInput(undefined), loaded('clip_inputs', micInput, readCaptureMics))
+      : loaded('clip_inputs', micInput, readCaptureMics);
+    return capture.microphone && state.status.clip_mic_available === false
+      ? make('div', { className: 'settings-load' }, input, make('p', { role: 'status', textContent: tr("capture-devices.mic_unavailable", "Microphone unavailable. Its track is silent until the selected input returns.") }))
+      : input;
+  };
 
   const pages = {
     general: () => [
@@ -287,7 +292,7 @@ function draw() {
         row(tr("settings.clip_length_and_quality", "Clip length and quality"), tr("settings.clip_quality_value", "Last {seconds} seconds · {height}p · {fps} fps · {bitrate} Mbit/s. Changes restart the rolling buffer.", { seconds: capture.clip_seconds, height: capture.height, fps: capture.fps, bitrate: capture.bitrate_kbps / 1000 }), make('button', { textContent: tr("settings.edit_in_clips", "Edit in Clips"), onclick: () => dispatchEvent(new CustomEvent('go', { detail: { page: 'moments', section: 'quality' } })) })),
         row(tr("settings.video_format", "Video format"), tr("settings.h_264_plays_everywhere_hevc_looks_the_same_with_a_quarter_less_memory_", "H.264 plays everywhere. HEVC looks the same with a quarter less memory and disk, but not every phone, browser or chat can play it. A change starts the recording anew."), choose(tr("settings.video_format", "Video format"), [['h264', 'H.264'], ['hevc', 'HEVC'], ['av1', 'AV1']], capture.codec, v => change(c => { c.capture.bitrate_kbps = Math.round(c.capture.bitrate_kbps * thrift(v) / thrift(c.capture.codec)); c.capture.codec = v; })))),
       group(tr("settings.audio_tracks", "Audio tracks"),
-        row(tr("settings.record_the_microphone", "Record the microphone"), tr("settings.on_its_own_sound_track_a_change_starts_the_recording_anew_so_do_it_bef", "On its own sound track. A change starts the recording anew, so do it before the match."), toggle(tr("settings.record_the_microphone", "Record the microphone"), capture.microphone, set('capture', 'microphone'))),
+        row(tr("settings.record_the_microphone", "Record the microphone"), tr("capture-devices.settings_mic_detail", "Choose an input for clips only, independent of the Windows/Sonar microphone. None omits the track; changing the input restarts capture."), micChoose()),
         row(tr("settings.record_the_media_and_aux_channels", "Record the Media and Aux channels"), tr("settings.music_videos_and_whatever_else_you_put_there_each_on_its_own_sound_tra", "Music, videos and whatever else you put there, each on its own sound track. A change starts the recording anew."), toggle(tr("settings.record_the_media_and_aux_channels", "Record the Media and Aux channels"), capture.media, set('capture', 'media'))),
         row(tr("settings.chat_programs", "Chat programs"), tr("settings.file_names_with_commas_between_them_the_first_one_that_runs_gets_a_sou", "File names with commas between them. The first one that runs gets a sound track of its own. A change starts the recording anew."), chat())),
       group(tr("settings.clip_notifications", "Clip notifications"),

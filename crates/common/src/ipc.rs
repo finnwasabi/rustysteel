@@ -109,6 +109,10 @@ pub enum Request {
     },
     /// Atomically toggle the shared clip mute state (the capture hotkey).
     ToggleMicrophone,
+    /// The active recorder reports an opened or unavailable clip microphone; video continues either way.
+    ClipMicrophoneAvailability {
+        available: bool,
+    },
     /// Volumes and meters for the mixer
     Mixer,
     /// Slider position from 0 to 1. `channel` is a number as in Sonar, 0 is Master.
@@ -201,6 +205,8 @@ pub enum Request {
     Stay,
     /// Microphones to choose from
     Inputs,
+    /// Snapshot of all active capture endpoints, including virtual microphones.
+    ClipInputs,
     /// Microphone test
     Mic {
         action: MicAction,
@@ -369,6 +375,9 @@ pub struct Status {
     /// Muting samples leaves the microphone track and the existing buffer intact.
     #[serde(default)]
     pub clip_mic_muted: bool,
+    /// None while no clip microphone is open or being checked, false if unavailable.
+    #[serde(default)]
+    pub clip_mic_available: Option<bool>,
     pub game: Option<String>,
     pub last_clip: Option<Result<String, String>>,
     /// Clips of the match that has just ended, until they were looked at
@@ -670,6 +679,40 @@ mod tests {
         old.as_object_mut().unwrap().remove("manual_desktop_capture");
         let previous = serde_json::from_value::<Status>(old).unwrap();
         assert!(!previous.manual_desktop_capture && !previous.clip_mic_muted);
+    }
+
+    #[test]
+    fn clip_microphone_availability_round_trips_independently_of_mute() {
+        assert_eq!(Status::default().clip_mic_available, None);
+        for available in [None, Some(false), Some(true)] {
+            for muted in [false, true] {
+                let status = Status {
+                    clip_mic_available: available,
+                    clip_mic_muted: muted,
+                    ..Status::default()
+                };
+                let text = serde_json::to_string(&status).unwrap();
+                let read: Status = serde_json::from_str(&text).unwrap();
+                assert_eq!(read.clip_mic_available, available);
+                assert_eq!(read.clip_mic_muted, muted);
+            }
+        }
+    }
+
+    #[test]
+    fn status_without_clip_microphone_availability_is_still_read() {
+        for muted in [false, true] {
+            let status = Status {
+                clip_mic_available: Some(true),
+                clip_mic_muted: muted,
+                ..Status::default()
+            };
+            let mut old = serde_json::to_value(&status).unwrap();
+            assert_eq!(old.as_object_mut().unwrap().remove("clip_mic_available"), Some(true.into()));
+            let previous = serde_json::from_value::<Status>(old).unwrap();
+            assert_eq!(previous.clip_mic_available, None);
+            assert_eq!(previous.clip_mic_muted, muted);
+        }
     }
 
     #[test]

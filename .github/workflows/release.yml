@@ -1,7 +1,7 @@
 name: Release
 on:
   push:
-    tags: ['v*', '!v0.13.9-recovery']
+    tags: ['v*']
 permissions:
   contents: read
 jobs:

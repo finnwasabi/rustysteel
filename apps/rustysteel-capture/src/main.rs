@@ -184,7 +184,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     }
     let mut sources = places::follow(cfg, game.as_ref().map(|g| g.pid), &stop);
     if cfg.microphone {
-        sources.push(("Mic", audio::shared(audio::Source::Microphone)));
+        sources.push(("Mic", audio::shared(audio::Source::Microphone(cfg.microphone_device.clone()))));
     }
     let mut sound = vec![];
     for (name, source) in sources {
@@ -308,6 +308,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut foreground_excluded = false;
     let mut reported_source = false;
     let mut source_dirty = true;
+    let mut known_mic_available = None;
     let ended = loop {
         let window = game.as_ref().or(screen_game.as_ref()).filter(|_| over.is_none()).map(|g| g.window);
         let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK }, &mut save_key, window);
@@ -358,6 +359,20 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             }
             Ok(_) => {}
             Err(e) => break Err(e),
+        }
+        // Keep video readiness independent from the clip microphone. Only
+        // send an update if the existing microphone reader's availability changed.
+        let mic_available = if cfg.microphone && !stopped { audio::mic_available() } else { None };
+        if let Some(available) = mic_available.filter(|a| Some(*a) != known_mic_available) {
+            let response = match main.ask(&Request::ClipMicrophoneAvailability { available }) {
+                Ok(response) => response,
+                Err(e) => break Err(e),
+            };
+            // A retiring child cannot publish stale availability. Retry on
+            // the existing control loop if the new process is not registered yet.
+            if response != Response::Old {
+                known_mic_available = Some(available);
+            }
         }
         if picture_type.is_none() {
             picture_type = got_type.try_recv().ok().map(Arc::new);

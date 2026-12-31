@@ -34,6 +34,7 @@ async function page(saved) {
   });
   T.responses.outputs = { heads: ['standard'], outputs: [['speaker', 'Speakers']] };
   T.responses.inputs = { inputs: [['mic', 'Microphone']] };
+  T.responses.clip_inputs = { inputs: [['mic','Microphone'], ['virtual','Virtual microphone']] };
   T.screens = [['main', 1920, 1080, true], ['side', 2560, 1440, false]];
   $('settings').scrollTop = 0;
   return import(new URL('../web/settings.js', import.meta.url).href + '?' + ++fresh);
@@ -126,6 +127,14 @@ test('recording, audio, shortcut, and storage controls retain their actions', as
   assert.equal(state.config.capture.desktop, true);
   await choice('Screen for the desktop').edit('side');
   assert.equal(state.config.capture.screen, 'side');
+  assert.equal(choice('Microphone input for clips').options.some(([id,label]) => id === 'device:virtual' && label === 'Virtual microphone'), true);
+  await choice('Microphone input for clips').edit('device:virtual');
+  assert.equal(state.config.capture.microphone_device, 'virtual');
+  assert.equal(state.config.capture.microphone, true);
+  await choice('Microphone input for clips').edit('none');
+  assert.equal(state.config.capture.microphone, false);
+  assert.equal(state.config.capture.microphone_device, 'virtual');
+
   await choice('Video format').edit('hevc');
   assert.equal(state.config.capture.codec, 'hevc');
   assert.equal(state.config.capture.bitrate_kbps, 15000);

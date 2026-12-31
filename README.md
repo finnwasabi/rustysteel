@@ -44,6 +44,7 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 **Clips**
 - <kbd>Alt</kbd>+<kbd>S</kbd> saves the last 60 seconds by default. Games are found automatically, and highlights in supported VALORANT and League of Legends configurations can be saved automatically.
 - Game recording is on by default; desktop recording is opt-in. Enable both in Settings for one continuous selected-screen buffer across Alt+Tab, or open the capture status in Moments and choose **Start Desktop Capture** for a temporary screen buffer. Save a clip as usual; Stop restores your automatic recording choices. In mixed screen capture, VALORANT auto-clips require the game to fill that screen.
+- The Capture menu lets you choose the screen and the microphone input for clips. Windows default follows the normal input; an explicit unavailable microphone stays silent until it returns rather than switching to another input. None omits the microphone track. Changing an active source restarts the rolling buffer (after confirmation); saved clips stay untouched. Changing the screen ends temporary desktop capture. These controls do not change Windows or Sonar audio routing.
 - Game, Chat, Media and Mic are separate tracks in the video, so you can still mix them afterwards.
 - An editor with trimming, text, pictures, vertical video and montages. Exports hit the size that Discord allows.
 
@@ -239,6 +240,7 @@ Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả 
 **Clip**
 - Vừa có pha đẹp? <kbd>Alt</kbd>+<kbd>S</kbd> là lưu lại 60 giây trước đó theo mặc định. App tự nhận ra game và có thể tự lưu highlight trong các cấu hình VALORANT và League of Legends được hỗ trợ.
 - Mặc định app chỉ ghi game để giữ riêng tư. Bật cả ghi game và desktop trong Settings để clip liền mạch qua Alt+Tab trên màn hình đã chọn. Hoặc mở trạng thái capture trong Moments và bấm **Start Desktop Capture** để ghi màn hình tạm thời. Lưu clip như bình thường; Stop trả lại cấu hình ghi tự động. Khi ghi cả màn hình, VALORANT chỉ tự lưu highlight nếu game lấp đầy màn hình đã chọn.
+- Chọn màn hình và mic riêng cho clip ngay trong menu Capture. Mic mặc định theo Windows; mic đã chọn mà mất kết nối sẽ im lặng đến khi kết nối lại, không tự dùng mic khác. Chọn Không ghi âm mic để bỏ kênh mic. Đổi nguồn sẽ hỏi xác nhận vì có thể mất bộ đệm chưa lưu; clip đã lưu vẫn được giữ. Đổi màn hình sẽ kết thúc phiên ghi tạm thời. Không thay đổi mic mặc định Windows hay định tuyến Sonar.
 - Trong video, tiếng Game, Chat, Media và Mic nằm riêng từng track. Quay xong vẫn chỉnh to nhỏ từng cái được.
 - Cắt, chèn chữ, chèn hình, làm video dọc, ghép nhiều clip, tất cả trong app. Xuất ra vừa đúng mức Discord cho gửi.
 

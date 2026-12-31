@@ -26,7 +26,7 @@ use std::{
     process::Child,
     sync::{
         atomic::{
-            AtomicBool, AtomicU32, AtomicU64,
+            AtomicBool, AtomicU32, AtomicU64, AtomicU8,
             Ordering::{Relaxed, SeqCst},
         },
         mpsc::{Receiver, RecvTimeoutError},
@@ -91,6 +91,8 @@ pub struct App {
     announced: AtomicU32,
     /// The microphone is switched off in clips, until this program ends
     mic_off: AtomicBool,
+    /// 0 = not reported, 1 = unavailable, 2 = opened. Cleared on child restart.
+    clip_mic_available: AtomicU8,
     last_clip: Mutex<Option<Result<String, String>>>,
     /// Clips since the last game ended
     fresh: Mutex<Vec<String>>,
@@ -165,6 +167,10 @@ fn recording(c: &config::Capture) -> config::Capture {
     let mut c = c.clone();
     (c.notify, c.notify_volume, c.show_gg_clips) = (false, 0.0, false);
     (c.hotkey, c.desktop_hotkey, c.auto, c.review, c.gg_notes, c.gg_clip_dir) = Default::default();
+    // Changing the preferred mic while its track is disabled does not alter this recording.
+    if !c.microphone {
+        c.microphone_device.clear();
+    }
     c
 }
 
@@ -349,6 +355,7 @@ impl App {
             game: Mutex::new(None),
             announced: AtomicU32::new(0),
             mic_off: AtomicBool::new(false),
+            clip_mic_available: AtomicU8::new(0),
             last_clip: Mutex::new(None),
             fresh: Mutex::default(),
             review: Mutex::default(),
@@ -1198,6 +1205,7 @@ impl App {
         // ready buffer after a restart (including the tray or profile edits).
         let mut game = lock(&self.game);
         self.restart_capture.store(true, SeqCst);
+        self.clip_mic_available.store(0, SeqCst);
         self.save_clip.store(false, SeqCst);
         *game = None;
     }
@@ -1288,6 +1296,11 @@ impl App {
             capture_problem: lock(&self.capture_problem).clone(),
             manual_desktop_capture: self.manual_desktop.load(SeqCst),
             clip_mic_muted: self.mic_off.load(SeqCst),
+            clip_mic_available: match self.clip_mic_available.load(SeqCst) {
+                1 => Some(false),
+                2 => Some(true),
+                _ => None,
+            },
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             review: lock(&self.review).clone(),
@@ -1548,8 +1561,27 @@ impl App {
         None
     }
 
+    fn record_clip_mic_availability(&self, role: Option<Role>, pid: u32, available: bool) -> Response {
+        let cfg = lock(&self.config);
+        let _game = lock(&self.game); // serialize with restart and source changes
+        let active = self.manual_desktop.load(SeqCst) || cfg.capture.active();
+        if role == Some(Role::Capture)
+            && pid != 0
+            && pid == self.capture_pid.load(SeqCst)
+            && active
+            && cfg.capture.microphone
+            && !self.restart_capture.load(SeqCst)
+        {
+            self.clip_mic_available.store(u8::from(available) + 1, SeqCst);
+            Response::Ok
+        } else {
+            Response::Old
+        }
+    }
+
     fn talk(self: &Arc<Self>, mut conn: Conn) {
         let mut role = None;
+        let mut role_pid = 0;
         let mut gauges = Gauges::default();
         let mut told = None;
         let mut let_go = false;
@@ -1571,6 +1603,7 @@ impl App {
                 Request::Hello { role: r, pid } => {
                     log!("{r:?} connected, pid {pid}");
                     role = Some(r);
+                    role_pid = pid;
                     last_source = None;
                     Response::Ok
                 }
@@ -1671,6 +1704,7 @@ impl App {
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
                 }
+                Request::ClipMicrophoneAvailability { available } => self.record_clip_mic_availability(role, role_pid, available),
                 Request::ToggleMicrophone => {
                     let off = !self.mic_off.fetch_xor(true, SeqCst);
                     if role == Some(Role::Capture) {
@@ -1731,6 +1765,7 @@ impl App {
                 Request::SetVolume { channel, volume } => done(self.set_volume(channel, volume)),
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
                 Request::Inputs => tell(crate::sound::inputs()),
+                Request::ClipInputs => tell(crate::sound::clip_inputs()),
                 Request::Mic { action: MicAction::Tune } => done(self.tune()),
                 Request::TuneReview { generation, action } => done(self.review_tune(generation, action)),
                 Request::Voices => Response::Voices {
@@ -1896,6 +1931,7 @@ impl App {
                 {
                     let mut game = lock(&self.game);
                     *game = None;
+                    self.clip_mic_available.store(0, SeqCst);
                     self.save_clip.store(false, SeqCst);
                 }
                 match result {
@@ -2050,6 +2086,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn clip_mic_selection_restarts_only_an_enabled_track_and_keeps_temporary_capture() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-clip-mic-selection-{}", std::process::id()));
+        let mut cfg = Config::default();
+        (cfg.capture.enabled, cfg.capture.games, cfg.capture.desktop) = (false, false, false);
+        let app = App::new(dir.clone(), cfg, None);
+        app.desktop_capture(true).unwrap();
+        app.restart_capture.store(false, SeqCst);
+        app.update(|c| {
+            c.capture.microphone_device = "explicit input".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(app.restart_capture.load(SeqCst));
+        assert!(app.manual_desktop.load(SeqCst));
+        assert_eq!(app.config_for(Some(Role::Capture)).0.capture.microphone_device, "explicit input");
+        app.update(|c| {
+            c.capture.microphone = false;
+            Ok(())
+        })
+        .unwrap();
+        app.restart_capture.store(false, SeqCst);
+        app.update(|c| {
+            c.capture.microphone_device = "other input".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            !app.restart_capture.load(SeqCst),
+            "a dormant input choice must not discard the video buffer"
+        );
+        assert!(app.manual_desktop.load(SeqCst));
+        app.update(|c| {
+            c.capture.microphone = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(app.restart_capture.load(SeqCst));
+        assert!(app.manual_desktop.load(SeqCst));
+        assert_eq!(app.config_for(Some(Role::Capture)).0.capture.microphone_device, "other input");
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clip_mic_availability_accepts_only_the_current_active_recorder() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-clip-mic-status-{}", std::process::id()));
+        let app = App::new(dir, Config::default(), None);
+        app.capture_pid.store(100, SeqCst);
+        assert_eq!(app.record_clip_mic_availability(Some(Role::Ui), 100, true), Response::Old);
+        assert_eq!(app.record_clip_mic_availability(Some(Role::Capture), 99, true), Response::Old);
+        assert_eq!(app.record_clip_mic_availability(Some(Role::Capture), 100, false), Response::Ok);
+        assert_eq!(app.clip_mic_available.load(SeqCst), 1);
+        assert_eq!(app.record_clip_mic_availability(Some(Role::Capture), 100, true), Response::Ok);
+        assert_eq!(app.clip_mic_available.load(SeqCst), 2);
+        app.restart_capture();
+        assert_eq!(app.clip_mic_available.load(SeqCst), 0);
+        assert_eq!(app.record_clip_mic_availability(Some(Role::Capture), 100, true), Response::Old);
+        app.capture_pid.store(101, SeqCst);
+        app.restart_capture.store(false, SeqCst);
+        assert_eq!(app.record_clip_mic_availability(Some(Role::Capture), 100, true), Response::Old);
+        assert_eq!(app.record_clip_mic_availability(Some(Role::Capture), 101, false), Response::Ok);
+        assert_eq!(app.clip_mic_available.load(SeqCst), 1);
     }
 
     #[test]
