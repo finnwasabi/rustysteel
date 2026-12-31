@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
+- A replacement sound channel is now recorded even when the default devices stay the same, so it is cleaned up after an exit or a crash.
 
 ## [0.13.16] - 2026-12-31
 

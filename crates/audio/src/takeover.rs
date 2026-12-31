@@ -59,6 +59,17 @@ struct Shown {
 }
 
 impl Shown {
+    /// Include channels that GG left on. They would be silent after us.
+    fn track<'a>(&mut self, unchanged: bool, on: impl Iterator<Item = &'a device::Device>, hidden: &'a [device::Device]) -> bool {
+        let before = self.devices.len();
+        for d in on.chain(hidden) {
+            if !self.devices.contains(&d.id) {
+                self.devices.push(d.id.clone());
+            }
+        }
+        !unchanged || !hidden.is_empty() || self.devices.len() != before
+    }
+
     /// Takes in one default device. With `all_on` the channels were there to choose, so a real device is the choice of the
     /// user. Otherwise Windows may have picked it because a channel had gone, and that does not replace what is known.
     fn learn(&mut self, flow: i32, role: i32, id: &str, real: bool, all_on: bool) {
@@ -371,18 +382,13 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
             saved.learn(flow.0, role.0, &id, real, all_on);
         }
     }
-    if again && hidden.is_empty() && before == (saved.defaults.clone(), saved.own.clone()) {
-        return Ok(0);
-    }
-    // Also those that GG left on, because without anybody to play them they would be silent after us.
+    let unchanged = again && before == (saved.defaults.clone(), saved.own.clone());
     let on = outputs
         .iter()
         .chain(&inputs)
         .filter(|d| d.part().is_some() && names.contains(&d.name.as_str()));
-    for d in on.chain(&hidden) {
-        if !saved.devices.contains(&d.id) {
-            saved.devices.push(d.id.clone());
-        }
+    if !saved.track(unchanged, on, &hidden) {
+        return Ok(0);
     }
     // Written first: after a crash this is the only way back.
     saved.write(dir)?;
@@ -652,6 +658,21 @@ mod tests {
     }
 
     #[test]
+    fn an_active_replacement_is_saved_even_if_the_defaults_stay_put() {
+        let mut saved = Shown::default();
+        let mut channel = device::Device {
+            id: "old".into(),
+            name: "SteelSeries Sonar - Microphone".into(),
+            adapter: "SteelSeries Sonar Virtual Audio Device".into(),
+        };
+        assert!(saved.track(false, std::iter::once(&channel), &[]));
+        channel.id = "new".into();
+        assert!(saved.track(true, std::iter::once(&channel), &[]));
+        assert_eq!(saved.devices, ["old", "new"]);
+        assert!(!saved.track(true, std::iter::once(&channel), &[]));
+    }
+
+    #[test]
     fn a_channel_that_stays_on_is_not_forgotten() {
         let failed = || Err(windows::core::Error::from_hresult(HRESULT(-1)));
         let all = ["fine", "busy", "gone"].map(String::from);
@@ -681,6 +702,35 @@ mod tests {
         };
         assert_eq!(s.usual(eRender), ["speakers", "headset"]);
         assert_eq!(s.usual(eCapture), ["mic"]);
+    }
+
+    #[test]
+    fn recovery_keeps_each_role_across_a_sonar_restart() {
+        let dir = folder("roles");
+        let mut saved = Shown::default();
+        for flow in [eRender, eCapture] {
+            for role in ROLES {
+                saved.learn(flow.0, role.0, &format!("{}-{}", flow.0, role.0), true, false);
+            }
+        }
+        saved.write(&dir).unwrap();
+        let mut resumed = shown(&dir).unwrap();
+        for flow in [eRender, eCapture] {
+            for role in ROLES {
+                resumed.learn(flow.0, role.0, "temporary", true, false);
+            }
+        }
+        resumed.learn(eCapture.0, eCommunications.0, "new mic", true, true);
+        resumed.write(&dir).unwrap();
+        let recovered = shown(&dir).unwrap();
+        assert_eq!(recovered.usual(eRender), ["0-1", "0-0", "0-2"]);
+        assert_eq!(recovered.usual(eCapture), ["1-1", "1-0", "new mic"]);
+        let now = [(eCapture.0, eCommunications.0, true)];
+        assert_eq!(recovered.back(&now).count(), 5);
+        hide(&dir, true).unwrap();
+        assert!(!taken(&dir));
+        assert_eq!(shown(&dir).unwrap().own, [(eCapture.0, eCommunications.0)]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
