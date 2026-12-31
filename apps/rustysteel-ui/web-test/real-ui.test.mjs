@@ -186,11 +186,14 @@ test('microphone problems show in full as an alert without rewriting unchanged t
   assert.equal(problemRow.hidden, true);
   assert.equal(box.children.some(c => c.className === 'check-hint'), false);
 
+  const settingsButton = problemRow.querySelector('button');
+  page.status.source = { own: false };
   mic.problem = 'Exclusive mode failed (0x8889000A)';
   runTimers();
   await tick();
   const alert = problemRow.querySelector('p');
   assert.equal(problemRow.hidden, false);
+  assert.equal(!!settingsButton.hidden, false);
   assert.equal(news.hidden, true);
   assert.equal(alert.role, 'alert');
   assert.match(alert.textContent, /Exclusive mode failed/);
@@ -200,7 +203,12 @@ test('microphone problems show in full as an alert without rewriting unchanged t
   for (let i = 0; i < 3; i++) { runTimers(); await tick(); }
   assert.equal(alert.writes, writes);
 
-  problemRow.querySelector('button').onclick();
+  page.status.source = { own: true };
+  runTimers();
+  await tick();
+  assert.equal(!!settingsButton.hidden, false, 'Audio settings button must stay visible with own channels');
+
+  settingsButton.onclick();
   assert.deepEqual(routes, [{ page: 'settings', section: 'audio' }]);
 
   mic.problem = null;

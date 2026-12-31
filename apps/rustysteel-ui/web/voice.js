@@ -116,7 +116,6 @@ export function check() {
     }
     const hasProblem = !off && !!m.problem;
     problemRow.hidden = !hasProblem;
-    problemSettings.hidden = !!status.source?.own;
     const nextProblem = hasProblem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : '';
     if (problemText.textContent !== nextProblem) problemText.textContent = nextProblem;
     news.hidden = hasProblem;
