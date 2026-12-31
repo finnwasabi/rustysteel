@@ -5,7 +5,13 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
 - The clip editor, the Clips page and the game profiles on Home keep all their buttons in reach with a large Windows text size or on a small screen.
+
+## [0.13.16] - 2026-12-31
+
+### Fixed
+- Smooth incoming Chat voice cleaner transitions without delaying the audio or changing impact detection. This addresses abrupt changes when the cleaner switches state, not sustained muffled voice.
 
 ## [0.13.15] - 2026-12-31
 
