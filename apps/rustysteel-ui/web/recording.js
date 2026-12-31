@@ -3,7 +3,19 @@ import { t as tr } from './i18n.js';
 export const recordingActive = (c, manual = false) => !!manual || c.enabled && (c.games || c.desktop);
 export const masterRecordingEnabled = (c, manual = false) => c.enabled || !!manual;
 
+export const screenRecordingTime = seconds => {
+  const s = Math.max(0, Number(seconds) || 0);
+  return [Math.floor(s / 60), Math.floor(s % 60)].map(v => String(v).padStart(2, '0')).join(':');
+};
+
+export function screenRecordingLabel(session) {
+  if (session.phase === 'starting') return tr("screen-recording.starting", "Starting screen recording");
+  if (session.phase === 'saving') return tr("screen-recording.saving", "Saving screen recording");
+  return tr("screen-recording.active", "Recording screen · {time}", { time: screenRecordingTime(session.elapsed_seconds) });
+}
+
 export function captureLabel(c, status) {
+  if (status.screen_recording) return screenRecordingLabel(status.screen_recording);
   const manual = status.manual_desktop_capture;
   if (recordingActive(c, manual) && status.capture_problem) return tr("recording.recording_unavailable", "Recording unavailable");
   if (recordingActive(c, manual) && status.game) return tr("recording.capturing", "Capturing {source}", { source: captureSourceLabel(status.game) });

@@ -5,6 +5,7 @@ use crate::{
     gg, keys, moments,
     overlay::{self, Note},
     routes,
+    screen_record::ScreenRecord,
     sound::{Gauges, Sound},
     switcher::{self, Seen},
     tray, update,
@@ -18,7 +19,7 @@ use rustysteel_audio::{
 use rustysteel_common::{
     clips,
     config::{self, Config},
-    ipc::{Conn, MicAction, Request, Response, Role, Server, Source, Status, TuneReviewAction, Update},
+    ipc::{Conn, MicAction, Request, Response, Role, ScreenRecordingResult, Server, Source, Status, TuneReviewAction, Update},
     locale, log, named, processes,
 };
 use std::{
@@ -77,6 +78,8 @@ pub struct App {
     restart_capture: AtomicBool,
     /// Explicit temporary screen capture. Only changed under the config lock; never saved.
     manual_desktop: AtomicBool,
+    /// Explicit video session; no preference or permission persists.
+    screen_record: Mutex<ScreenRecord>,
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
     capture_problem: Mutex<Option<String>>,
@@ -345,6 +348,7 @@ impl App {
             direct_peak: AtomicU32::new(0),
             restart_capture: AtomicBool::new(false),
             manual_desktop: AtomicBool::new(false),
+            screen_record: Mutex::new(ScreenRecord::default()),
             capture_pid: AtomicU32::new(0),
             capture_restarts: AtomicU32::new(0),
             capture_problem: Mutex::default(),
@@ -396,11 +400,18 @@ impl App {
     fn update_recording<T>(&self, end_manual: bool, edit: impl FnOnce(&mut Config, bool) -> std::io::Result<T>) -> std::io::Result<T> {
         let mut cur = lock(&self.config);
         let mut new = cur.clone();
-        let manual = self.manual_desktop.load(SeqCst);
-        let result = edit(&mut new, manual)?;
+        let desktop = self.manual_desktop.load(SeqCst);
+        let video = lock(&self.screen_record).active();
+        let result = edit(&mut new, desktop || video)?;
         new.capture.check_memory(&cur.capture, config::memory_for_clips())?;
-        let keep_manual = manual && !end_manual && !capture_source_changed(&cur.capture, &new.capture);
+        let source_changed = capture_source_changed(&cur.capture, &new.capture);
+        let keep_manual = desktop && !end_manual && !source_changed;
+        let interrupt_video = video && (end_manual || source_changed || recording(&cur.capture) != recording(&new.capture));
         if new == *cur {
+            if interrupt_video {
+                lock(&self.screen_record).stop();
+                self.restart_capture_raw();
+            }
             self.set_capture_source(&cur.capture, &new.capture, keep_manual);
             return Ok(result);
         }
@@ -414,6 +425,12 @@ impl App {
             }
         }
         let exes = |c: &Config| c.sound.profiles.games.iter().map(|g| g.exe.clone()).collect::<Vec<_>>();
+        if interrupt_video {
+            // Only after the saved config change succeeded. In particular
+            // master pause/exclusions must end the video, not regrant capture.
+            lock(&self.screen_record).stop();
+            self.restart_capture_raw();
+        }
         self.set_capture_source(&cur.capture, &new.capture, keep_manual);
         if exes(&new) != exes(&cur) {
             self.restart_capture(); // it reads its settings once, at start
@@ -483,6 +500,9 @@ impl App {
     /// The channels belong to the whole PC, so they go back while another user is at it, who may run this program too.
     pub fn set_away(self: &Arc<Self>, away: bool) {
         self.away.store(away, SeqCst);
+        if away {
+            self.cancel_screen_recording();
+        }
         let app = self.clone();
         // Away from the message loop, because it takes a moment.
         named("user switch", move || app.apply_sound());
@@ -1149,7 +1169,8 @@ impl App {
     /// If both automatic sources already selected the screen, keep its ring.
     fn set_capture_source(&self, old: &config::Capture, new: &config::Capture, manual: bool) {
         let before = self.manual_desktop.swap(manual, SeqCst);
-        if recording(&effective_capture(old, before)) != recording(&effective_capture(new, manual)) {
+        let video = lock(&self.screen_record).active();
+        if recording(&effective_capture(old, before || video)) != recording(&effective_capture(new, manual || video)) {
             self.restart_capture();
         }
     }
@@ -1159,13 +1180,117 @@ impl App {
         if active && self.stopping.load(SeqCst) {
             return Err(std::io::Error::other("RustySteel is closing"));
         }
+        if lock(&self.screen_record).active() {
+            return Err(std::io::Error::other("Stop and save the screen recording first"));
+        }
         self.set_capture_source(&cfg.capture, &cfg.capture, active);
         Ok(())
     }
 
+    fn manual_capture(&self) -> bool {
+        self.manual_desktop.load(SeqCst) || lock(&self.screen_record).active()
+    }
+
     fn capture_active(&self) -> bool {
         let cfg = lock(&self.config);
-        self.manual_desktop.load(SeqCst) || cfg.capture.active()
+        self.manual_capture() || cfg.capture.active()
+    }
+
+    pub(crate) fn set_screen_recording(&self, active: bool) -> std::io::Result<()> {
+        let cfg = lock(&self.config);
+        let mut session = lock(&self.screen_record);
+        let desktop = self.manual_desktop.load(SeqCst);
+        let was = desktop || session.active();
+        if active {
+            if self.stopping.load(SeqCst) || self.away.load(SeqCst) {
+                return Err(std::io::Error::other(
+                    "Screen recording is unavailable while the session is away or closing",
+                ));
+            }
+            let switch = recording(&effective_capture(&cfg.capture, was)) != recording(&effective_capture(&cfg.capture, true));
+            let retiring = self.capture_pid.load(SeqCst);
+            let retiring = (retiring != 0 && (switch || self.restart_capture.load(SeqCst))).then_some(retiring);
+            session.start(retiring)?;
+            drop(session);
+            if switch {
+                self.restart_capture_raw();
+            }
+        } else {
+            session.stop();
+            let now = desktop || session.active();
+            drop(session);
+            if recording(&effective_capture(&cfg.capture, was)) != recording(&effective_capture(&cfg.capture, now)) {
+                self.restart_capture_raw();
+            }
+        }
+        Ok(())
+    }
+
+    /// Privacy/session boundary: stop the source immediately and never let a
+    /// pending manual request start again with the next child.
+    pub fn cancel_screen_recording(&self) {
+        let _cfg = lock(&self.config);
+        let mut session = lock(&self.screen_record);
+        if session.active() {
+            session.stop();
+            drop(session);
+            self.restart_capture_raw();
+        }
+    }
+
+    pub(crate) fn screen_recording_status(&self) -> Option<rustysteel_common::ipc::ScreenRecordingStatus> {
+        lock(&self.screen_record).status()
+    }
+
+    fn screen_command(&self, role: Option<Role>, pid: u32, known: &mut Option<(u64, bool)>) -> Option<Response> {
+        if role != Some(Role::Capture) || pid == 0 || pid != self.capture_pid.load(SeqCst) {
+            return None;
+        }
+        let cfg = lock(&self.config);
+        let ready = lock(&self.game)
+            .as_ref()
+            .is_some_and(|g| g == "Desktop" || g == "Screen" || g.starts_with("Screen ("));
+        let mut session = lock(&self.screen_record);
+        if session.expire(Instant::now()) {
+            drop(session);
+            self.restart_capture_raw();
+            return Some(Response::Stop);
+        }
+        let (generation, active) = session.command(pid, ready, *known)?;
+        *known = Some((generation, active));
+        let keep_capture = active
+            || recording(&effective_capture(&cfg.capture, true)) == recording(&effective_capture(&cfg.capture, self.manual_desktop.load(SeqCst)));
+        Some(Response::ScreenRecording {
+            generation,
+            active,
+            keep_capture,
+        })
+    }
+
+    fn screen_finished(&self, role: Option<Role>, pid: u32, generation: u64, result: ScreenRecordingResult) -> Response {
+        if role != Some(Role::Capture) || pid == 0 || pid != self.capture_pid.load(SeqCst) {
+            return Response::Old;
+        }
+        let cfg = lock(&self.config);
+        if !lock(&self.screen_record).finish(pid, generation, result.clone()) {
+            return Response::Old;
+        }
+        if recording(&effective_capture(&cfg.capture, true)) != recording(&effective_capture(&cfg.capture, self.manual_desktop.load(SeqCst))) {
+            self.restart_capture_raw();
+        }
+        let notify = cfg.capture.notify;
+        let general = cfg.general.clone();
+        let volume = cfg.capture.notify_volume;
+        drop(cfg);
+        log!("screen recording: {result:?}");
+        if let Ok(path) = &result.result {
+            // The saved file is discovered by the usual Moments library scan.
+            *lock(&self.last_clip) = Some(Ok(path.clone()));
+        }
+        if notify {
+            tray::tell_screen_recording(&result, &general, volume);
+        }
+        Response::Ok
     }
 
     // Config then readiness lock, the same order as source changes. A restart
@@ -1175,8 +1300,8 @@ impl App {
             return false;
         }
         let cfg = lock(&self.config);
+        let active = self.manual_capture() || cfg.capture.active();
         let game = lock(&self.game);
-        let active = self.manual_desktop.load(SeqCst) || cfg.capture.active();
         let ready = active && !self.stopping.load(SeqCst) && !self.restart_capture.load(SeqCst) && game.is_some();
         if !ready {
             self.save_clip.store(false, SeqCst);
@@ -1195,12 +1320,17 @@ impl App {
         let cur = lock(&self.config);
         let mut config = cur.clone();
         if role == Some(Role::Capture) {
-            config.capture = effective_capture(&config.capture, self.manual_desktop.load(SeqCst));
+            config.capture = effective_capture(&config.capture, self.manual_capture());
         }
         (config, self.revision.load(SeqCst))
     }
 
     pub fn restart_capture(&self) {
+        lock(&self.screen_record).stop();
+        self.restart_capture_raw();
+    }
+
+    fn restart_capture_raw(&self) {
         // Serialize with worker readiness so an old child cannot advertise a
         // ready buffer after a restart (including the tray or profile edits).
         let mut game = lock(&self.game);
@@ -1288,6 +1418,10 @@ impl App {
 
     fn status(&self) -> Status {
         let sound = lock(&self.sound).status();
+        let (screen_recording, screen_recording_result) = {
+            let session = lock(&self.screen_record);
+            (session.status(), session.last())
+        };
         Status {
             version: env!("CARGO_PKG_VERSION").into(),
             uptime_seconds: self.started.elapsed().as_secs(),
@@ -1295,6 +1429,8 @@ impl App {
             capture_restarts: self.capture_restarts.load(SeqCst),
             capture_problem: lock(&self.capture_problem).clone(),
             manual_desktop_capture: self.manual_desktop.load(SeqCst),
+            screen_recording,
+            screen_recording_result,
             clip_mic_muted: self.mic_off.load(SeqCst),
             clip_mic_available: match self.clip_mic_available.load(SeqCst) {
                 1 => Some(false),
@@ -1563,8 +1699,8 @@ impl App {
 
     fn record_clip_mic_availability(&self, role: Option<Role>, pid: u32, available: bool) -> Response {
         let cfg = lock(&self.config);
+        let active = self.manual_capture() || cfg.capture.active();
         let _game = lock(&self.game); // serialize with restart and source changes
-        let active = self.manual_desktop.load(SeqCst) || cfg.capture.active();
         if role == Some(Role::Capture)
             && pid != 0
             && pid == self.capture_pid.load(SeqCst)
@@ -1586,6 +1722,7 @@ impl App {
         let mut told = None;
         let mut let_go = false;
         let mut known_mute = None;
+        let mut known_screen = None;
         let mut last_source = None::<String>;
         loop {
             let req = match conn.receive() {
@@ -1605,15 +1742,18 @@ impl App {
                     role = Some(r);
                     role_pid = pid;
                     last_source = None;
+                    known_screen = None;
                     Response::Ok
                 }
                 Request::Poll => {
                     if let Some(answer) = self.poll_command(role, &mut known_mute, &mut let_go) {
                         answer
+                    } else if let Some(answer) = self.screen_command(role, role_pid, &mut known_screen) {
+                        answer
                     } else {
                         let cfg = lock(&self.config);
                         // Normal recording keeps the existing allocation-free poll.
-                        let manual = self.manual_desktop.load(SeqCst);
+                        let manual = self.manual_capture();
                         if manual && cfg.capture.auto.enabled && !(cfg.capture.enabled && cfg.capture.games) {
                             let capture = effective_capture(&cfg.capture, true);
                             news(&capture, &mut told).unwrap_or(Response::Ok)
@@ -1644,6 +1784,32 @@ impl App {
                     Response::Ok
                 }
                 Request::DesktopCapture { active } => done(self.desktop_capture(active)),
+                Request::ScreenRecording { active } => done(self.set_screen_recording(active)),
+                Request::ScreenRecordingStarted { generation } => {
+                    if role == Some(Role::Capture)
+                        && role_pid != 0
+                        && role_pid == self.capture_pid.load(SeqCst)
+                        && !self.stopping.load(SeqCst)
+                        && !self.restart_capture.load(SeqCst)
+                        && lock(&self.screen_record).started(role_pid, generation)
+                    {
+                        Response::Ok
+                    } else {
+                        Response::Old
+                    }
+                }
+                Request::ScreenRecordingProgress { generation, seconds } => {
+                    if role == Some(Role::Capture)
+                        && role_pid != 0
+                        && role_pid == self.capture_pid.load(SeqCst)
+                        && lock(&self.screen_record).progress(role_pid, generation, seconds)
+                    {
+                        Response::Ok
+                    } else {
+                        Response::Old
+                    }
+                }
+                Request::ScreenRecordingFinished { generation, result } => self.screen_finished(role, role_pid, generation, result),
                 Request::SetRecordingEnabled { enabled } => done(self.set_recording_enabled(enabled)),
                 Request::SaveClip => {
                     if self.save_request(true) {
@@ -1658,7 +1824,7 @@ impl App {
                     let cfg = lock(&self.config);
                     // A child that belongs to the old screen may still report
                     // a frame after Stop. Serialize this with source changes.
-                    let active = self.manual_desktop.load(SeqCst) || cfg.capture.active();
+                    let active = self.manual_capture() || cfg.capture.active();
                     let mut current = lock(&self.game);
                     if role != Some(Role::Capture) || active && !self.restart_capture.load(SeqCst) {
                         log!("recording: {game:?}");
@@ -1927,7 +2093,13 @@ impl App {
                     *lock(&self.capture_problem) = None;
                     self.watch(c)
                 });
-                self.capture_pid.store(0, SeqCst);
+                // An interrupted manual session is never restarted; only the
+                // old child explicitly retiring for Start may hand over.
+                {
+                    let _cfg = lock(&self.config);
+                    let ended = self.capture_pid.swap(0, SeqCst);
+                    lock(&self.screen_record).child_ended(ended);
+                }
                 {
                     let mut game = lock(&self.game);
                     *game = None;
@@ -1977,7 +2149,13 @@ impl App {
                 Err(_) => return false,
             }
             let stop = self.stopping.load(SeqCst) || self.capture_should_stop(Some(Role::Capture));
-            if stop && asked.get_or_insert_with(Instant::now).elapsed() > time_to_stop(&lock(&self.config).capture) {
+            let mut wait = time_to_stop(&lock(&self.config).capture);
+            if lock(&self.screen_record).active() {
+                // A long video is already on disk, but finalizing its sample
+                // tables and syncing a large file needs a bounded extra wait.
+                wait = wait.max(Duration::from_secs(45));
+            }
+            if stop && asked.get_or_insert_with(Instant::now).elapsed() > wait {
                 log!("capture did not stop in time");
                 let _ = child.kill();
                 let _ = child.wait();
@@ -2023,6 +2201,62 @@ mod tests {
                 if round == 5 { GameCheck::Search } else { GameCheck::Poll }
             );
         }
+    }
+
+    #[test]
+    fn manual_screen_stop_keeps_only_an_independently_permitted_screen_source() {
+        for automatic in [false, true] {
+            let mut config = Config::default();
+            (config.capture.enabled, config.capture.games, config.capture.desktop) = (automatic, automatic, automatic);
+            config.capture.notify = false;
+            config.capture.screen = "chosen screen".into();
+            config.capture.microphone = false;
+            let dir = std::env::temp_dir().join(format!("rustysteel-screen-video-{}-{automatic}", std::process::id()));
+            config.save(&dir).unwrap();
+            let before = std::fs::read(dir.join("config.toml")).unwrap();
+            let app = App::new(dir, config.clone(), None);
+            app.set_screen_recording(true).unwrap();
+            assert!(app.capture_active());
+            let (effective, _) = app.config_for(Some(Role::Capture));
+            assert!(effective.capture.enabled && effective.capture.games && effective.capture.desktop);
+            assert_eq!(effective.capture.screen, config.capture.screen);
+            assert_eq!(effective.capture.microphone, config.capture.microphone);
+            assert!(!app.manual_desktop.load(SeqCst));
+
+            // Synthetic child readiness; no capture process is started.
+            app.capture_pid.store(123, SeqCst);
+            app.restart_capture.store(false, SeqCst);
+            *lock(&app.game) = Some("Screen".into());
+            let mut known = None;
+            let Some(Response::ScreenRecording { generation, active: true, .. }) = app.screen_command(Some(Role::Capture), 123, &mut known) else { panic!("no start") };
+            assert_eq!(app.screen_command(Some(Role::Capture), 123, &mut known), None);
+            assert!(lock(&app.screen_record).started(123, generation));
+            assert!(lock(&app.screen_record).progress(123, generation, 2));
+
+            app.set_screen_recording(false).unwrap();
+            assert!(app.screen_recording_status().is_some(), "saving stays active");
+            assert_eq!(app.screen_command(Some(Role::Capture), 123, &mut known), Some(Response::ScreenRecording {
+                generation, active: false, keep_capture: automatic
+            }));
+            let result = ScreenRecordingResult { result: Ok("synthetic.mp4".into()), interrupted: None };
+            assert_eq!(app.screen_finished(Some(Role::Capture), 124, generation, result.clone()), Response::Old);
+            assert_eq!(app.screen_finished(Some(Role::Capture), 123, generation, result), Response::Ok);
+            assert!(app.screen_recording_status().is_none());
+            assert_eq!(app.capture_active(), config.capture.active());
+            assert_eq!(app.config_for(Some(Role::Ui)).0, config);
+            assert_eq!(std::fs::read(app.dir.join("config.toml")).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn pending_screen_recording_never_restarts_after_privacy_cancel() {
+        let cfg = Config::default();
+        let app = App::new(std::env::temp_dir().join(format!("rustysteel-screen-cancel-{}", std::process::id())), cfg, None);
+        app.set_screen_recording(true).unwrap();
+        app.cancel_screen_recording();
+        assert!(app.screen_recording_status().is_none());
+        assert!(app.restart_capture.load(SeqCst));
+        assert!(lock(&app.screen_record).last().unwrap().result.is_err());
     }
 
     #[test]

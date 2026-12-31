@@ -350,7 +350,10 @@ pub fn name_sounds(path: &Path, names: &[&str]) -> io::Result<()> {
 
 impl Mp4 {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let mut file = File::open(path)?;
+        Self::parse_file(File::open(path)?)
+    }
+
+    fn parse_file(mut file: File) -> io::Result<Self> {
         let end = file.metadata()?.len();
         let (moov, _) = index(&mut file, end)?;
         let mut c = Cursor(find(&moov, &[b"mvhd"])?);
@@ -429,12 +432,29 @@ pub struct Writer {
     /// Bytes kept free for the index
     room: usize,
     tracks: Vec<Writing>,
+    checkpointed: bool,
 }
 
 impl Writer {
     /// `packets` is a guess of how many packets there will be, for the room of the index.
     pub fn create(path: &Path, tracks: Vec<NewTrack>, packets: usize) -> io::Result<Self> {
-        let mut file = BufWriter::with_capacity(1 << 20, File::create(path)?);
+        Self::from_file(File::create(path)?, tracks, packets)
+    }
+
+    /// A manual recording must never truncate a name another process owns.
+    pub fn create_new(path: &Path, tracks: Vec<NewTrack>, packets: usize) -> io::Result<Self> {
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ, never concurrent write/rename
+        }
+        Self::from_file(options.open(path)?, tracks, packets)
+    }
+
+    fn from_file(file: File, tracks: Vec<NewTrack>, packets: usize) -> io::Result<Self> {
+        let mut file = BufWriter::with_capacity(1 << 20, file);
         let ftyp = make(b"ftyp", |b| b.extend(b"isom\0\0\x02\0isomiso2avc1mp41"));
         file.write_all(&ftyp)?;
         let room = 1024 + packets * 14 + tracks.len() * 512;
@@ -447,6 +467,7 @@ impl Writer {
             file,
             at: (ftyp.len() + room + 16) as u64,
             room,
+            checkpointed: false,
             tracks: tracks
                 .into_iter()
                 .map(|track| Writing {
@@ -491,6 +512,42 @@ impl Writer {
         Ok(())
     }
 
+    /// Change the visible edit for a running recording. The audio clock
+    /// can start later than video and its encoder can run past the stop.
+    pub fn set_edit(&mut self, track: usize, skip: i64, length: Option<i64>) {
+        self.tracks[track].track.skip = skip;
+        self.tracks[track].track.length = length;
+    }
+
+    /// Commit a playable index without closing a long recording. All packets
+    /// flushed so far remain on disk. A later append is outside the old mdat
+    /// until the next checkpoint, so recovery can trim it to the committed end.
+    /// An index that does not fit the initial reservation is not overwritten.
+    pub fn checkpoint(&mut self) -> io::Result<()> {
+        for t in 0..self.tracks.len() {
+            self.flush(t)?;
+        }
+        let moov = self.index();
+        if moov.len() != self.room && moov.len() + 8 > self.room {
+            return Err(io::Error::other("recording index no longer fits its reservation"));
+        }
+        self.file.flush()?;
+        let start = (FTYP + self.room) as u64;
+        let f = self.file.get_mut();
+        f.seek(SeekFrom::Start(start + 8))?;
+        f.write_all(&(self.at - start).to_be_bytes())?;
+        f.seek(SeekFrom::Start(FTYP as u64))?;
+        f.write_all(&moov)?;
+        if self.room > moov.len() {
+            f.write_all(&((self.room - moov.len()) as u32).to_be_bytes())?;
+            f.write_all(b"free")?;
+        }
+        f.sync_data()?;
+        f.seek(SeekFrom::Start(self.at))?;
+        self.checkpointed = true;
+        Ok(())
+    }
+
     /// Returns the size of the file.
     pub fn finish(mut self) -> io::Result<u64> {
         for t in 0..self.tracks.len() {
@@ -507,6 +564,13 @@ impl Writer {
         let start = (FTYP + self.room) as u64;
         f.seek(SeekFrom::Start(start + 8))?;
         f.write_all(&(self.at - start).to_be_bytes())?;
+        if !fits && self.checkpointed {
+            // The final index follows mdat; otherwise the earlier front
+            // checkpoint would still be the first moov found by readers.
+            f.seek(SeekFrom::Start(FTYP as u64))?;
+            f.write_all(&(self.room as u32).to_be_bytes())?;
+            f.write_all(b"free")?;
+        }
         if fits {
             f.seek(SeekFrom::Start(FTYP as u64))?;
             f.write_all(&moov)?;
@@ -546,6 +610,86 @@ impl Writer {
         })
     }
 }
+
+/// Trims any bytes appended after a committed front checkpoint. Does not
+/// modify a normal completed file whose moov is after mdat. The caller first
+/// checks the indexed picture/packet bounds; only its own manual partials use this.
+pub fn recover_checkpoint(path: &Path) -> io::Result<()> {
+    let mut options = File::options();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0); // Exclusive while reading AND trimming checkpoint.
+    }
+    let clip = Mp4::parse_file(options.open(path)?)?;
+    if clip.picture()?.packets.first().is_none_or(|p| !p.key) {
+        return Err(bad("recording checkpoint has no key picture"));
+    }
+    let packets = clip.tracks.into_iter().flat_map(|t| t.packets).collect::<Vec<_>>();
+    let mut file = clip.file;
+    let end = file.metadata()?.len();
+    let mut at = 0u64;
+    let mut indexed = false;
+    while at + 8 <= end {
+        file.seek(SeekFrom::Start(at))?;
+        let mut header = [0u8; 8];
+        file.read_exact(&mut header)?;
+        let mut size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
+        let mut head = 8;
+        if size == 1 {
+            let mut extended = [0u8; 8];
+            file.read_exact(&mut extended)?;
+            size = u64::from_be_bytes(extended);
+            head = 16;
+        }
+        if size < head || size > end - at {
+            return Err(bad("invalid recording checkpoint"));
+        }
+        match &header[4..8] {
+            b"moov" => indexed = true,
+            b"mdat" if indexed => {
+                // The crash may have happened after the header grew but
+                // before the front moov was replaced. Its actual committed
+                // index, not the newer length field, defines the safe end.
+                let first = at + head;
+                let mut committed = first;
+                for packet in &packets {
+                    let last = packet
+                        .offset
+                        .checked_add(packet.size as u64)
+                        .ok_or_else(|| bad("recording packet offset overflow"))?;
+                    if packet.offset < first || last > at + size {
+                        return Err(bad("recording packet outside committed media"));
+                    }
+                    committed = committed.max(last);
+                }
+                let new_size = committed - at;
+                if head == 16 {
+                    file.seek(SeekFrom::Start(at + 8))?;
+                    file.write_all(&new_size.to_be_bytes())?;
+                } else {
+                    let new_size = u32::try_from(new_size).map_err(|_| bad("recording media length overflow"))?;
+                    file.seek(SeekFrom::Start(at))?;
+                    file.write_all(&new_size.to_be_bytes())?;
+                }
+                if committed < end {
+                    file.set_len(committed)?;
+                }
+                file.sync_data()?;
+                return Ok(());
+            }
+            b"mdat" => return Ok(()),
+            _ => {}
+        }
+        at += size;
+    }
+    Err(bad("recording checkpoint has no media"))
+}
+
+#[cfg(test)]
+#[path = "mp4_checkpoint_tests.rs"]
+mod checkpoint_tests;
 
 const MATRIX: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 const FTYP: usize = 32;

@@ -9,6 +9,7 @@ mod events;
 mod eye;
 mod game;
 mod league;
+mod manual;
 mod media;
 mod pack;
 mod places;
@@ -29,7 +30,7 @@ use rustysteel_common::{
     data_dir,
     games::Game as Profile,
     hotkey,
-    ipc::{connect, pipe_name, Conn, Request, Response, Role},
+    ipc::{connect, pipe_name, Conn, Request, Response, Role, ScreenRecordingResult},
     locale::Message,
     log, logging,
 };
@@ -38,10 +39,10 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed},
         mpsc, Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use windows::Win32::{
     Foundation::HWND,
@@ -277,7 +278,13 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     }
     let folder = clip_folder(cfg);
     let old = folder.clone();
-    named("tidy", move || unfinished::tidy(&old));
+    // Recover only earlier partial files; a new recording can start while
+    // this worker looks at the folder, so never recover one made after here.
+    let before = SystemTime::now();
+    named("tidy", move || {
+        unfinished::tidy(&old);
+        recover_manual(&old, before);
+    });
     if let Some(free) = disk::free(&folder).filter(|f| *f < disk::LOW) {
         warned = true;
         main.ask(&Request::TellLocalized {
@@ -290,7 +297,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         })?;
     }
 
-    let mut picture_type = None;
+    let mut picture_type: Option<Arc<media::Type>> = None;
+    let mut manual = None::<ManualStream>;
     let mut saves: Vec<Save> = vec![];
     let mut clipped: Vec<String> = vec![];
     let mut looked = Instant::now();
@@ -340,7 +348,55 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             })?;
         }
         match main.ask(&Request::Poll) {
-            Ok(Response::Stop) => stopped = true, // after what is still to be saved
+            Ok(Response::Stop) => {
+                stopped = true; // after what is still to be saved
+                if let Some(stream) = &mut manual {
+                    stream.stop(Some("Screen recording interrupted by a capture or session change"));
+                    // Privacy/disable takes effect before waiting for the disk.
+                    stop.store(true, Relaxed);
+                }
+            }
+            Ok(Response::ScreenRecording {
+                generation, active: true, ..
+            }) => {
+                if manual.is_none() {
+                    let accepted = main.ask(&Request::ScreenRecordingStarted { generation })?;
+                    if let (Response::Ok, Some(kind), true) = (accepted, picture_type.as_ref(), continuous && game.is_none()) {
+                        let tracks = Tracks {
+                            kind: kind.clone(),
+                            picture: picture.clone(),
+                            sound: sound.clone(),
+                            desktop: true,
+                        };
+                        manual = Some(ManualStream::start(generation, tracks, folder.clone(), cfg.fps));
+                    } else {
+                        main.ask(&Request::ScreenRecordingFinished {
+                            generation,
+                            result: ScreenRecordingResult {
+                                result: Err("Screen recording stopped before the screen was ready".into()),
+                                interrupted: None,
+                            },
+                        })?;
+                    }
+                }
+            }
+            Ok(Response::ScreenRecording {
+                generation,
+                active: false,
+                keep_capture,
+            }) => {
+                if let Some(stream) = manual.as_mut().filter(|s| s.generation == generation) {
+                    stream.stop(None);
+                    // Saving the index is not permission to keep capturing
+                    // the desktop. Keep the encoder only if the automatic
+                    // or temporary replay source would be the same without us.
+                    if !keep_capture {
+                        stop.store(true, Relaxed);
+                        switching = true;
+                        over = Some(Instant::now());
+                    }
+                }
+            }
             Ok(Response::SaveClip) => plans.push(None),
             Ok(Response::Microphone { off }) => audio::MIC_OFF.store(off, Relaxed),
             Ok(Response::Rules { auto: a, review: r }) => {
@@ -462,6 +518,19 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 focus_has_settled(&mut focus_loss, Instant::now(), game.is_some(), false);
             }
         }
+        if let Some(stream) = &mut manual {
+            if over.is_some() || switching || excluded.load(Relaxed) {
+                stream.stop(Some("Screen recording interrupted because its source ended"));
+            }
+            stream.report_progress(main)?;
+        }
+        if let Some(stream) = manual.take() {
+            if stream.finished() {
+                stream.report(main)?;
+            } else {
+                manual = Some(stream);
+            }
+        }
         if over.is_some() && reported_source {
             main.ask(&Request::Recording { game: None })?;
             reported_source = false;
@@ -520,7 +589,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             finish(main, saves.swap_remove(i), &watching)?;
         }
         if let Some(since) = over {
-            if saves.is_empty() && (switching || stopped || since.elapsed() > LINGER) {
+            if saves.is_empty() && manual.is_none() && (switching || stopped || since.elapsed() > LINGER) {
                 break Ok(());
             }
             continue;
@@ -553,6 +622,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     };
     let gone = target.gone();
     stop.store(true, Relaxed);
+    if let Some(mut stream) = manual {
+        stream.stop(Some("Screen recording interrupted because the recorder ended"));
+        let _ = stream.report(main);
+    }
     for s in saves {
         let _ = finish(main, s, &watching);
     }
@@ -630,6 +703,150 @@ fn release() {
     for id in [SAVE, MIC] {
         // SAFETY: it only fails when this thread does not have the key.
         let _ = unsafe { UnregisterHotKey(None, id as i32) };
+    }
+}
+
+/// A single on-demand writer. Its input is the existing encoder's ring,
+/// never a second display capture or encoder. On an early IPC error Drop
+/// still asks it to finish; a hard termination leaves the last checkpoint.
+struct ManualStream {
+    generation: u64,
+    stop_at: Arc<AtomicI64>,
+    progress: Arc<AtomicU32>,
+    sent: u32,
+    thread: Option<std::thread::JoinHandle<Result<manual::Outcome, String>>>,
+    interrupted: Option<String>,
+}
+impl ManualStream {
+    fn start(generation: u64, tracks: Tracks, folder: PathBuf, fps: u32) -> Self {
+        let start = clock::now();
+        let stop_at = Arc::new(AtomicI64::new(i64::MAX));
+        let progress = Arc::new(AtomicU32::new(0));
+        let (end, done) = (stop_at.clone(), progress.clone());
+        let thread = named("screen recording writer", move || {
+            // SAFETY: this thread is only the disk writer; the game goes first.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            manual::run(tracks, folder, start, end, done, fps)
+        });
+        Self {
+            generation,
+            stop_at,
+            progress,
+            sent: 0,
+            thread: Some(thread),
+            interrupted: None,
+        }
+    }
+    fn stop(&mut self, reason: Option<&str>) {
+        // A normal Stop remains a normal Stop even if the replay source
+        // changes while the writer is finishing.
+        if self.stop_at.swap(self.stop_at.load(Relaxed).min(clock::now()), Relaxed) == i64::MAX {
+            self.interrupted = reason.map(str::to_owned);
+        }
+    }
+    fn report_progress(&mut self, main: &mut Conn) -> io::Result<()> {
+        let progress = self.progress.load(Relaxed);
+        if progress != 0 && progress != self.sent {
+            main.ask(&Request::ScreenRecordingProgress {
+                generation: self.generation,
+                seconds: progress - 1,
+            })?;
+            self.sent = progress;
+        }
+        Ok(())
+    }
+    fn finished(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| t.is_finished())
+    }
+    fn report(mut self, main: &mut Conn) -> io::Result<()> {
+        let result = self
+            .thread
+            .take()
+            .expect("one writer")
+            .join()
+            .unwrap_or_else(|_| Err("Screen recording writer failed".into()));
+        let result = match result {
+            Ok(outcome) => {
+                log!("screen recording: {} seconds saved", outcome.seconds);
+                ScreenRecordingResult {
+                    result: Ok(outcome.path),
+                    interrupted: outcome.interrupted.or_else(|| self.interrupted.take()),
+                }
+            }
+            Err(message) => ScreenRecordingResult {
+                result: Err(message),
+                interrupted: self.interrupted.take(),
+            },
+        };
+        main.ask(&Request::ScreenRecordingFinished {
+            generation: self.generation,
+            result,
+        })
+        .map(|_| ())
+    }
+}
+impl Drop for ManualStream {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.stop(Some("Screen recording interrupted because its control connection ended"));
+            if let Ok(result) = thread.join() {
+                log!("screen recording on shutdown: {result:?}");
+            }
+        }
+    }
+}
+
+/// Move without replacing an existing file, even if another process raced our
+/// name reservation. The .part suffix is invisible in the library until here.
+fn publish_recording(part: &Path, path: &Path) -> io::Result<()> {
+    use windows::{
+        core::HSTRING,
+        Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH},
+    };
+    // SAFETY: both strings are owned, NUL-terminated names on the same disk.
+    unsafe { MoveFileExW(&HSTRING::from(part), &HSTRING::from(path), MOVEFILE_WRITE_THROUGH) }.map_err(Into::into)
+}
+
+fn recover_manual(folder: &Path, before: SystemTime) {
+    use rustysteel_media::mp4::{self, Mp4};
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !file.file_type().is_ok_and(|kind| kind.is_file()) || !file.metadata().and_then(|m| m.modified()).is_ok_and(|modified| modified < before) {
+            continue;
+        }
+        let name = file.file_name();
+        let Some(base) = name.to_str().and_then(|name| name.strip_suffix(".recording.part.mp4")) else {
+            continue;
+        };
+        if !base.starts_with("Screen Recording ") || !unfinished::ours(&format!("{base}.part.mp4")) {
+            continue;
+        }
+        let path = folder.join(format!("{base}.mp4"));
+        if path.exists() {
+            continue;
+        }
+        let part = file.path();
+        let recover = || -> io::Result<()> {
+            let clip = Mp4::open(&part)?;
+            let picture = clip.picture()?;
+            let size = clip.file.metadata()?.len();
+            if picture.packets.first().is_none_or(|p| !p.key)
+                || clip
+                    .tracks
+                    .iter()
+                    .flat_map(|t| &t.packets)
+                    .any(|p| p.offset.checked_add(p.size as u64).is_none_or(|end| end > size))
+            {
+                return Err(io::Error::other("incomplete recording index"));
+            }
+            drop(clip);
+            mp4::recover_checkpoint(&part)?;
+            publish_recording(&part, &path)
+        };
+        // Preserve an unreadable manual partial instead of silently deleting
+        // footage. Its file name makes its incomplete state unambiguous.
+        log!("recovery of {}: {:?}", part.display(), recover());
     }
 }
 
@@ -784,7 +1001,8 @@ fn free_name(folder: &Path, game: &str) -> PathBuf {
     // Two clips can be written at the same time, and then neither file is there yet.
     static GIVEN: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
     let mut given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
-    let taken = |p: &PathBuf| given.contains(p) || p.exists() || p.with_extension("part.mp4").exists();
+    let taken =
+        |p: &PathBuf| given.contains(p) || p.exists() || p.with_extension("part.mp4").exists() || p.with_extension("recording.part.mp4").exists();
     let path = std::iter::once(folder.join(format!("{base}.mp4")))
         .chain((2..).map(|n| folder.join(format!("{base} {n}.mp4"))))
         .find(|p| !taken(p))

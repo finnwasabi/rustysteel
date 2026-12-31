@@ -11,6 +11,7 @@ mod moments;
 mod overlay;
 mod programs;
 mod routes;
+mod screen_record;
 mod sound;
 mod switcher;
 mod tray;

@@ -62,6 +62,22 @@ pub enum Request {
     DesktopCapture {
         active: bool,
     },
+    /// Start/Stop a full screen video (not the replay buffer).
+    ScreenRecording {
+        active: bool,
+    },
+    /// A recorder acknowledges that this exact session can begin.
+    ScreenRecordingStarted {
+        generation: u64,
+    },
+    ScreenRecordingProgress {
+        generation: u64,
+        seconds: u32,
+    },
+    ScreenRecordingFinished {
+        generation: u64,
+        result: ScreenRecordingResult,
+    },
     /// The master pause; it also ends any temporary desktop capture.
     SetRecordingEnabled {
         enabled: bool,
@@ -288,6 +304,13 @@ pub enum Response {
         status: Status,
     },
     Stop,
+    /// Command for the current recorder only, bound to a generation.
+    ScreenRecording {
+        generation: u64,
+        active: bool,
+        /// Keep capturing after Stop only if the same rolling source was already permitted.
+        keep_capture: bool,
+    },
     /// Answer to `Poll`: write the clip now.
     SaveClip,
     Microphone {
@@ -372,6 +395,10 @@ pub struct Status {
     /// A temporary capture is active independently of the saved source settings.
     #[serde(default)]
     pub manual_desktop_capture: bool,
+    #[serde(default)]
+    pub screen_recording: Option<ScreenRecordingStatus>,
+    #[serde(default)]
+    pub screen_recording_result: Option<ScreenRecordingResult>,
     /// Muting samples leaves the microphone track and the existing buffer intact.
     #[serde(default)]
     pub clip_mic_muted: bool,
@@ -396,6 +423,27 @@ pub struct Status {
     pub source: Source,
     #[serde(default)]
     pub update: Update,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenRecordingPhase {
+    Starting,
+    Recording,
+    Saving,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenRecordingStatus {
+    pub generation: u64,
+    pub phase: ScreenRecordingPhase,
+    pub elapsed_seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenRecordingResult {
+    pub result: Result<String, String>,
+    pub interrupted: Option<String>,
 }
 
 /// Which channels there are, and where they can come from

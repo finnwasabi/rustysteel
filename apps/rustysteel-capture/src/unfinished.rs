@@ -9,7 +9,7 @@ pub const ENDING: &str = "part.mp4";
 const OLD: Duration = Duration::from_secs(24 * 3600);
 
 /// Whether this is a name that `free_name` gives, such as `VALORANT 2026-12-24 00-01-30 2.part.mp4`
-fn ours(name: &str) -> bool {
+pub(crate) fn ours(name: &str) -> bool {
     let Some(name) = name.strip_suffix(ENDING).and_then(|n| n.strip_suffix('.')) else {
         return false;
     };

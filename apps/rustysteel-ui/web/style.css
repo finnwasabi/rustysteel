@@ -449,6 +449,14 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .capture-picker > .capture-action > .icon { flex: none; }
 .capture-current { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .capture-current .dot { flex: none; }
+.dot.recording { background: var(--bad); }
+.capture-video-section { display: grid; gap: 6px; }
+.capture-video-section > b { font-size: 13px; }
+.capture-video-section > .capture-video-action { width: 100%; min-height: 40px; height: auto; padding: 8px 10px; justify-content: center; border: 1px solid var(--line); background: var(--raised); font-weight: 600; }
+.capture-video-section > .capture-video-action.danger { background: var(--bad); border-color: var(--bad); color: var(--paper); }
+.capture-video-section > .capture-video-action:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.capture-video-section > .capture-video-action:disabled { opacity: .65; }
+
 .capture-picker > .capture-settings-link { justify-content: center; border: 1px solid var(--line); background: var(--raised); }
 .capture-picker > .capture-settings-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .capture > .auto { gap: 4px; padding: 0 16px 0 4px; }
