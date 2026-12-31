@@ -8,7 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Hear yourself stops immediately when leaving the Mic tab or Audio page, reverts if switching on fails, and no longer polls while hidden.
 - Sliders and pickers revert at once when a save fails, stay steady while dragging or typing, and refuse non-numeric typed values.
 - Failed preset saves reload the real preset, invalid EQ numbers are ignored, and the voice changer updates its shortcut and lets you retry a failed voice list.
-- The clip editor stops its animation loop while paused or hidden and releases its thumbnail video decoder immediately on close, and the Clips list drops stale refreshes, cleans up observers and retries, and toggles selection without rebuilding all clip cards.
+- The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
 
 ## [0.13.14] - 2026-12-31
 
