@@ -13,9 +13,9 @@ Please report a security problem in private: [report a vulnerability](https://gi
 
 ## Check a download
 
-Each release has a build attestation, a signature and a checksum. On Windows, compare the output of `Get-FileHash .\RustySteel-0.13.6-setup.exe -Algorithm SHA256` with the published `SHA256SUMS.txt`. The updater signature is separate from Authenticode, so an unsigned publisher warning can still appear. Do not disable antivirus protection to run a file.
+Each release has a build attestation, a signature and a checksum. On Windows, compare the output of `Get-FileHash .\RustySteel-0.13.7-setup.exe -Algorithm SHA256` with the published `SHA256SUMS.txt`. The updater signature is separate from Authenticode, so an unsigned publisher warning can still appear. Do not disable antivirus protection to run a file.
 
 ```
-gh attestation verify RustySteel-0.13.6-setup.exe --repo finnwasabi/rustysteel
-minisign -Vm RustySteel-0.13.6-setup.exe -p assets/update.pub
+gh attestation verify RustySteel-0.13.7-setup.exe --repo finnwasabi/rustysteel
+minisign -Vm RustySteel-0.13.7-setup.exe -p assets/update.pub
 ```
