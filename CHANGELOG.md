@@ -4,6 +4,20 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.10] - 2026-12-31
+
+### Added
+- Select the screen and clip microphone directly in the Moments Capture menu or in Settings. Windows default input retains its existing behavior; an explicitly selected, disconnected microphone never silently falls back to a different device. The capture microphone is independent of the Sonar microphone configuration.
+- Compare a new Studio Voice correction with the current tuning using the same local test sample, then apply or discard it explicitly. Existing tuning is preserved until you apply the new one.
+
+### Changed
+- The Mic page shows the base preset and personalized voice correction separately, including its active state and gain. The saved tuning can be enabled or disabled directly on the Preset page, without altering the preset.
+- Changing a capture source warns that unsaved buffered clips may be discarded; switching screens ends temporary desktop capture. Start/Stop remains a rolling-buffer control and the configured clip shortcut saves clips as before.
+
+### Fixed
+- Keep ordinary microphone recording and monitor settings separate from voice-calibration audition. Stale calibration actions and disconnected routes cannot overwrite an existing saved tuning.
+- The Capture source picker reports when an explicitly selected microphone is unavailable or reconnects rather than substituting another device.
+
 ## [0.13.8] - 2026-12-31
 
 ### Changed
