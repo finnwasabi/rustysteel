@@ -4,6 +4,18 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.7] - 2026-12-31
+
+### Changed
+- Master volume scales playback channels proportionally, keeping their relative mix. Raising a channel past Master raises Master without moving the other channels. Microphone remains independent. Raising Master from zero restores all playback channels at the new Master level.
+- The Link switch is removed. Previous linked-volume preferences are ignored; individual sliders and volume-key bindings always control their own channel.
+- Mixer volume shortcuts show their direction and whether a key has been assigned. Empty application lists are visually secondary.
+
+### Fixed
+- Opening the window from the tray starts with the correct theme and waits for the first render, with a bounded fallback if startup stalls.
+- Rapid mixer edits and failed endpoint updates preserve consistent volume state and recover from partial writes.
+
+
 ## [0.13.6] - 2026-12-31
 
 ### Added

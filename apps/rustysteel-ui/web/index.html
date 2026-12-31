@@ -1,15 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-starting>
 <head>
 <meta charset="utf-8">
 <meta name="color-scheme" content="dark light">
 <title>RustySteel</title>
+<link rel="modulepreload" href="i18n.js">
+<link rel="modulepreload" href="app.js">
+<script src="bootstrap.js"></script>
+<style>
+  html[data-starting] main > section { transition: none; }
+  #opening { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; gap: 16px; text-align: center; background: var(--ground); }
+</style>
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="editor.css">
-<script src="bootstrap.js" type="module"></script>
 </head>
 <body>
+<div id="opening" hidden>
+  <strong>RustySteel</strong>
+  <span role="status" data-i18n="settings.loading">Loading…</span>
+  <button data-i18n="window.close">Close</button>
+</div>
 <header id="bar">
   <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.3 6.2A8.6 8.6 0 1 0 20.6 12H12"/><rect x="9.7" y="9.7" width="4.6" height="4.6" rx=".9"/><rect x="9.7" y="11.65" width="4.6" height=".7"/></svg>
   <strong>RustySteel</strong>

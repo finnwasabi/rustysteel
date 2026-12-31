@@ -1368,6 +1368,22 @@ mod tests {
     }
 
     #[test]
+    fn channels_on_one_output_keep_independent_source_ids() {
+        let channels = ["Gaming", "Chat"].map(|part| Channel {
+            name: format!("SteelSeries Sonar - {part}"),
+            ..Channel::default()
+        });
+        let choice = Choice {
+            wanted: vec!["b".into()],
+            ..Choice::default()
+        };
+        let setup = setups(&devices(), &channels, &choice);
+        assert_eq!(setup.len(), 1);
+        assert_eq!(setup[0].output.id, "b");
+        assert_eq!(setup[0].sources, [(0, "g".into()), (1, "c".into())]);
+    }
+
+    #[test]
     fn channels_share_a_session_when_they_share_a_device() {
         let id = |s: &str| s.to_string();
         assert_eq!(plan([("Gaming", ""), ("Chat", "")], "b", false), [(id("b"), vec![0, 1])]);

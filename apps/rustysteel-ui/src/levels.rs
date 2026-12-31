@@ -49,11 +49,14 @@ fn run(window: &WebviewWindow, to: &Channel<Vec<Strip>>, go_on: impl Fn() -> boo
     let Ok(handle) = window.hwnd() else { return };
     let mut link = None;
     let mut last = vec![];
+    let mut seeded = false;
     let mut since = LOOK;
     while go_on() {
         if since >= LOOK {
             since = Duration::ZERO;
-            if covered(handle) {
+            // Seed the first frame while the window is still hidden. Keep the normal
+            // visibility check for subsequent samples, including after minimising.
+            if seeded && covered(handle) {
                 sleep(LOOK);
                 since = LOOK;
                 continue;
@@ -65,6 +68,13 @@ fn run(window: &WebviewWindow, to: &Channel<Vec<Strip>>, go_on: impl Fn() -> boo
             sleep(LOOK);
             continue;
         };
+        // A valid empty mixer is also a successful initial sample. Check
+        // visibility on the next iteration instead of sampling a hidden
+        // window for another full LOOK interval.
+        if !seeded {
+            seeded = true;
+            since = LOOK;
+        }
         let wait = if strips.iter().any(|s| s.peak > FAINT) { LIVELY } else { QUIET };
         if strips != last {
             if to.send(strips.clone()).is_err() {

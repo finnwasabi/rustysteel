@@ -29,7 +29,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use windows::{
     core::{w, Interface},
-    Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNOACTIVATE},
+    Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNOACTIVATE},
 };
 
 struct Link(Mutex<Option<Conn>>);
@@ -361,7 +361,6 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
             Ok(())
         }
         "gone" => window.destroy(),
-        // The page is painted, so there is no white flash.
         // Tests run while someone works at this PC: out of sight and without taking the keyboard.
         "show" if std::env::var_os("RUSTYSTEEL_UNSEEN").is_some() => window
             .set_position(tauri::PhysicalPosition::new(-20_000, 0))
@@ -370,7 +369,13 @@ fn window(window: WebviewWindow, exports: State<Exports>, action: &str) -> Resul
                 // SAFETY: the window is ours and alive.
                 let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
             }),
-        "show" => window.show().and_then(|()| window.set_focus()),
+        "show" => window.show().map(|()| {
+            // A visible window is already shown. Windows may decline focus;
+            // that must not cause startup to attempt another show or disappear.
+            if let Err(e) = window.set_focus() {
+                log!("focusing the window: {e}");
+            }
+        }),
         "drag" => window.start_dragging(),
         _ => return Err(format!("unknown action {action}")),
     };
@@ -422,7 +427,13 @@ fn main() {
         // SAFETY: plain window calls, a stale handle only makes them fail.
         unsafe {
             if let Ok(h) = FindWindowW(w!("Tauri Window"), w!("RustySteel")) {
-                let _ = ShowWindow(h, SW_RESTORE);
+                // A second tray click can arrive before the first page is ready.
+                if !IsWindowVisible(h).as_bool() || std::env::var_os("RUSTYSTEEL_UNSEEN").is_some() {
+                    return;
+                }
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                }
                 let _ = SetForegroundWindow(h);
             }
         }
@@ -433,6 +444,23 @@ fn main() {
         noises::tidy();
     });
     let r = tauri::Builder::default()
+        .setup(|app| {
+            // Match the CSS ground colour on both the HWND and the WebView2 controller at creation.
+            let light = std::env::var("RUSTYSTEEL_UI_THEME").as_deref() == Ok("light");
+            let shade = if light { 237 } else { 23 };
+            let preference = match std::env::var("RUSTYSTEEL_UI_THEME_PREFERENCE").as_deref() {
+                Ok("light") => "light",
+                Ok("dark") => "dark",
+                Ok("") => "",
+                _ if light => "light",
+                _ => "dark",
+            };
+            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .background_color(tauri::window::Color(shade, shade, shade, 255))
+                .initialization_script(format!("window.rustySteelLight = {light}; window.rustySteelTheme = {preference:?}"))
+                .build()?;
+            Ok(())
+        })
         .manage(Link(Mutex::new(None)))
         .manage(Library::default())
         .manage(Exports::default())

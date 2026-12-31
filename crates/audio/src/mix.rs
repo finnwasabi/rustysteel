@@ -545,6 +545,45 @@ mod tests {
     }
 
     #[test]
+    fn independent_source_gain_keeps_other_signal_unchanged() {
+        // Two different synthetic signals share a single stereo mix, just as
+        // independent virtual playback channels can share a physical output.
+        let measure = |game_gain: f32| {
+            let mut game = Source::new(&Plan::default());
+            let mut chat = Source::new(&Plan::default());
+            game.set_volume(0.0, game_gain);
+            chat.set_volume(0.0, 1.0);
+            let mut energy = [0.0f64; 2];
+            for block in 0..100 {
+                let left: Vec<_> = (0..480)
+                    .map(|i| [((block * 480 + i) as f32 * 0.05).sin() * 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+                    .collect();
+                let right: Vec<_> = (0..480)
+                    .map(|i| [0.0, ((block * 480 + i) as f32 * 0.09).sin() * 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+                    .collect();
+                game.push(&left);
+                chat.push(&right);
+                let mut mixed = [[0.0; 2]; 480];
+                game.mix(&mut mixed, 0);
+                chat.mix(&mut mixed, 0);
+                if block >= 90 {
+                    for sample in mixed {
+                        for i in 0..2 {
+                            energy[i] += (sample[i] as f64).powi(2);
+                        }
+                    }
+                }
+            }
+            energy.map(f64::sqrt)
+        };
+        let full = measure(1.0);
+        let quiet = measure(0.25);
+        assert!(full.iter().all(|e| *e > 0.0));
+        assert!((quiet[0] / full[0] - 0.25).abs() < 0.01);
+        assert!((quiet[1] / full[1] - 1.0).abs() < 0.001);
+    }
+
+    #[test]
     fn a_rest_leaves_no_old_sound_and_no_extra_delay() {
         let mut s = Source::new(&Plan::default());
         let mut y = vec![[0.0; 2]; 480];

@@ -45,7 +45,6 @@ export function show() { forget(); page ? load().catch(fail(tr("sonar.preset_not
 const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'audio' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
   ...state.status.source.presets ? [[tr("sonar.import_from_gg", "Import from GG"), 'bring', importSonar]] : [],
-  [tr("sonar.move_all_channels_together", "Move all channels together"), 'link', () => change(c => { c.sound.linked = !c.sound.linked; }), { checked: state.config.sound.linked }],
   [tr("sonar.sound_settings", "Sound settings"), 'settings', settings],
   null,
   state.config.sound.enabled ? [state.status.source.gg && !state.status.source.own ? tr("sonar.give_the_sound_back_to_sonar", "Give the sound back to Sonar") : tr("sonar.switch_the_channels_off", "Switch the channels off"), 'power', () => sound(false)] : [tr("sonar.switch_to_rustysteel", "Switch to RustySteel"), 'power', () => sound(true)],
@@ -111,26 +110,77 @@ const strips = new Map();
 let mixerBoost;
 /// What records from the microphone, with its boost above that
 const louder = apps => { const b = mixerBoost ??= boost(); return make('div', { className: 'apps' }, make('h3', { textContent: tr("sonar.boost", "Boost") }), make('div', { className: 'boost' }, b, b.out), apps); };
+// A Master change depends on the preceding channel write. Coalesce drags,
+// but keep the order across channels and preserve a visit to zero.
+const pendingVolumes = [];
+const touchedVolumes = new Set();
+const markVolume = strip => { strip.held = Date.now(); touchedVolumes.add(strip); };
+let sendingVolume = false;
+async function sendVolume(channel, volume, raised) {
+  const last = pendingVolumes.at(-1);
+  // A quick reversal must still send the peak that raised Master.
+  if (last?.channel === channel && (channel || last.volume !== 0) && (!last.raised || volume >= last.volume)) {
+    last.volume = volume;
+    last.raised ||= raised;
+  } else pendingVolumes.push({ channel, volume, raised });
+  if (sendingVolume) return;
+  sendingVolume = true;
+  try {
+    while (pendingVolumes.length) {
+      const { channel, volume } = pendingVolumes.shift();
+      try { await ask({ type: 'set_volume', channel, volume }); }
+      catch (e) {
+        // Later edits relied on this optimistic Master/channel state.
+        // Do not send them against a different backend state.
+        pendingVolumes.length = 0;
+        for (const strip of touchedVolumes) {
+          strip.held = 0;
+          if (Number.isFinite(strip.confirmed)) strip.show(strip.confirmed);
+        }
+        touchedVolumes.clear();
+        fail(tr("sonar.not_changed", "Not changed"))(e);
+      }
+    }
+  } finally {
+    for (const strip of touchedVolumes) strip.held = Date.now();
+    touchedVolumes.clear();
+    sendingVolume = false;
+  }
+}
+
 function strip(number) {
-  const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
+  const name = named(number);
   const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
   s.slider = make('input', { type: 'range', min: 0, max: 100, step: 1, ariaLabel: tr("sonar.value_volume", "{channel} volume", { channel: name }) });
-  s.show = v => { if (s.shown === +v) return; s.shown = +v; s.slider.value = v; s.value.textContent = v; s.meter.set(v / 100); };
+  s.show = level => {
+    s.level = level;
+    const v = Math.round(level);
+    if (s.shown === v) return;
+    s.shown = v;
+    s.slider.value = v;
+    s.value.textContent = v;
+    s.meter.set(level / 100);
+  };
   s.slider.oninput = () => {
-    const ceiling = number && number !== 2 ? strips.get(0)?.shown ?? 100 : 100;
-    const value = Math.min(+s.slider.value, ceiling);
-    s.slider.value = value;
-    if (value === s.shown) return;
-    s.held = Date.now();
+    const value = +s.slider.value;
+    if (value === s.shown || !Number.isFinite(s.level)) return;
+    const previous = s.level;
+    const raised = number !== 0 && number !== 2 && value > strips.get(0)?.level;
+    markVolume(s);
     s.show(value);
     if (!number) {
       for (const [n, channel] of strips) {
         if (!n || n === 2) continue;
-        channel.held = 0;
-        if (channel.shown > value) channel.show(value);
+        markVolume(channel);
+        // Keep the fraction between input events, even below one display step.
+        if (Number.isFinite(channel.level)) channel.show(previous > 0 ? Math.min(100, channel.level * value / previous) : value);
       }
+    } else if (raised) {
+      const master = strips.get(0);
+      markVolume(master);
+      master.show(value);
     }
-    send(value / 100);
+    sendVolume(number, value / 100, raised);
   };
   s.mute = square('sound', tr("sonar.mute_value", "Mute {channel}", { channel: name }), () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).catch(fail(tr("sonar.not_changed", "Not changed"))), 'square');
   s.astray = square('alert', tr("sonar.value_is_not_the_default_device_of_windows_set_as_default", "{device} is not the default device of Windows. Set as default", { device: name }), () => $('defaults').click(), 'square plain astray');
@@ -218,6 +268,27 @@ async function labels() {
 let shown, dragging = false;
 /** Not a channel: straight to the device of the Game channel, as loud as its slider says */
 const DIRECT = 9;
+/// The Master strip always explains both shortcut actions, even when neither
+/// has been configured. Editing stays in the existing Shortcuts settings.
+export function masterVolumeKeys(sound) {
+  const row = (label, keys) => make('div', { className: 'master-key-row' },
+    make('span', { textContent: label }),
+    keys ? keycaps(keys) : make('span', { className: 'dim unset-key', textContent: tr("sonar.key_not_set", "Not set") }));
+  const edit = tr("sonar.edit_volume_keys", "Edit volume keys");
+  return make('section', { className: 'master-keys' },
+    make('div', { className: 'master-keys-head' }, make('h3', { textContent: tr("sonar.volume_keys", "Volume keys") }),
+      make('button', { className: 'plain', textContent: tr("sonar.edit_keys", "Edit"), ariaLabel: edit, title: edit,
+        onclick: () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'shortcuts' } })) })),
+    row(tr("sonar.volume_increase", "Increase"), sound.master_up),
+    row(tr("sonar.volume_decrease", "Decrease"), sound.master_down));
+}
+export function mixerAppSection(number, mine) {
+  return [
+    ...number || mine.length ? [make('h3', { className: 'apps-heading', textContent: number ? tr("sonar.apps", "Apps") : tr("sonar.not_on_a_channel", "Not on a channel") })] : [],
+    mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, number === 2 ? recorder(a) : chip(a)))) :
+      number ? make('p', { className: 'apps-empty', textContent: number === 2 ? tr("sonar.nothing_records", "Nothing records") : tr("sonar.nothing_plays_here", "Nothing plays here") }) : ''
+  ];
+}
 function chips(apps) {
   const now = JSON.stringify([apps, state.config.sound.master_up, state.config.sound.master_down, [...strips.keys()]]);
   // The menu of a chip would lose its place.
@@ -226,9 +297,7 @@ function chips(apps) {
   const s = state.config.sound, held = document.activeElement?.dataset.exe;
   for (const [n, x] of strips) {
     const mine = apps.filter(a => a.channel === n || n === 1 && a.channel === DIRECT);
-    x.apps.replaceChildren(...!n && (s.master_up || s.master_down) ? [make('h3', { textContent: tr("sonar.volume_keys", "Volume keys") }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
-      ...n || mine.length ? [make('h3', { textContent: n ? tr("sonar.apps", "Apps") : tr("sonar.not_on_a_channel", "Not on a channel") })] : [],
-      mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? tr("sonar.nothing_records", "Nothing records") : tr("sonar.nothing_plays_here", "Nothing plays here") }) : '');
+    x.apps.replaceChildren(...!n ? [masterVolumeKeys(s)] : [], ...mixerAppSection(n, mine));
   }
   if (held) [...$('mixer').querySelectorAll('.chip')].find(b => b.dataset.exe === held)?.focus({ preventScroll: true });
 }
@@ -306,8 +375,10 @@ function mixer(all) {
   for (const a of all) {
     const s = strips.get(a.channel);
     // Do not move the slider under the hand.
-    const ceiling = a.channel && a.channel !== 2 ? strips.get(0)?.shown ?? 100 : 100;
-    if (Date.now() - s.held > 600 || s.shown > ceiling) s.show(Math.min(ceiling, Math.round(a.volume * 100)));
+    s.confirmed = a.volume * 100;
+    // An IPC request can take longer than the normal 600 ms pointer hold.
+    // Preserve the optimistic ratios until the ordered queue has settled.
+    if (!(sendingVolume && touchedVolumes.has(s)) && Date.now() - s.held > 600) s.show(s.confirmed);
     if (s.mute.ariaPressed !== String(a.muted)) {
       s.mute.ariaPressed = a.muted;
       s.mute.replaceChildren(icon(a.muted ? 'muted' : 'sound'));

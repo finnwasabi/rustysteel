@@ -47,11 +47,7 @@ struct Shown {
 /// Shows a note, in place of the one that is there.
 pub fn show(note: Note, look: &General) {
     static LINE: OnceLock<Mutex<Sender<Shown>>> = OnceLock::new();
-    let light = match look.theme.as_str() {
-        "light" => true,
-        "dark" => false,
-        _ => windows_is_light(),
-    };
+    let light = is_light(look);
     let line = LINE.get_or_init(|| {
         let (tx, rx) = channel();
         named("overlay", move || run(&rx));
@@ -65,7 +61,13 @@ pub fn show(note: Note, look: &General) {
     });
 }
 
-fn windows_is_light() -> bool {
+/// The window and the overlay should agree even before the web page has loaded.
+pub(crate) fn is_light(look: &General) -> bool {
+    match look.theme.as_str() {
+        "light" => return true,
+        "dark" => return false,
+        _ => {}
+    }
     let mut value = 0u32;
     let mut size = 4u32;
     // SAFETY: the buffer and its size belong together.

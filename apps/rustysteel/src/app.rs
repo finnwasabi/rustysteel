@@ -360,9 +360,9 @@ impl App {
             if revision.is_some_and(|r| r != self.revision.load(SeqCst)) {
                 return Ok(false);
             }
-            let now = (c.sound.master, c.sound.capped, c.sound.master_muted, c.capture.gg_notes);
+            let now = (c.sound.master, c.sound.master_muted, c.capture.gg_notes);
             *c = new;
-            (c.sound.master, c.sound.capped, c.sound.master_muted, c.capture.gg_notes) = now;
+            (c.sound.master, c.sound.master_muted, c.capture.gg_notes) = now;
             Ok(true)
         })
     }
@@ -488,23 +488,21 @@ impl App {
         if channel == presets::MIC {
             return sound.set_volume(channel, volume);
         }
-        let (master, linked, mut capped) = {
+        let (master, take_over) = {
             let c = lock(&self.config);
-            (c.sound.master.clamp(0.0, 1.0), c.sound.linked, c.sound.capped)
+            (c.sound.master.clamp(0.0, 1.0), c.sound.take_over)
         };
         let volume = volume.clamp(0.0, 1.0);
-        if channel == 0 {
-            sound.follow_master(master, volume, &mut capped)?;
+        let next = if channel == 0 {
+            sound.follow_master(master, volume, take_over)?;
+            volume
         } else {
-            sound.set_playback(channel, volume.min(master), master, linked, &mut capped)?;
-        }
-        let mut c = lock(&self.config);
-        if channel == 0 || c.sound.capped != capped {
-            c.sound.capped = capped;
-            if channel == 0 {
-                c.sound.master = volume;
-                sound.set_master(&c.sound);
-            }
+            sound.set_playback(channel, volume, master, take_over)?
+        };
+        if next != master {
+            let mut c = lock(&self.config);
+            c.sound.master = next;
+            sound.set_master(&c.sound);
             self.unsaved.store(true, SeqCst);
         }
         Ok(())
@@ -1196,7 +1194,20 @@ impl App {
 
     fn start(&self, exe: &str) -> std::io::Result<Child> {
         let path = std::env::current_exe()?.with_file_name(exe);
-        let child = std::process::Command::new(path).spawn()?;
+        let mut command = std::process::Command::new(path);
+        if exe == "rustysteel-ui.exe" {
+            let config = lock(&self.config);
+            let light = overlay::is_light(&config.general);
+            let preference = match config.general.theme.as_str() {
+                "light" => "light",
+                "dark" => "dark",
+                _ => "",
+            };
+            command
+                .env("RUSTYSTEEL_UI_THEME", if light { "light" } else { "dark" })
+                .env("RUSTYSTEEL_UI_THEME_PREFERENCE", preference);
+        }
+        let child = command.spawn()?;
         if let Some(job) = &self.job {
             if let Err(e) = job.add(&child) {
                 log!("{exe} is not tied to this process: {e}");
