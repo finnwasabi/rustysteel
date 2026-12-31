@@ -110,26 +110,77 @@ const strips = new Map();
 let mixerBoost;
 /// What records from the microphone, with its boost above that
 const louder = apps => { const b = mixerBoost ??= boost(); return make('div', { className: 'apps' }, make('h3', { textContent: tr("sonar.boost", "Boost") }), make('div', { className: 'boost' }, b, b.out), apps); };
+// A Master change depends on the preceding channel write. Coalesce drags,
+// but keep the order across channels and preserve a visit to zero.
+const pendingVolumes = [];
+const touchedVolumes = new Set();
+const markVolume = strip => { strip.held = Date.now(); touchedVolumes.add(strip); };
+let sendingVolume = false;
+async function sendVolume(channel, volume, raised) {
+  const last = pendingVolumes.at(-1);
+  // A quick reversal must still send the peak that raised Master.
+  if (last?.channel === channel && (channel || last.volume !== 0) && (!last.raised || volume >= last.volume)) {
+    last.volume = volume;
+    last.raised ||= raised;
+  } else pendingVolumes.push({ channel, volume, raised });
+  if (sendingVolume) return;
+  sendingVolume = true;
+  try {
+    while (pendingVolumes.length) {
+      const { channel, volume } = pendingVolumes.shift();
+      try { await ask({ type: 'set_volume', channel, volume }); }
+      catch (e) {
+        // Later edits relied on this optimistic Master/channel state.
+        // Do not send them against a different backend state.
+        pendingVolumes.length = 0;
+        for (const strip of touchedVolumes) {
+          strip.held = 0;
+          if (Number.isFinite(strip.confirmed)) strip.show(strip.confirmed);
+        }
+        touchedVolumes.clear();
+        fail(tr("sonar.not_changed", "Not changed"))(e);
+      }
+    }
+  } finally {
+    for (const strip of touchedVolumes) strip.held = Date.now();
+    touchedVolumes.clear();
+    sendingVolume = false;
+  }
+}
+
 function strip(number) {
-  const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
+  const name = named(number);
   const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
   s.slider = make('input', { type: 'range', min: 0, max: 100, step: 1, ariaLabel: tr("sonar.value_volume", "{channel} volume", { channel: name }) });
-  s.show = v => { if (s.shown === +v) return; s.shown = +v; s.slider.value = v; s.value.textContent = v; s.meter.set(v / 100); };
+  s.show = level => {
+    s.level = level;
+    const v = Math.round(level);
+    if (s.shown === v) return;
+    s.shown = v;
+    s.slider.value = v;
+    s.value.textContent = v;
+    s.meter.set(level / 100);
+  };
   s.slider.oninput = () => {
-    const ceiling = number && number !== 2 ? strips.get(0)?.shown ?? 100 : 100;
-    const value = Math.min(+s.slider.value, ceiling);
-    s.slider.value = value;
-    if (value === s.shown) return;
-    s.held = Date.now();
+    const value = +s.slider.value;
+    if (value === s.shown || !Number.isFinite(s.level)) return;
+    const previous = s.level;
+    const raised = number !== 0 && number !== 2 && value > strips.get(0)?.level;
+    markVolume(s);
     s.show(value);
     if (!number) {
       for (const [n, channel] of strips) {
         if (!n || n === 2) continue;
-        channel.held = 0;
-        if (channel.shown > value) channel.show(value);
+        markVolume(channel);
+        // Keep the fraction between input events, even below one display step.
+        if (Number.isFinite(channel.level)) channel.show(previous > 0 ? Math.min(100, channel.level * value / previous) : value);
       }
+    } else if (raised) {
+      const master = strips.get(0);
+      markVolume(master);
+      master.show(value);
     }
-    send(value / 100);
+    sendVolume(number, value / 100, raised);
   };
   s.mute = square('sound', tr("sonar.mute_value", "Mute {channel}", { channel: name }), () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).catch(fail(tr("sonar.not_changed", "Not changed"))), 'square');
   s.astray = square('alert', tr("sonar.value_is_not_the_default_device_of_windows_set_as_default", "{device} is not the default device of Windows. Set as default", { device: name }), () => $('defaults').click(), 'square plain astray');
@@ -305,8 +356,10 @@ function mixer(all) {
   for (const a of all) {
     const s = strips.get(a.channel);
     // Do not move the slider under the hand.
-    const ceiling = a.channel && a.channel !== 2 ? strips.get(0)?.shown ?? 100 : 100;
-    if (Date.now() - s.held > 600 || s.shown > ceiling) s.show(Math.min(ceiling, Math.round(a.volume * 100)));
+    s.confirmed = a.volume * 100;
+    // An IPC request can take longer than the normal 600 ms pointer hold.
+    // Preserve the optimistic ratios until the ordered queue has settled.
+    if (!(sendingVolume && touchedVolumes.has(s)) && Date.now() - s.held > 600) s.show(s.confirmed);
     if (s.mute.ariaPressed !== String(a.muted)) {
       s.mute.ariaPressed = a.muted;
       s.mute.replaceChildren(icon(a.muted ? 'muted' : 'sound'));

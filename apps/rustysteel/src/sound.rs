@@ -929,34 +929,31 @@ impl Sound {
         Ok(device::set_volume(&endpoint(channel)?, volume)?)
     }
 
-    /// Keep quieter endpoints unchanged. Only restore a level that Master itself lowered.
-    pub fn follow_master(&self, from: f32, to: f32, capped: &mut [f32; 4]) -> io::Result<()> {
+    /// Scale each current playback level once. The input channel has its own control.
+    pub fn follow_master(&self, from: f32, to: f32, take_over: bool) -> io::Result<()> {
         if self.hands_off() {
             return Ok(());
         }
         let _com = Com::new()?;
         let devices = device::list()?;
-        // Relax the supervisor's limit before restoring, tighten it only after reading the old levels.
-        if let Some(e) = self.engine.as_ref().filter(|_| to > from) {
-            e.set_ceiling(to);
-        }
-        for (i, &(_, channel)) in PARTS.iter().enumerate() {
-            let Some(d) = devices.iter().find(|d| number(d) == channel) else {
-                continue;
-            };
-            let result = device::volume(&d.id).and_then(|(now, _, _)| {
-                let (volume, saved) = limited(capped[i], now, from, to);
-                if volume != now {
-                    device::set_volume(&d.id, volume)?;
+        // Read the whole set before changing any level. A device going away
+        // during the read must not leave Master and the other strips out of sync.
+        let levels = PARTS
+            .iter()
+            .filter_map(|&(_, channel)| devices.iter().find(|d| number(d) == channel))
+            .map(|d| device::volume(&d.id).map(|(volume, _, _)| (d.id.as_str(), volume)))
+            .collect::<windows::core::Result<Vec<_>>>()?;
+        scale_playback(
+            &levels,
+            from,
+            to,
+            |limit| {
+                if let Some(e) = self.engine.as_ref().filter(|_| take_over) {
+                    e.set_ceiling(limit);
                 }
-                capped[i] = saved;
-                Ok(())
-            });
-            if let Err(e) = result {
-                log!("setting {} volume: {e}", d.name);
-            }
-        }
-        Ok(())
+            },
+            |id, v| Ok(device::set_volume(id, v)?),
+        )
     }
 
     /// Switches the channels on, and puts all but the microphone on one volume.
@@ -982,12 +979,22 @@ impl Sound {
         PARTS.iter().map(|p| p.1).chain([presets::MIC]).filter_map(of).collect()
     }
 
-    /// A manual adjustment below the ceiling replaces any previously saved level.
-    pub fn set_playback(&self, channel: u32, volume: f32, master: f32, capped: &mut [f32; 4]) -> io::Result<()> {
+    /// Let a single channel raise Master without scaling its peers.
+    pub fn set_playback(&self, channel: u32, volume: f32, master: f32, take_over: bool) -> io::Result<f32> {
         if self.hands_off() {
-            return Ok(());
+            return Ok(master);
         }
-        individual_playback(channel, volume, master, capped, |n, v| self.set_volume(n, v))
+        individual_playback(
+            channel,
+            volume,
+            master,
+            |limit| {
+                if let Some(engine) = self.engine.as_ref().filter(|_| take_over) {
+                    engine.set_ceiling(limit);
+                }
+            },
+            |n, v| self.set_volume(n, v),
+        )
     }
 
     /// Volume and mute of a channel, as on its slider
@@ -1143,44 +1150,69 @@ impl Sound {
     }
 }
 
-/// New endpoint level and the level to restore. Allow for Windows rounding the slider.
-fn limited(saved: f32, now: f32, from: f32, to: f32) -> (f32, f32) {
-    let at_limit = (from - now).abs() < 0.006;
-    let wanted = if at_limit && saved > 0.0 && saved >= from {
-        // Keep a known independent target, even while Master is exactly at that level.
-        saved.min(1.0)
-    } else if at_limit && now > 0.0 && from > 0.0 {
-        // A full fader with no saved target follows Master all the way up.
-        1.0
+/// Returning from zero starts all playback channels together.
+fn scaled_level(now: f32, from: f32, to: f32) -> f32 {
+    if from <= 0.0 {
+        to
     } else {
-        now
-    };
-    (wanted.min(to), if wanted > 0.0 && wanted >= to { wanted } else { 0.0 })
+        (now * to / from).clamp(0.0, 1.0)
+    }
 }
 
-/// A single playback strip writes only its own endpoint. If the write fails,
-/// leave the previous master-cap restoration state untouched.
+/// Change Master as a transaction: preserve the values before the first
+/// endpoint write, and make a best-effort rollback if Windows rejects any.
+fn scale_playback(
+    levels: &[(&str, f32)],
+    from: f32,
+    to: f32,
+    mut ceiling: impl FnMut(f32),
+    mut write: impl FnMut(&str, f32) -> io::Result<()>,
+) -> io::Result<()> {
+    // The supervisor must not cap a newly raised endpoint before the
+    // authoritative Master update. On a lower value it still has the old limit.
+    if to > from {
+        ceiling(to);
+    }
+    let mut changed = Vec::new();
+    for &(id, previous) in levels {
+        let next = scaled_level(previous, from, to);
+        if next == previous {
+            continue;
+        }
+        changed.push((id, previous));
+        if let Err(e) = write(id, next) {
+            for &(id, previous) in changed.iter().rev() {
+                if let Err(rollback) = write(id, previous) {
+                    log!("restoring playback endpoint level: {rollback}");
+                }
+            }
+            if to > from {
+                ceiling(from);
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 fn individual_playback(
     channel: u32,
     volume: f32,
     master: f32,
-    capped: &mut [f32; 4],
+    mut ceiling: impl FnMut(f32),
     write: impl FnOnce(u32, f32) -> io::Result<()>,
-) -> io::Result<()> {
-    write(channel, volume)?;
-    remember_playback(capped, channel, volume, master);
-    Ok(())
-}
-
-fn remember_playback(capped: &mut [f32; 4], channel: u32, volume: f32, master: f32) {
-    if let Some(i) = PARTS.iter().position(|p| p.1 == channel) {
-        if volume < master {
-            capped[i] = 0.0;
-        } else if master > 0.0 {
-            // Explicitly moving a fader to full means it should follow Master.
-            capped[i] = 1.0;
-        }
+) -> io::Result<f32> {
+    // Relax the supervisor before the endpoint write. Roll back on failure.
+    if volume > master {
+        ceiling(volume);
     }
+    if let Err(e) = write(channel, volume) {
+        if volume > master {
+            ceiling(master);
+        }
+        return Err(e);
+    }
+    Ok(master.max(volume))
 }
 
 /// Outputs with the next or previous device in front, or nothing when there is no other. `all` are the devices that may be used.
@@ -1310,61 +1342,87 @@ mod tests {
     }
 
     #[test]
-    fn master_caps_only_playback_and_restores_after_zero() {
+    fn proportional_master_scales_playback_even_above_the_loudest_strip() {
         assert_eq!(PARTS.map(|p| p.1), [presets::GAME, presets::CHAT, presets::MEDIA, presets::AUX]);
-        let mut levels = [(0.8, 0.0), (0.3, 0.0), (0.0, 0.0), (1.0, 0.0)];
+        let mut levels = [0.8, 0.4, 0.2, 0.0];
         let mut from = 1.0;
         for (to, expected) in [
-            (0.5, [0.5, 0.3, 0.0, 0.5]),
-            (1.0, [0.8, 0.3, 0.0, 1.0]),
+            (0.9, [0.72, 0.36, 0.18, 0.0]),
+            (0.5, [0.40, 0.20, 0.10, 0.0]),
+            (1.0, [0.80, 0.40, 0.20, 0.0]),
             (0.0, [0.0; 4]),
-            (0.2, [0.2, 0.2, 0.0, 0.2]),
-            (0.7, [0.7, 0.3, 0.0, 0.7]),
-            (1.0, [0.8, 0.3, 0.0, 1.0]),
+            (0.35, [0.35; 4]),
+            (1.0, [1.0; 4]),
         ] {
-            levels = levels.map(|(now, saved)| limited(saved, now, from, to));
-            assert_eq!(levels.map(|l| l.0), expected);
+            levels = levels.map(|v| scaled_level(v, from, to));
+            for (v, want) in levels.into_iter().zip(expected) {
+                assert!((v - want).abs() < 1e-6);
+            }
             from = to;
         }
+        assert_eq!(scaled_level(0.25, 0.5, 0.8), 0.4);
+        // Allow for a level that Windows changed outside the app before the
+        // supervisor caught up; apply the same ratio, then clamp to 100%.
+        assert!((scaled_level(0.8, 0.5, 0.4) - 0.64).abs() < 1e-6);
+        assert_eq!(scaled_level(0.9, 0.5, 1.0), 1.0);
     }
 
     #[test]
-    fn full_channels_follow_master_after_upgrade_or_manual_cap() {
-        let mut levels = [(0.52, 0.0), (0.52, 0.0), (0.52, 0.0), (0.52, 0.0)];
-        let mut from = 0.52;
-        for to in [0.8, 0.67, 0.0, 0.52, 1.0] {
-            levels = levels.map(|(now, saved)| limited(saved, now, from, to));
-            assert_eq!(levels.map(|l| l.0), [to; 4]);
-            from = to;
-        }
-        assert_eq!(limited(0.0, 0.3, 0.52, 0.8), (0.3, 0.0));
-        assert_eq!(limited(0.0, 0.0, 0.0, 0.8), (0.0, 0.0));
+    fn master_endpoint_failure_rolls_back_all_attempted_writes() {
+        let mut written = vec![];
+        let mut ceilings = vec![];
+        let mut levels = [("game", 0.5), ("chat", 0.3), ("media", 0.1)];
+        let original = levels;
+        let result = scale_playback(
+            &original,
+            0.5,
+            0.8,
+            |limit| ceilings.push(limit),
+            |id, v| {
+                written.push((id.to_string(), v));
+                levels.iter_mut().find(|x| x.0 == id).unwrap().1 = v;
+                if id == "chat" && v != 0.3 {
+                    // Even a write that alters the endpoint before returning
+                    // an error must be attempted during rollback.
+                    return Err(io::Error::other("endpoint unavailable"));
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(levels, original);
+        assert_eq!(ceilings, [0.8, 0.5]);
+        assert_eq!(written.len(), 4);
+        assert_eq!(written.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["game", "chat", "chat", "game"]);
     }
 
     #[test]
-    fn independent_channel_stops_at_its_target_even_if_master_lands_on_it() {
-        let (level, saved) = limited(0.0, 0.8, 1.0, 0.5);
-        assert_eq!((level, saved), (0.5, 0.8));
-        let (level, saved) = limited(saved, level, 0.5, 0.8);
-        assert_eq!((level, saved), (0.8, 0.8));
-        assert_eq!(limited(saved, level, 0.8, 1.0), (0.8, 0.0));
-        let (level, saved) = limited(0.0, 0.8, 1.0, 0.8);
-        assert_eq!(limited(saved, level, 0.8, 1.0), (0.8, 0.0));
-    }
-
-    #[test]
-    fn manual_levels_replace_the_old_target_but_rounding_does_not() {
-        assert_eq!(limited(0.8, 0.499, 0.5, 1.0), (0.8, 0.0));
-        assert_eq!(limited(0.8, 0.35, 0.5, 1.0), (0.35, 0.0));
-        let mut saved = [0.8; 4];
-        remember_playback(&mut saved, presets::GAME, 0.35, 0.5);
-        remember_playback(&mut saved, presets::CHAT, 0.5, 0.5);
-        remember_playback(&mut saved, presets::MIC, 0.2, 0.5);
-        assert_eq!(saved, [0.0, 1.0, 0.8, 0.8]);
-        assert_eq!(limited(saved[0], 0.35, 0.5, 1.0), (0.35, 0.0));
-        assert_eq!(limited(saved[1], 0.5, 0.5, 1.0), (1.0, 1.0));
-        remember_playback(&mut saved, presets::GAME, 0.0, 0.0);
-        assert_eq!(saved[0], 0.0);
+    fn proportional_master_tracks_edits_and_rolls_back_a_failed_raise() {
+        let mut limits = vec![];
+        let mut writes = vec![];
+        let master = individual_playback(
+            presets::AUX,
+            0.8,
+            0.5,
+            |limit| limits.push(limit),
+            |n, v| {
+                writes.push((n, v));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(writes, [(presets::AUX, 0.8)]);
+        assert_eq!(master, 0.8);
+        assert!((scaled_level(0.2, master, 0.4) - 0.1).abs() < 1e-6);
+        assert!(individual_playback(
+            presets::GAME,
+            0.95,
+            master,
+            |v| limits.push(v),
+            |_, _| Err(io::Error::other("unavailable"))
+        )
+        .is_err());
+        assert_eq!(limits, [0.8, 0.95, 0.8]);
     }
 
     #[test]
@@ -1389,23 +1447,26 @@ mod tests {
             (presets::AUX, 0.8),
             (presets::MIC, 0.81),
         ];
-        let mut capped = [1.0, 0.9, 0.8, 0.7];
-        for (channel, target) in [(presets::GAME, 0.29), (presets::CHAT, 0.83), (presets::MEDIA, 0.27)] {
+        for (channel, target) in [(presets::GAME, 0.29), (presets::CHAT, 0.83), (presets::MEDIA, 0.27), (presets::AUX, 0.48)] {
             let before = levels;
             let mut writes = 0;
-            individual_playback(channel, target, 1.0, &mut capped, |n, v| {
-                writes += 1;
-                levels.iter_mut().find(|x| x.0 == n).unwrap().1 = v;
-                Ok(())
-            })
+            let master = individual_playback(
+                channel,
+                target,
+                1.0,
+                |_| panic!("unexpected change"),
+                |n, v| {
+                    writes += 1;
+                    levels.iter_mut().find(|x| x.0 == n).unwrap().1 = v;
+                    Ok(())
+                },
+            )
             .unwrap();
+            assert_eq!(master, 1.0);
             assert_eq!(writes, 1);
             for (actual, original) in levels.iter().zip(before) {
                 assert_eq!(actual.1, if actual.0 == channel { target } else { original.1 });
             }
         }
-        assert_eq!(capped, [0.0, 0.0, 0.0, 0.7]);
-        assert!(individual_playback(presets::AUX, 0.25, 1.0, &mut capped, |_, _| Err(io::Error::other("endpoint unavailable"))).is_err());
-        assert_eq!(capped, [0.0, 0.0, 0.0, 0.7]);
     }
 }

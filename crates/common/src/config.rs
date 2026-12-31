@@ -246,10 +246,8 @@ pub struct Sound {
     pub enabled: bool,
     /// Take Sonar's own effect off the channels while the sound path runs. Without this everything is heard twice.
     pub take_over: bool,
-    /// Upper limit for the playback sliders, from 0 to 1.
+    /// Reference level for proportional playback adjustments, from 0 to 1.
     pub master: f32,
-    /// Desired levels at or behind the Master limit, in Game, Chat, Media, Aux order. Zero means no saved target.
-    pub capped: [f32; 4],
     pub master_muted: bool,
     /// dB on top of everything. The default is as loud as Sonar with the same sliders.
     pub extra: f64,
@@ -329,7 +327,6 @@ impl Default for Sound {
             enabled: false,
             take_over: true,
             master: 1.0,
-            capped: [0.0; 4],
             master_muted: false,
             extra: 0.0,
             chat_mix: 0.0,
@@ -601,27 +598,18 @@ mod tests {
     }
 
     #[test]
-    fn master_remembers_limited_channels_after_restart() {
-        let d = dir("master");
-        let mut c = Config::default();
-        c.sound.master = 0.5;
-        c.sound.capped = [0.8, 0.0, 0.6, 1.0];
-        c.save(&d).unwrap();
-        let (back, warning) = Config::load(&d);
-        assert_eq!(warning, None);
-        assert_eq!(back.sound, c.sound);
-    }
-
-    #[test]
     fn legacy_linked_playback_is_ignored_without_losing_other_settings() {
         let d = dir("legacy-link");
         let mut c = Config::default();
         c.sound.master = 0.42;
-        c.sound.capped = [0.8, 0.0, 0.6, 1.0];
         c.sound.game.preset = "game-custom".into();
         c.sound.routes.insert("music.exe".into(), 4);
         c.capture.clip_seconds = 45;
         let mut legacy: toml::Value = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        legacy["sound"]
+            .as_table_mut()
+            .unwrap()
+            .insert("capped".into(), toml::Value::try_from([0.8, 0.0, 0.6, 1.0]).unwrap());
         legacy["sound"]
             .as_table_mut()
             .unwrap()
@@ -633,6 +621,7 @@ mod tests {
         back.save(&d).unwrap();
         let saved: toml::Value = toml::from_str(&fs::read_to_string(d.join(FILE)).unwrap()).unwrap();
         assert!(saved["sound"].get("linked").is_none());
+        assert!(saved["sound"].get("capped").is_none());
     }
 
     #[test]
