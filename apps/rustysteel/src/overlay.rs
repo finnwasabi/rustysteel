@@ -1,6 +1,6 @@
 //! The small panel over everything else that shows a volume change or a saved clip. It takes no clicks and no focus,
 //! and its window only exists while something is shown.
-use rustysteel_common::{config::General, log, named};
+use rustysteel_common::{config::General, locale, log, named};
 use std::{
     sync::{
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
@@ -41,6 +41,7 @@ struct Shown {
     note: Note,
     light: bool,
     place: String,
+    language: &'static str,
 }
 
 /// Shows a note, in place of the one that is there.
@@ -60,6 +61,7 @@ pub fn show(note: Note, look: &General) {
         note,
         light,
         place: look.panel.clone(),
+        language: locale::configured(look),
     });
 }
 
@@ -347,7 +349,11 @@ impl Panel {
                         _ => ("Master", 0xf0f0f0, 0x161616),
                     };
                     text(name, 14.0, true, false, rect(20.0, 12.0, 160.0, 24.0), &ink)?;
-                    let value = if *muted { "Muted".into() } else { format!("{:.0}", volume * 100.0) };
+                    let value = if *muted {
+                        locale::text(s.language, "native.volume.muted", "Muted", &[])
+                    } else {
+                        format!("{:.0}", volume * 100.0)
+                    };
                     text(
                         &value,
                         14.0,

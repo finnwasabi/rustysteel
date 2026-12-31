@@ -1,3 +1,4 @@
+import { t as tr } from './i18n.js';
 // Game profiles: each game brings its own preset for the Game channel, like QuickSet.
 import { $, ask, change, dialog, empty, fail, hotkey, invoke, make, once, onRefresh, question, redraw, search, square, state, text, toggle } from './ui.js';
 import { icon } from './icons.js';
@@ -31,33 +32,33 @@ async function draw() {
   if (now === drawn) return;
   drawn = now;
   const all = await presets(1);
-  const games = [{ name: 'Desktop', exe: '', preset: p.desktop, key: p.desktop_key }, ...p.games];
+  const games = [{ name: tr("home.desktop", "Desktop"), exe: '', preset: p.desktop, key: p.desktop_key }, ...p.games];
   const g = games.find(g => g.exe === chosen), preset = all.find(x => x.id === g.preset);
   const set = edit => change(c => { chosen ? edit(profile(c, chosen)) : edit({ set preset(v) { c.sound.profiles.desktop = v; }, set key(v) { c.sound.profiles.desktop_key = v; } }); });
   const inUse = g.preset && g.preset === state.config.sound.game.preset;
 
   redraw($('home'),
-    make('div', { className: 'head' }, make('h1', { textContent: 'Game profiles' })),
-    make('p', { className: 'lead', textContent: 'Start a game and its preset goes on the Game channel by itself. Leave it and the desktop preset comes back.' }),
-    make('div', { className: 'box row profiles' }, make('div', {}, make('h3', { textContent: 'Follow the game I play' }), make('p', { textContent: 'Looking at another window during a game changes nothing.' })),
-      toggle('Follow the game I play', p.enabled, v => change(c => { c.sound.profiles.enabled = v; }))),
-    make('div', { className: 'games', role: 'group', ariaLabel: 'Profiles' }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { chosen = x.exe; draw(); } },
-      picture(x), text('cut', x.name), text('status', ...p.enabled && x.exe === live ? [make('i', { className: 'dot on' }), 'Live'] : []))),
-      make('button', { className: 'add', onclick: add, icon: 'plus' }, text('', 'Add a game'))),
+    make('div', { className: 'head' }, make('h1', { textContent: tr("home.game_profiles", "Game profiles") })),
+    make('p', { className: 'lead', textContent: tr("home.start_a_game_and_its_preset_goes_on_the_game_channel_by_itself_leave_i", "Start a game and its preset goes on the Game channel by itself. Leave it and the desktop preset comes back.") }),
+    make('div', { className: 'box row profiles' }, make('div', {}, make('h3', { textContent: tr("home.follow_the_game_i_play", "Follow the game I play") }), make('p', { textContent: tr("home.looking_at_another_window_during_a_game_changes_nothing", "Looking at another window during a game changes nothing.") })),
+      toggle(tr("home.follow_the_game_i_play", "Follow the game I play"), p.enabled, v => change(c => { c.sound.profiles.enabled = v; }))),
+    make('div', { className: 'games', role: 'group', ariaLabel: tr("home.profiles", "Profiles") }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { chosen = x.exe; draw(); } },
+      picture(x), text('cut', x.name), text('status', ...p.enabled && x.exe === live ? [make('i', { className: 'dot on' }), tr("home.live", "Live")] : []))),
+      make('button', { className: 'add', onclick: add, icon: 'plus' }, text('', tr("home.add_a_game", "Add a game")))),
     make('div', { className: 'box profile', data: { channel: 'game' } },
-      make('header', {}, picture(g), make('div', {}, make('h2', { className: 'cut', textContent: g.name }), make('p', { className: 'dim cut', textContent: g.exe || 'While no game is running' })),
-        make('button', { textContent: inUse ? 'In use' : 'Use now', disabled: !g.preset || inUse, onclick: () => ask({ type: 'use_profile', exe: g.exe }).then(show, fail('Not switched')) }),
-        g.exe && square('bin', `Remove ${g.name}`, remove)),
+      make('header', {}, picture(g), make('div', {}, make('h2', { className: 'cut', textContent: g.name }), make('p', { className: 'dim cut', textContent: g.exe || tr("home.while_no_game_is_running", "While no game is running") })),
+        make('button', { textContent: inUse ? tr("home.in_use", "In use") : tr("home.use_now", "Use now"), disabled: !g.preset || inUse, onclick: () => ask({ type: 'use_profile', exe: g.exe }).then(show, fail(tr("home.not_switched", "Not switched"))) }),
+        g.exe && square('bin', tr("home.remove_value", "Remove {name}", { name: g.name }), remove)),
       make('div', { className: 'sound' }, tile(preset, 400, 140),
-        make('div', {}, make('p', { className: 'dim', textContent: 'Preset for the Game channel' }), make('h2', { textContent: preset?.name || (g.exe ? 'No preset' : 'The one from before the game') }),
+        make('div', {}, make('p', { className: 'dim', textContent: tr("home.preset_for_the_game_channel", "Preset for the Game channel") }), make('h2', { textContent: preset?.name || (g.exe ? tr("home.no_preset", "No preset") : tr("home.the_one_from_before_the_game", "The one from before the game")) }),
           make('div', { className: 'buttons' },
-            make('button', { className: 'main', textContent: 'Choose preset', onclick: async () => { const id = await pick(1, g.preset, g.exe ? 'No preset' : 'The one from before the game'); if (id !== undefined) set(t => { t.preset = id; }); } }))),
-        make('label', { className: 'stack' }, text('dim', 'Key to switch by hand'), hotkey(`Key for ${g.name}`, () => (g.exe ? profile(state.config, g.exe) : { key: state.config.sound.profiles.desktop_key })?.key, (c, v) => { g.exe ? profile(c, g.exe).key = v : c.sound.profiles.desktop_key = v; })))));
+            make('button', { className: 'main', textContent: tr("home.choose_preset", "Choose preset"), onclick: async () => { const id = await pick(1, g.preset, g.exe ? tr("home.no_preset", "No preset") : tr("home.the_one_from_before_the_game", "The one from before the game")); if (id !== undefined) set(t => { t.preset = id; }); } }))),
+        make('label', { className: 'stack' }, text('dim', tr("home.key_to_switch_by_hand", "Key to switch by hand")), hotkey(tr("home.key_for_value", "Key for {name}", { name: g.name }), () => (g.exe ? profile(state.config, g.exe) : { key: state.config.sound.profiles.desktop_key })?.key, (c, v) => { g.exe ? profile(c, g.exe).key = v : c.sound.profiles.desktop_key = v; })))));
 }
 
 async function remove() {
   const g = profile(state.config, chosen);
-  if (await question({ title: `Remove ${g.name}?`, detail: 'The game keeps working, but it no longer changes your preset. The preset itself stays.', action: 'Remove profile', bad: true })) {
+  if (await question({ title: tr("home.remove_value_2", "Remove {name}?", { name: g.name }), detail: tr("home.the_game_keeps_working_but_it_no_longer_changes_your_preset_the_preset", "The game keeps working, but it no longer changes your preset. The preset itself stays."), action: tr("home.remove_profile", "Remove profile"), bad: true })) {
     chosen = '';
     await change(c => { c.sound.profiles.games = c.sound.profiles.games.filter(x => x.exe !== g.exe); });
     await draw();
@@ -68,16 +69,16 @@ async function remove() {
 
 const add = once(async () => {
   let found;
-  try { found = (await ask({ type: 'games' })).games; } catch (e) { return fail('Games not found')(e); }
+  try { found = (await ask({ type: 'games' })).games; } catch (e) { return fail(tr("home.games_not_found", "Games not found"))(e); }
   found = found.filter(g => !profile(state.config, g.exe));
   const g = await dialog('picker', close => {
     const list = make('div', { className: 'options' });
     const fill = wanted => {
       const shown = found.filter(g => g.name.toLowerCase().includes(wanted));
-      list.replaceChildren(...shown.length ? shown.map(g => make('button', { onclick: () => close(g) }, picture(g), make('span', { className: 'two' }, text('cut', g.name), text('cut dim', g.exe)))) : [empty('search', 'Nothing found', 'Start the game, then open this list again.')]);
+      list.replaceChildren(...shown.length ? shown.map(g => make('button', { onclick: () => close(g) }, picture(g), make('span', { className: 'two' }, text('cut', g.name), text('cut dim', g.exe)))) : [empty('search', tr("home.nothing_found", "Nothing found"), tr("home.start_the_game_then_open_this_list_again", "Start the game, then open this list again."))]);
     };
     fill('');
-    return [make('header', {}, make('h2', { textContent: 'Add a game' }), square('close', 'Close', () => close())), make('p', { textContent: 'Installed games, and programs that are open now.' }), search('Search games', fill), list];
+    return [make('header', {}, make('h2', { textContent: tr("home.add_a_game", "Add a game") }), square('close', tr("home.close", "Close"), () => close())), make('p', { textContent: tr("home.installed_games_and_programs_that_are_open_now", "Installed games, and programs that are open now.") }), search(tr("home.search_games", "Search games"), fill), list];
   });
   // Keep the new game's icon while its preset is being chosen.
   for (const [exe, picture] of pictures) if (exe !== g?.exe && !profile(state.config, exe)) {
@@ -85,9 +86,9 @@ const add = once(async () => {
     picture.then(src => src && URL.revokeObjectURL(src));
   }
   if (!g) return;
-  const id = await pick(1, '', 'No preset');
+  const id = await pick(1, '', tr("home.no_preset", "No preset"));
   chosen = g.exe;
   change(c => { if (!profile(c, g.exe)) c.sound.profiles.games.push({ ...g, preset: id || '' }); });
 });
 
-onRefresh(() => draw().catch(fail('Profiles not loaded')));
+onRefresh(() => draw().catch(fail(tr("home.profiles_not_loaded", "Profiles not loaded"))));

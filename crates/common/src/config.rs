@@ -31,6 +31,8 @@ pub struct General {
     pub panel: String,
     /// The first run guide was seen
     pub welcomed: bool,
+    /// Explicit UI language; empty on first install until the user selects one.
+    pub language: String,
     /// The user does not want to hear that Windows plays on another device than our channels
     pub own_default: bool,
     /// The user wants SteelSeries GG to start with Windows, too
@@ -46,6 +48,7 @@ impl Default for General {
             theme: String::new(),
             panel: String::new(),
             welcomed: false,
+            language: String::new(),
             own_default: false,
             gg_may_start: false,
             updates: true,

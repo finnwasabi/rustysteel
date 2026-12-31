@@ -180,7 +180,7 @@ dialog .buttons .first { margin-right: auto; margin-left: -14px; }
 #bar #update { width: auto; height: 26px; padding: 0 12px; margin-right: 8px; border-radius: 6px; font-size: 13px; }
 #bar #update:focus-visible { outline-offset: 2px; }
 #rail { display: flex; flex-direction: column; gap: 8px; padding: 16px 8px; border-right: 1px solid var(--line); }
-#rail button { flex-direction: column; gap: 6px; height: 64px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 12px; line-height: 16px; }
+#rail button { flex-direction: column; gap: 4px; height: 64px; min-width: 0; padding: 0 2px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 12px; line-height: 14px; white-space: normal; text-align: center; overflow-wrap: anywhere; }
 #rail button .icon { width: 24px; height: 24px; stroke-width: 1.6; }
 #rail button:hover { color: var(--ink); background: var(--raised); }
 #rail button[aria-current] { background: var(--ink); color: var(--paper); font-weight: 600; }
@@ -528,7 +528,22 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .match .off > :not(input) { opacity: .4; }
 
 /* Settings */
-#settings { --wide: 840px; }
+#settings { --wide: 840px; scroll-padding-top: 112px; }
+.settings-header { position: sticky; top: 0; z-index: 2; padding: 8px 0 12px; background: var(--ground); border-bottom: 1px solid var(--line); }
+.settings-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.settings-nav button { flex: 1 1 auto; min-width: 0; justify-content: center; white-space: nowrap; }
+.settings-nav button[aria-current=page] { color: var(--paper); background: var(--ink); border-color: var(--ink); font-weight: 600; }
+.settings-panel { min-width: 0; }
+.settings-panel .row > :not(:first-child) { max-width: 100%; min-width: 0; }
+.settings-panel .row > .side { flex-wrap: wrap; }
+.settings-load { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  #settings { scroll-padding-top: 160px; }
+  .settings-header h1 { font-size: 22px; }
+  .settings-nav button { flex: 1 1 120px; white-space: normal; }
+  .settings-panel .row:not(.tall) { flex-wrap: wrap; gap: 8px 16px; padding-inline: 14px; }
+  .settings-panel .row:not(.tall) > div:first-child { flex: 1 0 100%; }
+}
 .group { margin-top: 24px; }
 .group > h2 { margin-bottom: 8px; }
 .row { display: flex; align-items: center; gap: 24px; min-height: 64px; padding: 12px 20px; border-top: 1px solid var(--line); }

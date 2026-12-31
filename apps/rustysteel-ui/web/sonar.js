@@ -1,3 +1,4 @@
+import { currentLanguage, t as tr } from './i18n.js';
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
 import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, readable, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
@@ -16,7 +17,7 @@ const symbol = number => number ? key(number) : 'master';
 
 // Tabs
 
-for (const [n, name] of [[0, 'Mixer'], ...CHANNELS]) {
+for (const [n, name] of [[0, tr("sonar.mixer", "Mixer")], ...CHANNELS]) {
   const tab = make('button', { textContent: name, role: 'tab', id: `tab${n}`, tabIndex: n ? -1 : 0, ariaSelected: n === 0, onclick: () => open(n) });
   if (n) tab.dataset.channel = key(n);
   $('tabs').append(tab);
@@ -37,17 +38,17 @@ export function open(n) {
   listen();
   $('sonar').scrollTop = 0;
   browsing = false;
-  if (n) { $('channel').dataset.channel = key(n); $('channel').setAttribute('aria-labelledby', `tab${n}`); load().catch(fail('Preset not loaded')); }
+  if (n) { $('channel').dataset.channel = key(n); $('channel').setAttribute('aria-labelledby', `tab${n}`); load().catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded"))); }
 }
-export function show() { forget(); page ? load().catch(fail('Preset not loaded')) : labels().catch(mixerFailed); }
+export function show() { forget(); page ? load().catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded"))) : labels().catch(mixerFailed); }
 
-const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings' } }));
+const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'audio' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
-  ...state.status.source.presets ? [['Import from GG', 'bring', importSonar]] : [],
-  ['Move all channels together', 'link', () => change(c => { c.sound.linked = !c.sound.linked; }), { checked: state.config.sound.linked }],
-  ['Sound settings', 'settings', settings],
+  ...state.status.source.presets ? [[tr("sonar.import_from_gg", "Import from GG"), 'bring', importSonar]] : [],
+  [tr("sonar.move_all_channels_together", "Move all channels together"), 'link', () => change(c => { c.sound.linked = !c.sound.linked; }), { checked: state.config.sound.linked }],
+  [tr("sonar.sound_settings", "Sound settings"), 'settings', settings],
   null,
-  state.config.sound.enabled ? [state.status.source.gg && !state.status.source.own ? 'Give the sound back to Sonar' : 'Switch the channels off', 'power', () => sound(false)] : ['Switch to RustySteel', 'power', () => sound(true)],
+  state.config.sound.enabled ? [state.status.source.gg && !state.status.source.own ? tr("sonar.give_the_sound_back_to_sonar", "Give the sound back to Sonar") : tr("sonar.switch_the_channels_off", "Switch the channels off"), 'power', () => sound(false)] : [tr("sonar.switch_to_rustysteel", "Switch to RustySteel"), 'power', () => sound(true)],
 ]);
 $('switch').onclick = () => sound(true);
 const help = which => async e => {
@@ -63,19 +64,19 @@ addEventListener('channels', () => { looked = lookup(); });
 $('defaults').onclick = async e => {
   const b = e.currentTarget;
   b.disabled = true;
-  try { await ask({ type: 'set_defaults' }); await refresh(); } catch (e) { fail('Default devices not changed')(e); }
+  try { await ask({ type: 'set_defaults' }); await refresh(); } catch (e) { fail(tr("sonar.default_devices_not_changed", "Default devices not changed"))(e); }
   b.disabled = false;
 };
 $('startup').onclick = startup;
-$('twice').append(square('close', 'Do not show this again', () => change(c => { c.general.gg_may_start = true; })));
+$('twice').append(square('close', tr("sonar.do_not_show_this_again", "Do not show this again"), () => change(c => { c.general.gg_may_start = true; })));
 $('astray').prepend(icon('alert'));
-$('astray').append(square('close', 'Do not show this again', () => change(c => { c.general.own_default = true; })));
+$('astray').append(square('close', tr("sonar.do_not_show_this_again", "Do not show this again"), () => change(c => { c.general.own_default = true; })));
 
 /** The channels that the notice names now */
 let warned = '';
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
-  const trouble = now?.problem ? ['Sonar\'s own effect is still on, so you may hear an echo.', now.problem] : s.enabled && !now?.output ? ['There is nothing to play on.', 'Plug in your headset, or choose another device on the Master strip.'] : s.enabled && state.status.sonar ? [`SteelSeries GG is running too, ${state.status.source.own ? 'and programs may end up on its channels.' : 'so you may hear an echo.'}`, 'Use only one of the two. Right click the icon of GG in the tray and choose Exit.'] : undefined;
+  const trouble = now?.problem ? [tr("sonar.sonar_s_own_effect_is_still_on_so_you_may_hear_an_echo", "Sonar's own effect is still on, so you may hear an echo."), now.problem] : s.enabled && !now?.output ? [tr("sonar.there_is_nothing_to_play_on", "There is nothing to play on."), tr("sonar.plug_in_your_headset_or_choose_another_device_on_the_master_strip", "Plug in your headset, or choose another device on the Master strip.")] : s.enabled && state.status.sonar ? [tr("sonar.steelseries_gg_is_running_too_value", "SteelSeries GG is running too, {detail}", { detail: state.status.source.own ? tr("sonar.and_programs_may_end_up_on_its_channels", "and programs may end up on its channels.") : tr("sonar.so_you_may_hear_an_echo", "so you may hear an echo.") }), tr("sonar.use_only_one_of_the_two_right_click_the_icon_of_gg_in_the_tray_and_cho", "Use only one of the two. Right click the icon of GG in the tray and choose Exit.")] : undefined;
   const source = state.status.source;
   if (source.copy || source.gg) localStorage.sonarDriverExpected = '1';
   // Master-only remains usable on a PC with no virtual driver. Offer recovery
@@ -87,8 +88,8 @@ onRefresh(() => {
   const said = astray.join();
   if (said !== warned) {
     warned = said;
-    const what = new Intl.ListFormat('en').format(astray.map(n => ({ 1: 'programs', 3: 'calls', 2: 'the microphone' })[n]));
-    $('astray').querySelector('p').replaceChildren(make('strong', { textContent: `Windows uses another device for ${what}.` }), ` RustySteel cannot change that sound. The button makes ${new Intl.ListFormat('en').format(astray.map(named))} the default again.`);
+    const what = new Intl.ListFormat(currentLanguage()).format(astray.map(n => ({ 1: tr("sonar.programs_label", "programs"), 3: tr("sonar.calls_label", "calls"), 2: tr("sonar.the_microphone", "the microphone") })[n]));
+    $('astray').querySelector('p').replaceChildren(make('strong', { textContent: tr("sonar.windows_uses_another_device_for_value", "Windows uses another device for {channels}.", { channels: what }) }), tr("sonar.rustysteel_cannot_change_that_sound_the_button_makes_value_the_de", " RustySteel cannot change that sound. The button makes {channels} the default again.", { channels: new Intl.ListFormat(currentLanguage()).format(astray.map(named)) }));
   }
   for (const [n, x] of strips) x.astray.hidden = !astray.includes(n);
   $('twice').hidden = !s.enabled || state.status.sonar || !state.status.source.gg_starts || state.config.general.gg_may_start;
@@ -97,11 +98,11 @@ onRefresh(() => {
   $('instead').hidden = !none?.other;
   $('instead').textContent = none?.other ?? '';
   if (none?.label) { $('restore').textContent = none.label; $('restore').className = none.main ? 'main' : ''; }
-  const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg && !state.status.source.own ? ['SteelSeries GG is closed, so nobody plays the channels.', 'Switch to RustySteel to use them, or open GG again.'] : ['The channels are ready.', 'Switch to RustySteel to use them.']) || ['SteelSeries Sonar handles your sound.', 'You can look around and prepare presets here. Nothing changes until you switch.'];
+  const [title, detail] = none ? [none.title, none.detail] : trouble || !state.status.sonar && (state.status.source.gg && !state.status.source.own ? [tr("sonar.steelseries_gg_is_closed_so_nobody_plays_the_channels", "SteelSeries GG is closed, so nobody plays the channels."), tr("sonar.switch_to_rustysteel_to_use_them_or_open_gg_again", "Switch to RustySteel to use them, or open GG again.")] : [tr("sonar.the_channels_are_ready", "The channels are ready."), tr("sonar.switch_to_rustysteel_to_use_them", "Switch to RustySteel to use them.")]) || [tr("sonar.steelseries_sonar_handles_your_sound", "SteelSeries Sonar handles your sound."), tr("sonar.you_can_look_around_and_prepare_presets_here_nothing_changes_until_you", "You can look around and prepare presets here. Nothing changes until you switch.")];
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels().catch(mixerFailed);
   // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
-  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail('Preset not loaded'));
+  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
 });
 
 // Mixer
@@ -109,11 +110,11 @@ onRefresh(() => {
 const strips = new Map();
 let mixerBoost;
 /// What records from the microphone, with its boost above that
-const louder = apps => { const b = mixerBoost ??= boost(); return make('div', { className: 'apps' }, make('h3', { textContent: 'Boost' }), make('div', { className: 'boost' }, b, b.out), apps); };
+const louder = apps => { const b = mixerBoost ??= boost(); return make('div', { className: 'apps' }, make('h3', { textContent: tr("sonar.boost", "Boost") }), make('div', { className: 'boost' }, b, b.out), apps); };
 function strip(number) {
   const name = named(number), send = latest(volume => ask({ type: 'set_volume', channel: number, volume }));
   const s = { held: 0, meter: meter(), value: make('output'), choice: text('cut'), device: text('cut'), apps: make('div', { className: 'apps' }) };
-  s.slider = make('input', { type: 'range', min: 0, max: 100, step: 1, ariaLabel: `${name} volume` });
+  s.slider = make('input', { type: 'range', min: 0, max: 100, step: 1, ariaLabel: tr("sonar.value_volume", "{channel} volume", { channel: name }) });
   s.show = v => { if (s.shown === +v) return; s.shown = +v; s.slider.value = v; s.value.textContent = v; s.meter.set(v / 100); };
   s.slider.oninput = () => {
     const ceiling = number && number !== 2 ? strips.get(0)?.shown ?? 100 : 100;
@@ -131,22 +132,22 @@ function strip(number) {
     }
     send(value / 100);
   };
-  s.mute = square('sound', `Mute ${name}`, () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).catch(fail('Not changed')), 'square');
-  s.astray = square('alert', `${name} is not the default device of Windows. Set as default`, () => $('defaults').click(), 'square plain astray');
+  s.mute = square('sound', tr("sonar.mute_value", "Mute {channel}", { channel: name }), () => ask({ type: 'set_mute', channel: number, muted: s.mute.ariaPressed !== 'true' }).catch(fail(tr("sonar.not_changed", "Not changed"))), 'square');
+  s.astray = square('alert', tr("sonar.value_is_not_the_default_device_of_windows_set_as_default", "{device} is not the default device of Windows. Set as default", { device: name }), () => $('defaults').click(), 'square plain astray');
   s.astray.hidden = true;
   const head = (label, onclick, name2) => make('header', {}, make('h2', { icon: symbol(number) }, name), square(name2, label, onclick));
-  const front = [head(`${name} keys`, () => flip(true), 'settings'),
+  const front = [head(tr("sonar.value_keys", "{channel} keys", { channel: name }), () => flip(true), 'settings'),
     make('button', { className: 'choice', icon: number ? undefined : 'device', onclick: e => number ? favourites(e.currentTarget, number) : output(e.currentTarget, 0) }, s.choice, icon('down')),
     make('div', { className: 'fader' }, make('div', { className: 'scale' }), make('div', { className: 'slot' }, s.meter), s.slider),
     make('div', { className: 'level' }, s.mute, s.value),
     number && make('button', { className: 'choice', icon: number === 2 ? 'mic' : 'device', onclick: e => number === 2 ? input(e.currentTarget) : output(e.currentTarget, number) }, s.device, icon('down')), number === 2 ? louder(s.apps) : s.apps].filter(Boolean);
   front[0].prepend(s.astray);
   const keys = () => number ? state.config.sound[key(number)] : { up: state.config.sound.master_up, down: state.config.sound.master_down, mute: state.config.sound.master_mute, next_output: state.config.sound.next_output, previous_output: state.config.sound.previous_output };
-  const field = (label, which) => make('label', {}, label, hotkey(`${name} ${label}`, () => keys()[which], (c, v) => { number ? c.sound[key(number)][which] = v : c.sound[which.endsWith('output') ? which : `master_${which}`] = v; }));
+  const field = (label, which) => make('label', {}, label, hotkey(tr("sonar.value_value", "{channel} {action}", { channel: name, action: label }), () => keys()[which], (c, v) => { number ? c.sound[key(number)][which] = v : c.sound[which.endsWith('output') ? which : `master_${which}`] = v; }));
   const flip = on => {
     s.box.classList.toggle('turned', on);
-    s.box.replaceChildren(...on ? [head('Back to the fader', () => flip(false), 'close'), make('div', { className: 'shortcuts' }, field('Volume up', 'up'), field('Volume down', 'down'), field('Mute', 'mute'), field('Next device', 'next_output'), field('Previous device', 'previous_output'),
-      make('p', { className: 'dim', textContent: 'Works in games too. Click a field, then press the keys.' }))] : front);
+    s.box.replaceChildren(...on ? [head(tr("sonar.back_to_the_fader", "Back to the fader"), () => flip(false), 'close'), make('div', { className: 'shortcuts' }, field(tr("sonar.volume_up", "Volume up"), 'up'), field(tr("sonar.volume_down", "Volume down"), 'down'), field(tr("sonar.mute", "Mute"), 'mute'), field(tr("sonar.next_device", "Next device"), 'next_output'), field(tr("sonar.previous_device", "Previous device"), 'previous_output'),
+      make('p', { className: 'dim', textContent: tr("sonar.works_in_games_too_click_a_field_then_press_the_keys", "Works in games too. Click a field, then press the keys.") }))] : front);
     s.box.querySelector('header button:not(.astray)').focus();
   };
   s.box = make('div', { className: 'strip' }, ...front);
@@ -159,26 +160,26 @@ async function favourites(anchor, number) {
   const now = state.config.sound[key(number)].preset, all = await presets(number);
   const short = all.filter(p => p.favourite || p.id === now).slice(0, 10);
   menu(anchor, [...short.map(p => [p.name, 'star', () => use(number, p.id), { checked: p.id === now }]), short.length && null,
-    ['All presets', 'search', async () => { const id = await pick(number, now, 'No preset'); if (id !== undefined) use(number, id); }],
-    ['Edit this preset', 'rename', () => open(number), { off: !now }]].filter(i => i !== 0), 'full');
+    [tr("sonar.all_presets", "All presets"), 'search', async () => { const id = await pick(number, now, tr("sonar.no_preset", "No preset")); if (id !== undefined) use(number, id); }],
+    [tr("sonar.edit_this_preset", "Edit this preset"), 'rename', () => open(number), { off: !now }]].filter(i => i !== 0), 'full');
 }
 async function output(anchor, number) {
   let all;
-  try { all = (await devices()).outputs; } catch (e) { return fail('Devices not found')(e); }
+  try { all = (await devices()).outputs; } catch (e) { return fail(tr("sonar.devices_not_found", "Devices not found"))(e); }
   const s = state.config.sound, own = number && s[key(number)].output, now = number ? own : state.status.sound?.output || s.outputs[0];
   const set = id => number ? change(c => { c.sound[key(number)].output = id; }) : prefer(id);
-  menu(anchor, [...number ? [['Same as Master', 'master', () => set(''), { checked: !own }], null] : [],
+  menu(anchor, [...number ? [[tr("sonar.same_as_master", "Same as Master"), 'master', () => set(''), { checked: !own }], null] : [],
     ...ordered(all).filter(([id]) => !s.excluded.includes(id) || id === own).map(([id, name]) => [name, 'device', () => set(id), { checked: id === now }]),
-    ...own && !all.some(d => d[0] === own) ? [['Device not connected', 'device', () => {}, { checked: true, off: true }]] : [],
-    null, ['Device settings', 'settings', settings]], number ? 'full' : 'start');
+    ...own && !all.some(d => d[0] === own) ? [[tr("sonar.device_not_connected", "Device not connected"), 'device', () => {}, { checked: true, off: true }]] : [],
+    null, [tr("sonar.device_settings", "Device settings"), 'settings', settings]], number ? 'full' : 'start');
 }
 
 async function input(anchor) {
   let all;
-  try { all = (await ask({ type: 'inputs' })).inputs; } catch (e) { return fail('Microphones not found')(e); }
+  try { all = (await ask({ type: 'inputs' })).inputs; } catch (e) { return fail(tr("sonar.microphones_not_found", "Microphones not found"))(e); }
   const now = state.status.sound?.mic?.input || state.config.sound.inputs[0];
   menu(anchor, [...ordered(all, state.config.sound.inputs).filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now).map(([id, name]) => [name, 'mic', () => change(c => { c.sound.inputs = [id, ...c.sound.inputs.filter(i => i !== id)]; }), { checked: id === now }]),
-    null, ['Microphone settings', 'settings', settings]], 'full');
+    null, [tr("sonar.microphone_settings", "Microphone settings"), 'settings', settings]], 'full');
 }
 
 let names = [], hidden = [];
@@ -188,7 +189,7 @@ const mixerFailed = e => {
   const detail = readable(e);
   if (detail === labelError) return;
   labelError = detail;
-  fail('Mixer not loaded')(e);
+  fail(tr("sonar.mixer_not_loaded", "Mixer not loaded"))(e);
 };
 addEventListener('lost', () => { labelError = undefined; });
 async function labels() {
@@ -200,12 +201,12 @@ async function labels() {
     when = Date.now();
     await (looked = lookup());
   }
-  const called = id => names.find(d => d[0] === id)?.[1] || 'Device not connected';
-  strips.get(0).choice.textContent = id ? called(id) : 'Any device';
+  const called = id => names.find(d => d[0] === id)?.[1] || tr("sonar.device_not_connected", "Device not connected");
+  strips.get(0).choice.textContent = id ? called(id) : tr("sonar.any_device", "Any device");
   for (const [n, x] of strips) if (n) {
-    x.choice.textContent = (await presets(n)).find(p => p.id === s[key(n)].preset)?.name || 'No preset';
+    x.choice.textContent = (await presets(n)).find(p => p.id === s[key(n)].preset)?.name || tr("sonar.no_preset", "No preset");
     const own = n === 2 ? state.status.sound?.mic?.input || s.inputs[0] : s[key(n)].output;
-    x.device.textContent = own ? called(own) : n === 2 ? 'Any microphone' : 'Same as Master';
+    x.device.textContent = own ? called(own) : n === 2 ? tr("sonar.any_microphone", "Any microphone") : tr("sonar.same_as_master", "Same as Master");
     x.device.parentElement.classList.toggle('same', !own && n !== 2);
   }
   chips((await ask({ type: 'apps' })).apps);
@@ -225,9 +226,9 @@ function chips(apps) {
   const s = state.config.sound, held = document.activeElement?.dataset.exe;
   for (const [n, x] of strips) {
     const mine = apps.filter(a => a.channel === n || n === 1 && a.channel === DIRECT);
-    x.apps.replaceChildren(...!n && (s.master_up || s.master_down) ? [make('h3', { textContent: 'Volume keys' }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
-      ...n || mine.length ? [make('h3', { textContent: n ? 'Apps' : 'Not on a channel' })] : [],
-      mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? 'Nothing records' : 'Nothing plays here' }) : '');
+    x.apps.replaceChildren(...!n && (s.master_up || s.master_down) ? [make('h3', { textContent: tr("sonar.volume_keys", "Volume keys") }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
+      ...n || mine.length ? [make('h3', { textContent: n ? tr("sonar.apps", "Apps") : tr("sonar.not_on_a_channel", "Not on a channel") })] : [],
+      mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? tr("sonar.nothing_records", "Nothing records") : tr("sonar.nothing_plays_here", "Nothing plays here") }) : '');
   }
   if (held) [...$('mixer').querySelectorAll('.chip')].find(b => b.dataset.exe === held)?.focus({ preventScroll: true });
 }
@@ -235,15 +236,15 @@ async function route(app, n) {
   if (app.channel === n) return;
   try {
     await ask({ type: 'route_app', exe: app.exe, channel: n });
-    if (n === DIRECT) toast(`${app.name} plays without delay`, 'It goes straight to your speakers or headphones. The Game slider still works, but the equaliser and Spatial audio do not.');
-    if (app.stubborn && n && n !== DIRECT) toast(`${app.name} may stay where it is`, `It can have a device of its own. If it does not move, set the output device in ${app.name} to its default.`);
-  } catch (e) { fail(`${app.name} not moved`)(e); }
+    if (n === DIRECT) toast(tr("sonar.value_plays_without_delay", "{app} plays without delay", { app: app.name }), tr("sonar.it_goes_straight_to_your_speakers_or_headphones_the_game_slider_still_", "It goes straight to your speakers or headphones. The Game slider still works, but the equaliser and Spatial audio do not."));
+    if (app.stubborn && n && n !== DIRECT) toast(tr("sonar.value_may_stay_where_it_is", "{app} may stay where it is", { app: app.name }), tr("sonar.it_can_have_a_device_of_its_own_if_it_does_not_move_set_the_outpu", "It can have a device of its own. If it does not move, set the output device in {app} to its default.", { app: app.name }));
+  } catch (e) { fail(tr("sonar.value_not_moved", "{app} not moved", { app: app.name }))(e); }
   await refresh();
 }
 // Which microphone a program uses is its own setting, so this one stays where it is.
-const recorder = app => make('span', { className: `chip${app.active ? ' on' : ''}`, title: `${app.name}, ${app.active ? 'recording now' : 'quiet'}` }, text('cut', app.name));
+const recorder = app => make('span', { className: `chip${app.active ? ' on' : ''}`, title: `${app.name}, ${app.active ? tr("sonar.recording_now", "recording now") : tr("sonar.quiet_activity", "quiet")}` }, text('cut', app.name));
 function chip(app) {
-  const b = make('button', { data: { exe: app.exe }, className: `chip${app.active ? ' on' : ''}`, ariaLabel: `${app.name}, ${app.active ? 'playing now' : 'quiet'}, move to another channel`, title: `${app.name}${app.channel === DIRECT ? ' plays without delay, past the equaliser' : ''}. Drag it to another channel, or click.`, icon: app.channel === DIRECT ? 'fast' : undefined }, text('cut', app.name));
+  const b = make('button', { data: { exe: app.exe }, className: `chip${app.active ? ' on' : ''}`, ariaLabel: tr("sonar.value_value_move_to_another_channel", "{app}, {status}, move to another channel", { app: app.name, status: app.active ? tr("sonar.playing_now", "playing now") : tr("sonar.quiet_activity", "quiet") }), title: tr("sonar.valuevalue_drag_it_to_another_channel_or_click", "{app}{detail}. Drag it to another channel, or click.", { app: app.name, detail: app.channel === DIRECT ? tr("sonar.plays_without_delay_past_the_equaliser", " plays without delay, past the equaliser") : '' }), icon: app.channel === DIRECT ? 'fast' : undefined }, text('cut', app.name));
   const under = e => [...strips].find(([n, x]) => { if (n === 2) return false; const r = x.box.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; });
   let from, ghost, moved = false;
   const mark = to => { for (const [, x] of strips) x.box.classList.toggle('target', x === to); };
@@ -265,23 +266,23 @@ function chip(app) {
   b.onpointercancel = end;
   b.onclick = () => {
     if (moved) { moved = false; return; }
-    menu(b, [...[...strips.keys()].filter(n => n && n !== 2).map(n => [`Move to ${named(n)}`, symbol(n), () => route(app, n), { checked: app.channel === n }]),
-      ['Game, no delay', 'fast', () => route(app, DIRECT), { checked: app.channel === DIRECT }],
-      null, ['Windows default device', 'device', () => route(app, 0), { checked: !app.channel }]], 'start');
+    menu(b, [...[...strips.keys()].filter(n => n && n !== 2).map(n => [tr("sonar.move_to_value", "Move to {channel}", { channel: named(n) }), symbol(n), () => route(app, n), { checked: app.channel === n }]),
+      [tr("sonar.game_no_delay", "Game, no delay"), 'fast', () => route(app, DIRECT), { checked: app.channel === DIRECT }],
+      null, [tr("sonar.windows_default_device", "Windows default device"), 'device', () => route(app, 0), { checked: !app.channel }]], 'start');
   };
   return b;
 }
 
 async function addAux() {
-  if (!await question({ title: 'Add the Aux channel?', detail: `Windows gets one more output device, ${state.status.source.own ? 'RustySteel' : 'SteelSeries Sonar'} - Aux. Put any app on it that needs its own volume and preset.`, action: 'Add channel' })) return;
-  try { await ask({ type: 'add_channel', channel: 5 }); } catch (e) { fail('Channel not added')(e); }
+  if (!await question({ title: tr("sonar.add_the_aux_channel", "Add the Aux channel?"), detail: tr("sonar.windows_gets_one_more_output_device_value_aux_put_any_app_on_it_t", "Windows gets one more output device, {driver} - Aux. Put any app on it that needs its own volume and preset.", { driver: state.status.source.own ? 'RustySteel' : 'SteelSeries Sonar' }), action: tr("sonar.add_channel", "Add channel") })) return;
+  try { await ask({ type: 'add_channel', channel: 5 }); } catch (e) { fail(tr("sonar.channel_not_added", "Channel not added"))(e); }
   looked = lookup();
   await looked;
 }
 
 const chatmix = make('div', { id: 'chatmix' });
-const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: 'ChatMix, from game to chat',
-  write: v => { const side = Math.abs(v) < 0.01 ? '' : v < 0 ? 'game' : 'chat'; if (side) chatmix.dataset.channel = side; else delete chatmix.dataset.channel; return side ? `${Math.round(Math.abs(v) * 100)}% to ${named(side === 'game' ? 1 : 3)}` : 'Even'; },
+const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: tr("sonar.chatmix_from_game_to_chat", "ChatMix, from game to chat"),
+  write: v => { const side = Math.abs(v) < 0.01 ? '' : v < 0 ? 'game' : 'chat'; if (side) chatmix.dataset.channel = side; else delete chatmix.dataset.channel; return side ? tr("sonar.value_to_value", "{percent}% to {channel}", { percent: Math.round(Math.abs(v) * 100), channel: named(side === 'game' ? 1 : 3) }) : tr("sonar.even", "Even"); },
   oninput: latest(v => change(c => { c.sound.chat_mix = v; })) });
 addEventListener('unsaved', () => state.config && mix.set(state.config.sound.chat_mix));
 chatmix.append(make('h3', {}, 'ChatMix', mix.out), icon('game'), mix, icon('chat'));
@@ -292,7 +293,7 @@ function mixer(all) {
   if (all.length !== strips.size || all.some(a => !strips.has(a.channel)) || add !== !!$('addaux')) {
     strips.clear();
     const boxes = all.map(a => strip(a.channel).box);
-    if (add) boxes.push(make('button', { id: 'addaux', icon: 'plus', onclick: addAux }, text('', 'Add Aux channel')));
+    if (add) boxes.push(make('button', { id: 'addaux', icon: 'plus', onclick: addAux }, text('', tr("sonar.add_aux_channel", "Add Aux channel"))));
     boxes.at(-1).classList.add('last');
     $('mixer').style.setProperty('--n', all.length - 1);
     $('mixer').classList.toggle('more', add);
@@ -326,7 +327,7 @@ export function listen() {
   if (!want) return invoke('no_levels');
   const to = new window.__TAURI__.core.Channel();
   to.onmessage = all => listening && mixer(all);
-  invoke('levels', { to }).catch(fail('No levels'));
+  invoke('levels', { to }).catch(fail(tr("sonar.no_levels", "No levels")));
 }
 onRefresh(listen);
 addEventListener('away', listen);
@@ -336,21 +337,21 @@ document.addEventListener('visibilitychange', listen);
 
 const RANGE = 12; // most dB a band can do
 const SCALE = 18; // dB shown up and down
-const KINDS = { peakingEQ: 'Peak', lowShelving: 'Low shelf', highShelving: 'High shelf', lowPass: 'Low pass', highPass: 'High pass', notchFilter: 'Notch' };
-const REGIONS = [['Sub bass', 20], ['Bass', 60], ['Low mids', 250], ['Mid range', 500], ['Upper mids', 2000], ['Highs', 6000], ['', 20000]];
+const KINDS = { peakingEQ: tr("sonar.peak", "Peak"), lowShelving: tr("sonar.low_shelf", "Low shelf"), highShelving: tr("sonar.high_shelf", "High shelf"), lowPass: tr("sonar.low_pass", "Low pass"), highPass: tr("sonar.high_pass", "High pass"), notchFilter: tr("sonar.notch", "Notch") };
+const REGIONS = [[tr("sonar.sub_bass", "Sub bass"), 20], [tr("sonar.bass", "Bass"), 60], [tr("sonar.low_mids", "Low mids"), 250], [tr("sonar.mid_range", "Mid range"), 500], [tr("sonar.upper_mids", "Upper mids"), 2000], [tr("sonar.highs", "Highs"), 6000], ['', 20000]];
 const SPEAKERS = [['center', 'C'], ['frontLeft', 'L'], ['frontRight', 'R'], ['sideLeft', 'SL'], ['sideRight', 'SR'], ['rearLeft', 'RL'], ['rearRight', 'RR']];
 let browsing = false, filter = 'all', wanted = '';
 let list = [], id, data, curve = [], changed = false, band = 1;
 let original; // the settings as they came, while the preset is changed
 let resets = []; // the button of each panel that shows only then
 
-addEventListener('presets', () => { if (page) load().catch(fail('Preset not loaded')); else labels().catch(mixerFailed); });
+addEventListener('presets', () => { if (page) load().catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded"))); else labels().catch(mixerFailed); });
 
 /// `keys` are the settings in the preset that the panel is for.
 const panel = (title, on, keys, ...children) => {
-  const back = square('reset', `Reset ${title}`, async () => {
+  const back = square('reset', tr("sonar.reset_value", "Reset {panel}", { panel: title }), async () => {
     const from = data;
-    if (!await question({ title: `Reset ${title}?`, detail: 'Only this panel goes back to how it was when the preset came here.', action: 'Reset panel', bad: true }) || data !== from || !original) return;
+    if (!await question({ title: tr("sonar.reset_value_2", "Reset {panel}?", { panel: title }), detail: tr("sonar.only_this_panel_goes_back_to_how_it_was_when_the_preset_came_here", "Only this panel goes back to how it was when the preset came here."), action: tr("sonar.reset_panel", "Reset panel"), bad: true }) || data !== from || !original) return;
     for (const k of keys) if (k in original) data[k] = structuredClone(original[k]);
     edited();
     draw();
@@ -402,28 +403,28 @@ async function load(fresh = false, again = false) {
   if (r) ({ data, curve, changed, original } = r);
   draw();
 }
-const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail('Not changed'));
+const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail(tr("sonar.not_changed", "Not changed")));
 const choose = async p => {
   const number = page, before = loads;
   if (await use(number, p.id) === false || page !== number) return;
-  if (loads === before) load().catch(fail('Preset not loaded'));
+  if (loads === before) load().catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
 };
 const create = async p => { const made = await copy(p); if (!made) return; await use(page, made); browsing = false; load(true); };
 const bringFile = async () => { const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
 const more = (anchor, p) => menu(anchor, [
-  ['Save as a new preset', 'copy', () => create(p)],
-  ['Save to a file', 'folder', () => toFile(p)],
-  ['Rename', 'rename', () => act(rename, p), { off: p.built_in }],
-  ['Reset to original', 'reset', () => act(reset, p), { off: !(p.id === id ? changed : p.changed) }],
+  [tr("sonar.save_as_a_new_preset", "Save as a new preset"), 'copy', () => create(p)],
+  [tr("sonar.save_to_a_file", "Save to a file"), 'folder', () => toFile(p)],
+  [tr("sonar.rename", "Rename"), 'rename', () => act(rename, p), { off: p.built_in }],
+  [tr("sonar.reset_to_original", "Reset to original"), 'reset', () => act(reset, p), { off: !(p.id === id ? changed : p.changed) }],
   null,
-  ['Delete', 'bin', () => act(remove, p), { bad: true, off: p.built_in }]]);
-const starred = p => { const b = square('star', p.favourite ? `Remove ${p.name} from favourites` : `Add ${p.name} to favourites`, () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
+  [tr("sonar.delete", "Delete"), 'bin', () => act(remove, p), { bad: true, off: p.built_in }]]);
+const starred = p => { const b = square('star', p.favourite ? tr("sonar.remove_value_from_favourites", "Remove {preset} from favourites", { preset: p.name }) : tr("sonar.add_value_to_favourites", "Add {preset} to favourites", { preset: p.name }), () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
 
 let part = ['studio', 'changer'].includes(localStorage.micPart) ? localStorage.micPart : 'preset';
 let mic, gain, fun, own; // the microphone test, its boost, the voice changer and the studio voice, which must survive a new drawing
 function stronger() {
   const b = boost();
-  return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: 'Microphone boost' })), make('div', { className: 'body' }, make('p', { className: 'dim', textContent: 'Makes your voice louder than the slider allows, whatever preset is on. A limiter keeps shouts from distorting. Noise gets louder too, so use AI noise cancelling with a high boost.' }), make('label', { className: 'slide' }, text('', 'Boost'), b, b.out)));
+  return make('div', { className: 'box panel' }, make('header', {}, make('h2', { textContent: tr("sonar.microphone_boost", "Microphone boost") })), make('div', { className: 'body' }, make('p', { className: 'dim', textContent: tr("sonar.makes_your_voice_louder_than_the_slider_allows_whatever_preset_is_on_a", "Makes your voice louder than the slider allows, whatever preset is on. A limiter keeps shouts from distorting. Noise gets louder too, so use AI noise cancelling with a high boost.") }), make('label', { className: 'slide' }, text('', tr("sonar.boost", "Boost")), b, b.out)));
 }
 let current; // the picture and the small line of the preset in use
 function draw() {
@@ -431,20 +432,20 @@ function draw() {
   resets = [];
   const now = list.find(p => p.id === id), favourites = list.filter(p => p.favourite), at = $('sonar').scrollTop;
   current = { tile: tile(now), note: text('dim') };
-  const card = make('div', { className: 'box current' }, current.tile, make('div', { className: 'cut' }, make('strong', { className: 'cut', textContent: now?.name || 'No preset', title: now?.name || '' }), current.note),
-    make('div', { className: 'side' }, ...now ? [starred(now), square('more', `More for ${now.name}`, e => more(e.currentTarget, now))] : []));
-  const browse = make('button', { icon: browsing ? 'close' : 'search', ariaLabel: browsing ? 'Close presets' : 'Browse presets', title: browsing ? 'Close presets' : 'Browse presets', ariaExpanded: browsing, onclick: () => { browsing = !browsing; draw(); } });
+  const card = make('div', { className: 'box current' }, current.tile, make('div', { className: 'cut' }, make('strong', { className: 'cut', textContent: now?.name || tr("sonar.no_preset", "No preset"), title: now?.name || '' }), current.note),
+    make('div', { className: 'side' }, ...now ? [starred(now), square('more', tr("sonar.more_for_value", "More for {name}", { name: now.name }), e => more(e.currentTarget, now))] : []));
+  const browse = make('button', { icon: browsing ? 'close' : 'search', ariaLabel: browsing ? tr("sonar.close_presets", "Close presets") : tr("sonar.browse_presets", "Browse presets"), title: browsing ? tr("sonar.close_presets", "Close presets") : tr("sonar.browse_presets", "Browse presets"), ariaExpanded: browsing, onclick: () => { browsing = !browsing; draw(); } });
   const slots = Array.from({ length: 9 }, (_, i) => favourites[i]);
-  const top = make('div', { className: 'presetbar' }, card, browse, make('div', { className: 'box favourites', role: 'group', ariaLabel: 'Favourites' },
-    ...slots.map(p => p ? make('button', { ariaPressed: p.id === id, title: p.name, onclick: () => choose(p) }, tile(p, 100, 50), make('span', { textContent: p.name })) : make('div', { title: 'Star a preset to put it here' }))));
-  const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, state.status.source.presets ? empty('bring', 'No presets yet', 'Bring yours over from SteelSeries Sonar. Sonar keeps its own copy.', make('button', { className: 'main', textContent: 'Import from Sonar', onclick: importSonar })) : empty(symbol(page), 'No presets yet', 'Import one from a file with the button above.'))]
-    : !data ? [make('div', { className: 'box' }, empty(symbol(page), 'No preset on this channel', 'The sound goes through as it is. Pick a preset to shape it.', make('button', { className: 'main', textContent: 'Browse presets', onclick: () => { browsing = true; draw(); } })))]
+  const top = make('div', { className: 'presetbar' }, card, browse, make('div', { className: 'box favourites', role: 'group', ariaLabel: tr("sonar.favourites", "Favourites") },
+    ...slots.map(p => p ? make('button', { ariaPressed: p.id === id, title: p.name, onclick: () => choose(p) }, tile(p, 100, 50), make('span', { textContent: p.name })) : make('div', { title: tr("sonar.star_a_preset_to_put_it_here", "Star a preset to put it here") }))));
+  const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, state.status.source.presets ? empty('bring', tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.bring_yours_over_from_steelseries_sonar_sonar_keeps_its_own_copy", "Bring yours over from SteelSeries Sonar. Sonar keeps its own copy."), make('button', { className: 'main', textContent: tr("sonar.import_from_sonar", "Import from Sonar"), onclick: importSonar })) : empty(symbol(page), tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.import_one_from_a_file_with_the_button_above", "Import one from a file with the button above.")))]
+    : !data ? [make('div', { className: 'box' }, empty(symbol(page), tr("sonar.no_preset_on_this_channel", "No preset on this channel"), tr("sonar.the_sound_goes_through_as_it_is_pick_a_preset_to_shape_it", "The sound goes through as it is. Pick a preset to shape it."), make('button', { className: 'main', textContent: tr("sonar.browse_presets", "Browse presets"), onclick: () => { browsing = true; draw(); } })))]
       : editor();
   if (page !== 2) redraw($('channel'), top, ...rest);
   else {
     // Browsing is about presets, so the other parts have to wait.
     const shown = browsing ? 'preset' : part;
-    const parts = segments('Part of the microphone page', [['preset', 'Preset'], ['studio', 'Studio voice'], ['changer', 'Voice changer']], shown, v => { part = localStorage.micPart = v; browsing = false; draw(); });
+    const parts = segments(tr("sonar.part_of_the_microphone_page", "Part of the microphone page"), [['preset', 'Preset'], ['studio', tr("sonar.studio_voice", "Studio voice")], ['changer', tr("sonar.voice_changer", "Voice changer")]], shown, v => { part = localStorage.micPart = v; browsing = false; draw(); });
     parts.classList.add('parts');
     redraw($('channel'), top, mic = mic?.isConnected ? mic : check(), parts,
       ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : rest);
@@ -454,7 +455,7 @@ function draw() {
 }
 function status() {
   const now = list.find(p => p.id === id);
-  current.note.textContent = !now ? 'Sound goes through as it is' : changed ? 'Changed by you' : origin(now);
+  current.note.textContent = !now ? tr("sonar.sound_goes_through_as_it_is", "Sound goes through as it is") : changed ? tr("sonar.changed_by_you", "Changed by you") : origin(now);
 }
 
 function sheet() {
@@ -463,19 +464,19 @@ function sheet() {
   const fill = () => {
     const found = list.filter(p => own[filter](p) && p.name.toLowerCase().includes(wanted));
     cards.replaceChildren(...found.length ? found.map(p => {
-      const c = make('div', { className: 'card' }, tile(p), make('div', { className: 'cut' }, make('h3', { className: 'cut', textContent: p.name, title: p.name }), text('dim', p.changed ? 'Changed by you' : origin(p))),
-        make('button', { className: 'pick', ariaLabel: `Use ${p.name}`, onclick: () => choose(p) }), make('div', { className: 'side' }, starred(p), square('more', `More for ${p.name}`, e => more(e.currentTarget, p))));
+      const c = make('div', { className: 'card' }, tile(p), make('div', { className: 'cut' }, make('h3', { className: 'cut', textContent: p.name, title: p.name }), text('dim', p.changed ? tr("sonar.changed_by_you", "Changed by you") : origin(p))),
+        make('button', { className: 'pick', ariaLabel: tr("sonar.use_value", "Use {name}", { name: p.name }), onclick: () => choose(p) }), make('div', { className: 'side' }, starred(p), square('more', tr("sonar.more_for_value", "More for {name}", { name: p.name }), e => more(e.currentTarget, p))));
       if (p.id === id) c.ariaCurrent = 'true';
       return c;
-    }) : [empty('search', 'No preset fits', wanted ? `Nothing here is called ${wanted}.` : filter === 'favourites' ? 'Star a preset and it shows up here.' : 'Save a preset as a new one and it shows up here.')]);
+    }) : [empty('search', tr("sonar.no_preset_fits", "No preset fits"), wanted ? tr("sonar.nothing_here_is_called_value", "Nothing here is called {name}.", { name: wanted }) : filter === 'favourites' ? tr("sonar.star_a_preset_and_it_shows_up_here", "Star a preset and it shows up here.") : tr("sonar.save_a_preset_as_a_new_one_and_it_shows_up_here", "Save a preset as a new one and it shows up here."))]);
     cards.classList.toggle('none', !found.length);
   };
-  const field = search('Search presets', v => { wanted = v; fill(); });
+  const field = search(tr("sonar.search_presets", "Search presets"), v => { wanted = v; fill(); });
   field.querySelector('input').value = wanted;
-  const tabs = [['all', 'All'], ['steelseries', 'SteelSeries'], ['favourites', 'Favourites'], ['mine', 'My presets']].map(([f, label]) => make('button', { ariaPressed: f === filter, onclick: e => { filter = f; for (const b of tabs) b.ariaPressed = b === e.currentTarget; fill(); } }, label, text('', list.filter(own[f]).length)));
+  const tabs = [['all', tr("sonar.all", "All")], ['steelseries', 'SteelSeries'], ['favourites', tr("sonar.favourites", "Favourites")], ['mine', tr("sonar.my_presets", "My presets")]].map(([f, label]) => make('button', { ariaPressed: f === filter, onclick: e => { filter = f; for (const b of tabs) b.ariaPressed = b === e.currentTarget; fill(); } }, label, text('', list.filter(own[f]).length)));
   fill();
   const now = list.find(p => p.id === id);
-  return make('div', { className: 'box', id: 'browse' }, make('header', {}, make('h2', { textContent: `${named(page)} presets` }), make('div', { className: 'side' }, make('button', { icon: 'bring', textContent: '', onclick: bringFile }, 'From a file'), now && make('button', { icon: 'plus', textContent: '', onclick: () => create(now) }, 'New preset'))),
+  return make('div', { className: 'box', id: 'browse' }, make('header', {}, make('h2', { textContent: tr("sonar.value_presets", "{channel} presets", { channel: named(page) }) }), make('div', { className: 'side' }, make('button', { icon: 'bring', textContent: '', onclick: bringFile }, tr("sonar.from_a_file", "From a file")), now && make('button', { icon: 'plus', textContent: '', onclick: () => create(now) }, tr("sonar.new_preset", "New preset")))),
     make('div', { className: 'filters' }, ...tabs, field), cards);
 }
 
@@ -503,7 +504,7 @@ const save = latest(async ([to, value]) => {
 const edited = () => held === page && save([id, structuredClone(data)]);
 
 let eq = {};
-const TONES = [['Bass', 'bassBoostState'], ['Voice', 'voiceClarityState'], ['Treble', 'trebleBoostState']];
+const TONES = [[tr("sonar.bass", "Bass"), 'bassBoostState'], [tr("sonar.voice", "Voice"), 'voiceClarityState'], [tr("sonar.treble", "Treble"), 'trebleBoostState']];
 function equaliser() {
   const bandOf = n => data.parametricEQ[`filter${n}`];
   const grid = svg('svg', { viewBox: '0 0 1000 1000', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
@@ -518,7 +519,7 @@ function equaliser() {
   }
   const area = svg('path', { class: 'area' }), path = svg('path', { class: 'curve' });
   grid.append(area, path);
-  const graph = make('div', { className: 'graph', role: 'group', ariaLabel: 'Equaliser bands' });
+  const graph = make('div', { className: 'graph', role: 'group', ariaLabel: tr("sonar.equaliser_bands", "Equaliser bands") });
   const dots = Array.from({ length: 10 }, (_, i) => {
     const n = i + 1, b = make('button', { textContent: n });
     b.onfocus = () => { band = n; paint(); };
@@ -569,9 +570,9 @@ function equaliser() {
     i.onblur = () => { i.value = shown(k); };
     return make('label', {}, label, i, unit);
   };
-  fields.type = make('select', { ariaLabel: 'Shape', onchange: () => set('type', fields.type.value) }, ...Object.entries(KINDS).map(([value, textContent]) => make('option', { value, textContent })));
-  fields.enabled = toggle('Band on', true, v => set('enabled', v));
-  const row = make('div', { className: 'bandrow' }, title, make('label', {}, 'Shape', fields.type), number('frequency', 'Frequency', 'Hz', 20, 20000, 1), number('gain', 'Gain', 'dB', -RANGE, RANGE, 0.1), number('qFactor', 'Width (Q)', '', 0.1, 10, 0.1), make('label', {}, 'Band on', fields.enabled));
+  fields.type = make('select', { ariaLabel: tr("sonar.shape", "Shape"), onchange: () => set('type', fields.type.value) }, ...Object.entries(KINDS).map(([value, textContent]) => make('option', { value, textContent })));
+  fields.enabled = toggle(tr("sonar.band_on", "Band on"), true, v => set('enabled', v));
+  const row = make('div', { className: 'bandrow' }, title, make('label', {}, tr("sonar.shape", "Shape"), fields.type), number('frequency', tr("sonar.frequency", "Frequency"), 'Hz', 20, 20000, 1), number('gain', tr("sonar.gain", "Gain"), 'dB', -RANGE, RANGE, 0.1), number('qFactor', tr("sonar.width_q", "Width (Q)"), '', 0.1, 10, 0.1), make('label', {}, tr("sonar.band_on", "Band on"), fields.enabled));
 
   const line = () => {
     const d = curve.map((g, i) => `${i ? 'L' : 'M'}${(i / (curve.length - 1) * 1000).toFixed(1)} ${(Y(g) * 1000).toFixed(1)}`).join('');
@@ -585,17 +586,17 @@ function equaliser() {
       b.style.top = `${Y(flat ? 0 : f.gain) * 100}%`;
       b.classList.toggle('off', !f.enabled);
       b.ariaPressed = band === i + 1;
-      b.ariaLabel = `Band ${i + 1}, ${Math.round(f.frequency)} Hz, ${decibels(f.gain)}${f.enabled ? '' : ', off'}`;
+      b.ariaLabel = tr("sonar.band_value_value_hz_valuevalue", "Band {band}, {frequency} Hz, {gain}{state}", { band: i + 1, frequency: Math.round(f.frequency), gain: decibels(f.gain), state: f.enabled ? '' : tr("sonar.off", ", off") });
     });
     const f = bandOf(band);
-    title.textContent = `Band ${band}`;
+    title.textContent = tr("sonar.band_value", "Band {band}", { band: band });
     for (const [k, i] of Object.entries(fields)) if (i !== document.activeElement) i.type === 'checkbox' ? i.checked = f[k] : i.value = shown(k);
   };
   const moved = () => { paint(); edited(); };
   eq = { line };
   paint();
   line();
-  const p = panel('Equaliser', toggle('Equaliser', data.parametricEQ.enabled, v => { data.parametricEQ.enabled = v; for (const [, k] of TONES) if (data[k]) data[k].enabled = v; p.classList.toggle('off', !v); edited(); }), ['parametricEQ', ...TONES.map(t => t[1])],
+  const p = panel(tr("sonar.equaliser", "Equaliser"), toggle(tr("sonar.equaliser", "Equaliser"), data.parametricEQ.enabled, v => { data.parametricEQ.enabled = v; for (const [, k] of TONES) if (data[k]) data[k].enabled = v; p.classList.toggle('off', !v); edited(); }), ['parametricEQ', ...TONES.map(t => t[1])],
     make('div', { className: 'eq' }, make('div', { className: 'ranges', css: { 'grid-template-columns': REGIONS.slice(0, -1).map(([, f], i) => `${X(REGIONS[i + 1][1]) - X(f)}fr`).join(' ') } }, ...REGIONS.slice(0, -1).map(([n]) => make('span', { textContent: n }))), db, graph, hz),
     row, data.bassBoostState && make('div', { className: 'tone' }, ...TONES.map(([label, k]) =>
       slide(label, data[k].value, v => { data[k] = { ...data[k], enabled: data.parametricEQ.enabled, value: v }; }))));
@@ -621,7 +622,7 @@ function silence() {
 }
 
 function space() {
-  const ring = make('div', { className: 'ring', role: 'group', ariaLabel: 'Speakers around you' }), channels = data.virtualSurroundChannels;
+  const ring = make('div', { className: 'ring', role: 'group', ariaLabel: tr("sonar.speakers_around_you", "Speakers around you") }), channels = data.virtualSurroundChannels;
   const head = svg('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true' });
   head.append(svg('path', { d: HEAD }));
   ring.append(head);
@@ -632,7 +633,7 @@ function space() {
       const a = channels[k].position * Math.PI / 180;
       b.style.left = `${50 - Math.sin(a) * 42}%`;
       b.style.top = `${50 - Math.cos(a) * 42}%`;
-      b.ariaLabel = `${k.replace(/[A-Z]/, c => ` ${c.toLowerCase()}`)} speaker, ${Math.abs(channels[k].position)} degrees ${channels[k].position < 0 ? 'right' : 'left'}`;
+      b.ariaLabel = tr("sonar.value_speaker_value_degrees_value", "{speaker} speaker, {degrees} degrees {direction}", { speaker: k.replace(/[A-Z]/, c => ` ${c.toLowerCase()}`), degrees: Math.abs(channels[k].position), direction: channels[k].position < 0 ? tr("sonar.direction_right", "right") : tr("sonar.direction_left", "left") });
       b.title = `${Math.abs(channels[k].position)}°`;
     };
     const turn = v => { channels[k].position = Math.round(((v + 540) % 360) - 180); place(); edited(); };
@@ -647,42 +648,42 @@ function space() {
     speakers[k] = b;
     ring.append(b);
   }
-  const room = slider({ least: -12, most: 0, step: 0.1, value: data.reverbGainDB, zero: -12, label: 'From performance to immersion', write: v => `${Math.round((v + 12) / 0.12)}%`, oninput: v => { data.reverbGainDB = v; edited(); } });
+  const room = slider({ least: -12, most: 0, step: 0.1, value: data.reverbGainDB, zero: -12, label: tr("sonar.from_performance_to_immersion", "From performance to immersion"), write: v => `${Math.round((v + 12) / 0.12)}%`, oninput: v => { data.reverbGainDB = v; edited(); } });
   // Sonar keeps the distance as one gain for all speakers: 12 dB more is as near as it gets.
   const gains = SPEAKERS.map(([k]) => channels[k].gain);
-  const distance = slider({ least: 0, most: 100, value: 100 - gains.reduce((a, b) => a + b, 0) / gains.length / 12 * 100, zero: 100, label: 'Distance of the speakers', write: v => `${Math.round(v)}`,
+  const distance = slider({ least: 0, most: 100, value: 100 - gains.reduce((a, b) => a + b, 0) / gains.length / 12 * 100, zero: 100, label: tr("sonar.distance_of_the_speakers", "Distance of the speakers"), write: v => `${Math.round(v)}`,
     oninput: v => { for (const [k] of SPEAKERS) channels[k].gain = Math.round((100 - v) * 1.2) / 10; edited(); } });
-  const fit = make('button', { icon: 'sound', textContent: 'Find my fit', title: 'Compare a few measured ears and keep what suits yours', onclick: () => { silence(); find(); } });
-  const about = make('p'), form = v => { fit.hidden = v === 'speakers'; about.textContent = v === 'speakers' ? 'For two speakers in front of you. Sounds from the side and behind reach past them. Sit in the middle, as far from each speaker as they are apart.' : 'For headphones. Drag a speaker to move it. Games have to send 7.1 sound for steps behind you to come from behind you. Leave it off where the game has its own 3D sound, such as HRTF in VALORANT.'; };
+  const fit = make('button', { icon: 'sound', textContent: tr("sonar.find_my_fit", "Find my fit"), title: tr("sonar.compare_a_few_measured_ears_and_keep_what_suits_yours", "Compare a few measured ears and keep what suits yours"), onclick: () => { silence(); find(); } });
+  const about = make('p'), form = v => { fit.hidden = v === 'speakers'; about.textContent = v === 'speakers' ? tr("sonar.for_two_speakers_in_front_of_you_sounds_from_the_side_and_behind_reach", "For two speakers in front of you. Sounds from the side and behind reach past them. Sit in the middle, as far from each speaker as they are apart.") : tr("sonar.for_headphones_drag_a_speaker_to_move_it_games_have_to_send_7_1_sound_", "For headphones. Drag a speaker to move it. Games have to send 7.1 sound for steps behind you to come from behind you. Leave it off where the game has its own 3D sound, such as HRTF in VALORANT."); };
   form(data.formFactor);
-  const play = make('button', { icon: 'play' }, text('', 'Play test sounds'));
+  const play = make('button', { icon: 'play' }, text('', tr("sonar.play_test_sounds", "Play test sounds")));
   play.onclick = async () => {
     if (test) return silence();
     const light = i => { for (const [k, b] of Object.entries(speakers)) b.classList.toggle('heard', k === ROUND[i]); };
     const label = (name, words) => play.replaceChildren(icon(name), text('', words));
-    const mine = test = { done: () => { light(-1); label('play', 'Play test sounds'); } };
-    label('pause', 'Stop');
-    try { await ask({ type: 'test_speakers', channel: page }); } catch (e) { silence(); return fail('Not played')(e); }
+    const mine = test = { done: () => { light(-1); label('play', tr("sonar.play_test_sounds", "Play test sounds")); } };
+    label('pause', tr("sonar.stop", "Stop"));
+    try { await ask({ type: 'test_speakers', channel: page }); } catch (e) { silence(); return fail(tr("sonar.not_played", "Not played"))(e); }
     const next = i => { if (test !== mine) return; if (i === ROUND.length) return silence(); light(i); mine.timer = setTimeout(() => next(i + 1), STEP); };
     next(0);
   };
-  const p = panel('Spatial audio', toggle('Spatial audio', data.virtualSurroundState, v => { data.virtualSurroundState = v; p.classList.toggle('off', !v); edited(); }), ['virtualSurroundState', 'formFactor', 'reverbGainDB', 'virtualSurroundChannels'],
+  const p = panel(tr("sonar.spatial_audio", "Spatial audio"), toggle(tr("sonar.spatial_audio", "Spatial audio"), data.virtualSurroundState, v => { data.virtualSurroundState = v; p.classList.toggle('off', !v); edited(); }), ['virtualSurroundState', 'formFactor', 'reverbGainDB', 'virtualSurroundChannels'],
     make('div', { className: 'space' }, ring, make('div', {},
-      make('div', { className: 'spacebar' }, segments('What you listen with', [['headphones', 'Headphones'], ['speakers', 'Speakers']], data.formFactor, v => { data.formFactor = v; form(v); edited(); }), play, fit),
+      make('div', { className: 'spacebar' }, segments(tr("sonar.what_you_listen_with", "What you listen with"), [['headphones', tr("sonar.headphones", "Headphones")], ['speakers', tr("sonar.speakers", "Speakers")]], data.formFactor, v => { data.formFactor = v; form(v); edited(); }), play, fit),
       about,
-      make('div', { className: 'ends' }, room, text('', 'Performance'), room.out, text('', 'Immersion')),
-      make('label', { className: 'slide' }, text('', 'Distance'), distance, distance.out))));
+      make('div', { className: 'ends' }, room, text('', tr("sonar.performance", "Performance")), room.out, text('', tr("sonar.immersion", "Immersion"))),
+      make('label', { className: 'slide' }, text('', tr("sonar.distance", "Distance")), distance, distance.out))));
   p.classList.toggle('off', !data.virtualSurroundState);
   return p;
 }
 
 function editor() {
   if (!data.bassBoostState) return [equaliser(), ...voice(data, page === 2, panel, edited)];
-  const level = slider({ least: 0, most: 1, step: 0.01, value: data.smartVolume.volumeLevel, label: 'How much smart volume does', write: v => `${Math.round(v * 100)}%`, oninput: v => { data.smartVolume.volumeLevel = v; edited(); } });
-  const smart = panel('Smart volume', toggle('Smart volume', data.smartVolume.enabled, v => { data.smartVolume.enabled = v; smart.classList.toggle('off', !v); edited(); }), ['smartVolume'],
-    make('p', { className: 'dim', textContent: 'Brings quiet and loud sounds closer together.' }),
-    segments('Loudness', [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['loud', 'Loud']], data.smartVolume.loudness, v => { data.smartVolume.loudness = v; edited(); }), make('label', { className: 'slide' }, text('', 'Level'), level, level.out));
+  const level = slider({ least: 0, most: 1, step: 0.01, value: data.smartVolume.volumeLevel, label: tr("sonar.how_much_smart_volume_does", "How much smart volume does"), write: v => `${Math.round(v * 100)}%`, oninput: v => { data.smartVolume.volumeLevel = v; edited(); } });
+  const smart = panel(tr("sonar.smart_volume", "Smart volume"), toggle(tr("sonar.smart_volume", "Smart volume"), data.smartVolume.enabled, v => { data.smartVolume.enabled = v; smart.classList.toggle('off', !v); edited(); }), ['smartVolume'],
+    make('p', { className: 'dim', textContent: tr("sonar.brings_quiet_and_loud_sounds_closer_together", "Brings quiet and loud sounds closer together.") }),
+    segments(tr("sonar.loudness", "Loudness"), [['quiet', tr("sonar.quiet", "Quiet")], ['balanced', tr("sonar.balanced", "Balanced")], ['loud', tr("sonar.loud", "Loud")]], data.smartVolume.loudness, v => { data.smartVolume.loudness = v; edited(); }), make('label', { className: 'slide' }, text('', tr("sonar.level", "Level")), level, level.out));
   smart.classList.toggle('off', !data.smartVolume.enabled);
   return [equaliser(), space(), make('div', { className: 'pair' },
-    panel('Volume boost', undefined, ['generalGain'], make('p', { className: 'dim', textContent: 'Louder than the slider allows. A limiter keeps it from distorting.' }), slide('Gain', data.generalGain, v => { data.generalGain = v; })), smart)];
+    panel(tr("sonar.volume_boost", "Volume boost"), undefined, ['generalGain'], make('p', { className: 'dim', textContent: tr("sonar.louder_than_the_slider_allows_a_limiter_keeps_it_from_distorting", "Louder than the slider allows. A limiter keeps it from distorting.") }), slide(tr("sonar.gain", "Gain"), data.generalGain, v => { data.generalGain = v; })), smart)];
 }

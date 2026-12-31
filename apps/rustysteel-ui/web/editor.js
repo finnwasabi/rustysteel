@@ -1,3 +1,4 @@
+import { currentLanguage, t as tr } from './i18n.js';
 // The player and editor of one clip. Its order is the one of SteelSeries Moments: facts on top, the video, what belongs to the
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
@@ -7,7 +8,7 @@ import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, lettering, saveTrim, share, siteName } from './share.js';
 
 // The channels of the mixer, in its order. A clip has a sound track for each, so that every one can be made louder, quieter or silent.
-const NAMES = { game: 'Game', chat: 'Chat', media: 'Media', aux: 'Aux', mic: 'Mic', mix: 'Sound' }, ORDER = Object.keys(NAMES);
+const NAMES = { game: 'Game', chat: 'Chat', media: 'Media', aux: 'Aux', mic: 'Mic', mix: tr("editor.sound", "Sound") }, ORDER = Object.keys(NAMES);
 const kind = (name, i) => ({ game: 'game', chat: 'chat', media: 'media', aux: 'aux', mic: 'mic', microphone: 'mic', sound: 'mix' })[name.toLowerCase()] || ['game', 'chat', 'mic', 'media', 'aux'][i];
 // What is said should lie this many dB over the game. A voice quieter than FAINT is only the noise of the room.
 const VOICES = ['chat', 'mic'], ABOVE = 4, FAINT = -45;
@@ -58,12 +59,12 @@ export async function play(c) {
     start();
   };
   const swap = (b, name, label) => { b.replaceChildren(icon(name)); b.ariaLabel = b.title = label; };
-  const go = square('pause', 'Pause', toggle, 'play main');
-  video.onplay = video.onpause = () => swap(go, video.paused ? 'play' : 'pause', video.paused ? 'Play' : 'Pause');
-  const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: 'Volume of the player', write: percent, oninput: v => { player.volume = v; player.muted = false; level(); } });
-  const mute = square('sound', 'Mute playback', () => { player.muted = !player.muted; level(); });
+  const go = square('pause', tr("editor.pause", "Pause"), toggle, 'play main');
+  video.onplay = video.onpause = () => swap(go, video.paused ? 'play' : 'pause', video.paused ? tr("editor.play", "Play") : tr("editor.pause", "Pause"));
+  const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: tr("editor.volume_of_the_player", "Volume of the player"), write: percent, oninput: v => { player.volume = v; player.muted = false; level(); } });
+  const mute = square('sound', tr("editor.mute_playback", "Mute playback"), () => { player.muted = !player.muted; level(); });
   const level = () => {
-    swap(mute, player.muted ? 'muted' : 'sound', player.muted ? 'Unmute playback' : 'Mute playback');
+    swap(mute, player.muted ? 'muted' : 'sound', player.muted ? tr("editor.unmute_playback", "Unmute playback") : tr("editor.mute_playback", "Mute playback"));
     loud.set(player.muted ? 0 : player.volume);
     localStorage.volume = player.volume;
     localStorage.muted = player.muted ? '1' : '0';
@@ -90,10 +91,10 @@ export async function play(c) {
       if (now - failed > 10000) tries = 0;
       failed = now;
       if (tries < PAUSES.length) return setTimeout(() => { if (!closed && video.error) again(); }, PAUSES[tries++]);
-      return toast('This clip stopped playing', 'Windows could not decode it. Press play to try again.', true);
+      return toast(tr("editor.this_clip_stopped_playing", "This clip stopped playing"), tr("editor.windows_could_not_decode_it_press_play_to_try_again", "Windows could not decode it. Press play to try again."), true);
     }
-    if (!gone) return toast('This clip cannot be played', 'The file is broken, or Windows cannot play its format.', true);
-    toast('This clip is gone', 'Its file was deleted or moved.', true);
+    if (!gone) return toast(tr("editor.this_clip_cannot_be_played", "This clip cannot be played"), tr("editor.the_file_is_broken_or_windows_cannot_play_its_format", "The file is broken, or Windows cannot play its format."), true);
+    toast(tr("editor.this_clip_is_gone", "This clip is gone"), tr("editor.its_file_was_deleted_or_moved", "Its file was deleted or moved."), true);
     close();
   };
 
@@ -110,7 +111,7 @@ export async function play(c) {
     canvas.style.width = `${part * 100}%`;
     canvas.style.left = `${(1 - part) * e.crop * 100}%`;
     canvas.classList.toggle('tall', e.tall);
-    canvas.title = e.tall ? 'Drag to choose the part that is kept' : '';
+    canvas.title = e.tall ? tr("editor.drag_to_choose_the_part_that_is_kept", "Drag to choose the part that is kept") : '';
   };
   canvas.onpointerdown = ev => {
     if (!e.tall || ev.target !== items) return;
@@ -123,7 +124,7 @@ export async function play(c) {
   const themed = new MutationObserver(() => waves.forEach(w => w.paint?.()));
   themed.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-  const itemName = i => i.text !== undefined ? i.text.split('\n')[0] || 'Text' : i.name || 'Picture';
+  const itemName = i => i.text !== undefined ? i.text.split('\n')[0] || tr("editor.text", "Text") : i.name || tr("editor.picture", "Picture");
   /// Places one text or picture on the video.
   function place(i) {
     const box = items.querySelector(`[data-id="${i.id}"]`), [w, h] = canvasSize(e, info);
@@ -137,7 +138,7 @@ export async function play(c) {
     items.replaceChildren(...e.items.map(i => {
       const look = i.text !== undefined ? make('canvas') : make('img', { src: address('sticker', i.sticker), alt: '', draggable: false });
       const corner = make('i', { className: 'corner' });
-      const box = make('div', { className: 'item', data: { id: i.id }, tabIndex: 0, role: 'group', ariaLabel: `${itemName(i)}. Arrow keys move it, plus and minus change the size.` }, look, corner);
+      const box = make('div', { className: 'item', data: { id: i.id }, tabIndex: 0, role: 'group', ariaLabel: tr("editor.value_arrow_keys_move_it_plus_and_minus_change_the_size", "{item}. Arrow keys move it, plus and minus change the size.", { item: itemName(i) }) }, look, corner);
       const scale = by => { if (i.text !== undefined) i.size = limit(i.size * by, 0.02, 1.5); else i.width = limit(i.width * by, 0.02, 2); place(i); };
       box.onpointerdown = ev => {
         select(i);
@@ -163,10 +164,10 @@ export async function play(c) {
     for (const b of box.querySelectorAll('[data-id]')) b.classList.toggle('chosen', b.dataset.id === i?.id);
     words.hidden = !i;
     if (!i) return paint();
-    const isText = i.text !== undefined, input = isText && make('textarea', { value: i.text, rows: 2, ariaLabel: 'Text', maxLength: 200, spellcheck: false });
+    const isText = i.text !== undefined, input = isText && make('textarea', { value: i.text, rows: 2, ariaLabel: tr("editor.text", "Text"), maxLength: 200, spellcheck: false });
     if (input) input.oninput = () => { i.text = input.value; place(i); for (const l of timeline.querySelectorAll(`[data-id="${i.id}"] span`)) l.textContent = itemName(i); changed(); };
-    words.lastChild.replaceChildren(...[input, isText && choose('Style', Object.entries(STYLES).map(([k, s]) => [k, s.name]), i.style, v => { i.style = v; place(i); changed(); }),
-      make('div', { className: 'buttons' }, make('button', { icon: 'copy', onclick: () => add({ ...i, x: limit(i.x + 0.05, 0, 1), y: limit(i.y + 0.05, 0, 1) }) }, 'Duplicate'), make('button', { icon: 'bin', onclick: () => remove(i) }, 'Remove'))].filter(Boolean));
+    words.lastChild.replaceChildren(...[input, isText && choose(tr("editor.style", "Style"), Object.entries(STYLES).map(([k, s]) => [k, s.name]), i.style, v => { i.style = v; place(i); changed(); }),
+      make('div', { className: 'buttons' }, make('button', { icon: 'copy', onclick: () => add({ ...i, x: limit(i.x + 0.05, 0, 1), y: limit(i.y + 0.05, 0, 1) }) }, tr("editor.duplicate", "Duplicate")), make('button', { icon: 'bin', onclick: () => remove(i) }, tr("editor.remove", "Remove")))].filter(Boolean));
     paint();
   }
   function add(i) {
@@ -195,11 +196,11 @@ export async function play(c) {
     try {
       const sticker = await addSticker(f.name.split('.').pop(), await f.arrayBuffer());
       add({ sticker, name: f.name, width: 0.25 });
-    } catch (err) { fail('Picture not added')(err); }
+    } catch (err) { fail(tr("editor.picture_not_added", "Picture not added"))(err); }
   };
-  const adding = make('button', { icon: 'plus', onclick: () => popover(adding, 'wide styles', make('h2', { textContent: 'Choose a text style' }),
-    make('div', { className: 'looks' }, ...Object.entries(STYLES).map(([style, s]) => { const b = make('button', { ariaLabel: s.name, title: s.name }, drawText(make('canvas'), { text: 'Text', style }, style === 'loud' ? 64 : style === 'box' ? 34 : 44)); b.onclick = () => { b.closest('.pop').hidePopover(); add({ text: 'Text', style, size: s.size }); setTimeout(() => words.querySelector('textarea')?.select(), 50); }; return b; })),
-    make('button', { icon: 'picture', onclick: ev => { ev.target.closest('.pop').hidePopover(); file.click(); } }, 'Picture or GIF from a file')) }, 'Add texts');
+  const adding = make('button', { icon: 'plus', onclick: () => popover(adding, 'wide styles', make('h2', { textContent: tr("editor.choose_a_text_style", "Choose a text style") }),
+    make('div', { className: 'looks' }, ...Object.entries(STYLES).map(([style, s]) => { const b = make('button', { ariaLabel: s.name, title: s.name }, drawText(make('canvas'), { text: tr("editor.text", "Text"), style }, style === 'loud' ? 64 : style === 'box' ? 34 : 44)); b.onclick = () => { b.closest('.pop').hidePopover(); add({ text: tr("editor.text", "Text"), style, size: s.size }); setTimeout(() => words.querySelector('textarea')?.select(), 50); }; return b; })),
+    make('button', { icon: 'picture', onclick: ev => { ev.target.closest('.pop').hidePopover(); file.click(); } }, tr("editor.picture_or_gif_from_a_file", "Picture or GIF from a file"))) }, tr("editor.add_texts", "Add texts"));
 
   /// Brings the voices to where they are heard well over the game. A volume that the user has chosen stays.
   async function balance() {
@@ -211,18 +212,18 @@ export async function play(c) {
       set[i] = limit(Math.round(10 ** ((goal - levels[i]) / 20) * 100) / 100, 0.1, 2);
     });
     const done = Object.entries(set);
-    if (!done.length) return toast('Nothing to balance', 'The voices fit the game, or you have set their volumes yourself.');
+    if (!done.length) return toast(tr("editor.nothing_to_balance", "Nothing to balance"), tr("editor.the_voices_fit_the_game_or_you_have_set_their_volumes_yourself", "The voices fit the game, or you have set their volumes yourself."));
     const put = f => { done.forEach(f); rows(); changed(); };
     put(([i, v]) => { e.gains[i] = v; });
-    toast('Voices balanced', `${done.map(([i, v]) => `${NAMES[names[i]]} ${percent(v)}`).join(', ')}.`, false, ['Undo', () => { if (!closed) put(([i, v]) => { if (e.gains[i] === v) delete e.gains[i]; }); }]);
+    toast(tr("editor.voices_balanced", "Voices balanced"), `${done.map(([i, v]) => tr("editor.value_value", "{action} {track}", { action: NAMES[names[i]], track: percent(v) })).join(', ')}.`, false, [tr("editor.undo", "Undo"), () => { if (!closed) put(([i, v]) => { if (e.gains[i] === v) delete e.gains[i]; }); }]);
   }
-  const balancing = make('button', { icon: 'mic', title: 'Sets the volumes of the voices to fit the game', onclick: () => { balancing.disabled = true; balance().catch(fail('Not balanced')).finally(() => { balancing.disabled = false; }); } }, 'Balance voices');
+  const balancing = make('button', { icon: 'mic', title: tr("editor.sets_the_volumes_of_the_voices_to_fit_the_game", "Sets the volumes of the voices to fit the game"), onclick: () => { balancing.disabled = true; balance().catch(fail(tr("editor.not_balanced", "Not balanced"))).finally(() => { balancing.disabled = false; }); } }, tr("editor.balance_voices", "Balance voices"));
 
   // The timeline
 
   const time = make('output'), whole = text('dim'), ruler = make('div', { className: 'ruler' }), head = make('i', { className: 'head' }), left = make('div', { className: 'names' }), lanes = make('div', { className: 'lanes' });
   const strip = make('canvas', { className: 'frames' }), marked = !!c.marks?.length;
-  const marks = make('div', { className: 'marks', role: 'group', ariaLabel: 'Events' }), timeline = make('div', { className: `timeline${marked ? ' marked' : ''}` }, left, lanes);
+  const marks = make('div', { className: 'marks', role: 'group', ariaLabel: tr("editor.events", "Events") }), timeline = make('div', { className: `timeline${marked ? ' marked' : ''}` }, left, lanes);
   const share01 = t => seconds ? t / seconds : 0;
   function paint() {
     const t = video.currentTime;
@@ -234,7 +235,7 @@ export async function play(c) {
   const range = () => {
     lanes.style.setProperty('--a', `${share01(e.from) * 100}%`);
     lanes.style.setProperty('--b', `${(1 - share01(end())) * 100}%`);
-    for (const h of lanes.querySelectorAll('.handle')) { const v = h.dataset.side === 'from' ? e.from : end(); h.ariaValueNow = v.toFixed(2); h.ariaValueText = `${v.toFixed(2)} seconds`; }
+    for (const h of lanes.querySelectorAll('.handle')) { const v = h.dataset.side === 'from' ? e.from : end(); h.ariaValueNow = v.toFixed(2); h.ariaValueText = tr("editor.value_seconds", "{seconds} seconds", { seconds: v.toFixed(2) }); }
   };
   /// Cuts lie between pictures, and at least a tenth of a second stays.
   function trim(side, t) {
@@ -257,26 +258,26 @@ export async function play(c) {
     return h;
   };
   const waves = [], silent = [];
-  const nothing = i => waves[i].after(text('none', `Nothing from ${NAMES[kind(info.sounds[i], i)] || 'this track'} in this clip`));
+  const nothing = i => waves[i].after(text('none', tr("editor.nothing_from_value_in_this_clip", "Nothing from {track} in this clip", { track: NAMES[kind(info.sounds[i], i)] || tr("editor.this_track", "this track") })));
   function rows() {
     const names = info.sounds.map((s, i) => ({ channel: kind(s, i), i })).sort((a, b) => ORDER.indexOf(a.channel) - ORDER.indexOf(b.channel));
-    left.replaceChildren(...[make('div', { className: 'number' }, time, whole), marked && text('events', 'Events'), make('div', { className: 'name of-clip' }, 'Clip'),
+    left.replaceChildren(...[make('div', { className: 'number' }, time, whole), marked && text('events', tr("editor.events", "Events")), make('div', { className: 'name of-clip' }, tr("editor.clip", "Clip")),
       ...names.map(({ channel, i }) => {
-        const loud = slider({ least: 0, most: 2, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: `Volume of ${NAMES[channel] || 'the sound'}`, write: percent, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
+        const loud = slider({ least: 0, most: 2, step: 0.01, zero: 0, value: e.gains[i] ?? 1, label: tr("editor.volume_of_value", "Volume of {track}", { track: NAMES[channel] || tr("editor.the_sound", "the sound") }), write: percent, oninput: v => { e.gains[i] = v; e.muted[i] = false; show(); changed(); } });
         loud.ondblclick = () => { loud.set(1); loud.oninput(); };
-        const quiet = square('sound', 'Mute', () => { e.muted[i] = !e.muted[i]; show(); changed(); });
-        const show = () => { swap(quiet, e.muted[i] ? 'muted' : 'sound', `${e.muted[i] ? 'Unmute' : 'Mute'} ${NAMES[channel] || 'the sound'}`); quiet.ariaPressed = !!e.muted[i]; mix(i); if (waves[i]) waves[i].style.scale = `1 ${e.muted[i] ? 0 : Math.min(1.5, e.gains[i] ?? 1)}`; quiet.closest('.name')?.classList.toggle('quiet', !!e.muted[i]); };
+        const quiet = square('sound', tr("editor.mute", "Mute"), () => { e.muted[i] = !e.muted[i]; show(); changed(); });
+        const show = () => { swap(quiet, e.muted[i] ? 'muted' : 'sound', tr("editor.value_value", "{action} {track}", { action: e.muted[i] ? tr("editor.unmute", "Unmute") : tr("editor.mute", "Mute"), track: NAMES[channel] || tr("editor.the_sound", "the sound") })); quiet.ariaPressed = !!e.muted[i]; mix(i); if (waves[i]) waves[i].style.scale = `1 ${e.muted[i] ? 0 : Math.min(1.5, e.gains[i] ?? 1)}`; quiet.closest('.name')?.classList.toggle('quiet', !!e.muted[i]); };
         waves[i] ||= make('canvas');
-        loud.title = 'Double click for 100%';
-        const box = make('div', { className: 'name sound', data: { channel } }, quiet, icon(ORDER.includes(channel) && channel !== 'mix' ? channel : 'sound'), text('cut', NAMES[channel] || `Sound ${i + 1}`), loud, loud.out);
+        loud.title = tr("editor.double_click_for_100", "Double click for 100%");
+        const box = make('div', { className: 'name sound', data: { channel } }, quiet, icon(ORDER.includes(channel) && channel !== 'mix' ? channel : 'sound'), text('cut', NAMES[channel] || tr("editor.sound_value", "Sound {n}", { n: i + 1 })), loud, loud.out);
         show();
         return box;
       }),
       ...e.items.map(i => make('div', { className: 'name', data: { id: i.id } }, make('button', { className: 'plain cut', onclick: () => select(i) }, icon(i.text !== undefined ? 'text' : 'picture'), text('cut', itemName(i))))), make('div', { className: 'adds' }, adding, names.some(n => n.channel === 'game') && names.some(n => VOICES.includes(n.channel)) && balancing), file].filter(Boolean));
-    lanes.replaceChildren(ruler, ...marked ? [marks] : [], make('div', { className: 'lane clip-lane' }, strip, handle('from', 'Start of the trim'), handle('to', 'End of the trim')),
+    lanes.replaceChildren(ruler, ...marked ? [marks] : [], make('div', { className: 'lane clip-lane' }, strip, handle('from', tr("editor.start_of_the_trim", "Start of the trim")), handle('to', tr("editor.end_of_the_trim", "End of the trim"))),
       ...names.map(({ channel, i }) => make('div', { className: 'lane', data: { channel } }, waves[i])),
       ...e.items.map(i => {
-        const bar = make('div', { className: 'bar', data: { id: i.id }, tabIndex: 0, ariaLabel: `${itemName(i)}, when it is shown. Arrow keys move it.` }, make('b'), text('cut', itemName(i)), make('b'));
+        const bar = make('div', { className: 'bar', data: { id: i.id }, tabIndex: 0, ariaLabel: tr("editor.value_when_it_is_shown_arrow_keys_move_it", "{item}, when it is shown. Arrow keys move it.", { item: itemName(i) }) }, make('b'), text('cut', itemName(i)), make('b'));
         const put = () => { bar.style.left = `${share01(i.from) * 100}%`; bar.style.width = `${share01(i.to - i.from) * 100}%`; paint(); };
         bar.onpointerdown = ev => {
           select(i);
@@ -302,7 +303,7 @@ export async function play(c) {
     const near = 24 / lanes.clientWidth * seconds, groups = [];
     for (const m of c.marks.filter(m => m.time <= seconds)) { const g = groups.at(-1); if (g && m.time - g[0].time < near) g.push(m); else groups.push([m]); }
     redraw(marks, ...groups.map(g => {
-      const at = g[0].time, best = g.reduce((a, b) => BEST.indexOf(b.kind) > BEST.indexOf(a.kind) ? b : a), label = g.map(m => `${m.name} at ${clock(m.time)}`).join(', ');
+      const at = g[0].time, best = g.reduce((a, b) => BEST.indexOf(b.kind) > BEST.indexOf(a.kind) ? b : a), label = g.map(m => tr("editor.value_at_value", "{event} at {time}", { event: m.name, time: clock(m.time) })).join(', ');
       return make('button', { className: 'plain', icon: BEST.includes(best.kind) ? best.kind : 'moments', ariaLabel: label, title: label, css: { left: `${share01(at) * 100}%` },
         onpointerdown: ev => ev.stopPropagation(), onclick: () => jump(Math.max(at < e.from ? 0 : e.from, at - EARLIER)) });
     }));
@@ -351,15 +352,15 @@ export async function play(c) {
 
   // Everything around
 
-  const snapshot = square('camera', 'Take a screenshot', async () => {
+  const snapshot = square('camera', tr("editor.take_a_screenshot", "Take a screenshot"), async () => {
     snapshot.disabled = true;
     try {
       const k = new OffscreenCanvas(video.videoWidth, video.videoHeight), x = k.getContext('2d');
       x.drawImage(video, 0, 0);
       const { data, width, height } = x.getImageData(0, 0, k.width, k.height);
       const id = await invoke('snapshot', new Uint8Array(data.buffer), { headers: { width: String(width), height: String(height), clip: c.id } });
-      toast('Screenshot saved and copied', 'It is in your pictures, and on the clipboard.', false, ['Open screenshot', () => invoke('open_clip', { id }).catch(fail('Not opened'))]);
-    } catch (err) { fail('No screenshot')(err); }
+      toast(tr("editor.screenshot_saved_and_copied", "Screenshot saved and copied"), tr("editor.it_is_in_your_pictures_and_on_the_clipboard", "It is in your pictures, and on the clipboard."), false, [tr("editor.open_screenshot", "Open screenshot"), () => invoke('open_clip', { id }).catch(fail(tr("editor.not_opened", "Not opened")))]);
+    } catch (err) { fail(tr("editor.no_screenshot", "No screenshot"))(err); }
     snapshot.disabled = false;
   });
   /// Without a question, because it can be taken back for as long as the message is there.
@@ -370,7 +371,7 @@ export async function play(c) {
     await edit(c, { edit: {} });
     if (isEdited(c.edit)) return; // not saved, and that was said
     await play(c);
-    toast('Edits undone', 'The clip is as it was recorded.', false, ['Bring them back', async () => {
+    toast(tr("editor.edits_undone", "Edits undone"), tr("editor.the_clip_is_as_it_was_recorded", "The clip is as it was recorded."), false, [tr("editor.bring_them_back", "Bring them back"), async () => {
       const viewer = document.getElementById('viewer'), here = viewer?.clip === c;
       // What was changed since then must not be saved after this.
       if (here) { viewer.leave(); await saved(); }
@@ -378,29 +379,29 @@ export async function play(c) {
       here ? play(c) : fill();
     }]);
   };
-  const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: 'Trim the clip first', onclick: async () => { await flush(); await saveTrim(c); } }, 'Save trim');
+  const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: tr("editor.trim_the_clip_first", "Trim the clip first"), onclick: async () => { await flush(); await saveTrim(c); } }, tr("editor.save_trim", "Save trim"));
   const shareIt = async () => { video.pause(); await flush(); await share(c, seconds); };
-  const more = square('more', 'More', () => menu(more, [['Share to...', 'share', shareIt, { off: broken }], ['Export', 'bring', async () => { await flush(); exportClip(c, seconds); }, { off: broken }], ['Open', 'play', () => invoke('open_clip', { id: c.id }).catch(fail('Not opened'))], ['Rename', 'rename', async () => { await retitle(c); title.value = c.label; }], ['Open file location', 'folder', () => reveal(c)], null,
-    ['Undo all edits', 'reset', wipe, { off: !isEdited(e) }], ['Delete', 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
-  const title = make('input', { type: 'text', value: c.label, ariaLabel: 'Title', maxLength: 80 });
+  const more = square('more', tr("editor.more", "More"), () => menu(more, [[tr("editor.share_to", "Share to..."), 'share', shareIt, { off: broken }], [tr("editor.export", "Export"), 'bring', async () => { await flush(); exportClip(c, seconds); }, { off: broken }], [tr("editor.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("editor.not_opened", "Not opened")))], [tr("editor.rename", "Rename"), 'rename', async () => { await retitle(c); title.value = c.label; }], [tr("editor.open_file_location", "Open file location"), 'folder', () => reveal(c)], null,
+    [tr("editor.undo_all_edits", "Undo all edits"), 'reset', wipe, { off: !isEdited(e) }], [tr("editor.delete", "Delete"), 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
+  const title = make('input', { type: 'text', value: c.label, ariaLabel: tr("editor.title", "Title"), maxLength: 80 });
   title.onchange = () => edit(c, { title: title.value.trim() }).then(() => { title.value = c.label; });
-  const about = make('textarea', { value: c.description || '', rows: 3, placeholder: 'Type description here', ariaLabel: 'Description', maxLength: 2000 });
+  const about = make('textarea', { value: c.description || '', rows: 3, placeholder: tr("editor.type_description_here", "Type description here"), ariaLabel: tr("editor.description", "Description"), maxLength: 2000 });
   about.onchange = () => edit(c, { description: about.value.trim() });
-  const tags = make('input', { type: 'text', value: (c.tags || []).join(', '), placeholder: 'ace, clutch', ariaLabel: 'Tags, with commas between them', maxLength: 200 });
+  const tags = make('input', { type: 'text', value: (c.tags || []).join(', '), placeholder: 'ace, clutch', ariaLabel: tr("editor.tags_with_commas_between_them", "Tags, with commas between them"), maxLength: 200 });
   tags.onchange = () => edit(c, { tags: [...new Set(tags.value.split(',').map(t => t.trim()).filter(Boolean))] }).then(() => { tags.value = (c.tags || []).join(', '); });
   const section = (name, open, ...body) => make('details', { open }, make('summary', {}, make('h3', { textContent: name }), icon('down')), make('div', {}, ...body));
   const shares = make('div', { className: 'shares' });
-  const drawShares = () => shares.replaceChildren(...c.shared?.length ? c.shared.toReversed().slice(0, 20).map(s => make('div', {}, text('', siteName(s.site)), text('dim', new Date(s.time).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })))) : [text('dim', 'Where you share this clip is kept here.')]);
+  const drawShares = () => shares.replaceChildren(...c.shared?.length ? c.shared.toReversed().slice(0, 20).map(s => make('div', {}, text('', siteName(s.site)), text('dim', new Date(s.time).toLocaleString(currentLanguage(), { dateStyle: 'medium', timeStyle: 'short' })))) : [text('dim', tr("editor.where_you_share_this_clip_is_kept_here", "Where you share this clip is kept here."))]);
   const onShared = ev => { if (ev.detail === c.id) drawShares(); };
   addEventListener('shared', onShared);
-  const words = make('div', { className: 'words', hidden: true }, make('h3', { textContent: 'Selected' }), make('div', { className: 'stack' }));
-  const aside = make('aside', {}, words, section('Canvas size', true, segments('Canvas size', [['', 'Original'], ['1', '9:16']], e.tall ? '1' : '', v => { e.tall = !!v; shape(); e.items.forEach(place); changed(); })),
-    section('Clip details', true, make('label', { className: 'stack' }, text('dim', 'Title'), title), make('label', { className: 'stack' }, text('dim', 'Tags'), make('div', { className: 'keep' }, star(c), tags)), make('label', { className: 'stack' }, text('dim', 'Description'), about)),
-    section('Share activity', !!c.shared?.length, shares));
+  const words = make('div', { className: 'words', hidden: true }, make('h3', { textContent: tr("editor.selected", "Selected") }), make('div', { className: 'stack' }));
+  const aside = make('aside', {}, words, section(tr("editor.canvas_size", "Canvas size"), true, segments(tr("editor.canvas_size", "Canvas size"), [['', tr("editor.original", "Original")], ['1', '9:16']], e.tall ? '1' : '', v => { e.tall = !!v; shape(); e.items.forEach(place); changed(); })),
+    section(tr("editor.clip_details", "Clip details"), true, make('label', { className: 'stack' }, text('dim', tr("editor.title", "Title")), title), make('label', { className: 'stack' }, text('dim', tr("editor.tags", "Tags")), make('div', { className: 'keep' }, star(c), tags)), make('label', { className: 'stack' }, text('dim', tr("editor.description", "Description")), about)),
+    section(tr("editor.share_activity", "Share activity"), !!c.shared?.length, shares));
   drawShares();
-  const fold = square('next', 'Hide the details', () => { box.classList.toggle('folded'); localStorage.folded = box.classList.contains('folded') ? '1' : ''; swap(fold, localStorage.folded ? 'previous' : 'next', localStorage.folded ? 'Show the details' : 'Hide the details'); }, 'square fold');
+  const fold = square('next', tr("editor.hide_the_details", "Hide the details"), () => { box.classList.toggle('folded'); localStorage.folded = box.classList.contains('folded') ? '1' : ''; swap(fold, localStorage.folded ? 'previous' : 'next', localStorage.folded ? tr("editor.show_the_details", "Show the details") : tr("editor.hide_the_details", "Hide the details")); }, 'square fold');
   const nav = (name, label, n) => { const b = square(name, label, () => step(n)); b.disabled = !all[at + n]; return b; };
-  const quality = text(''), full = square('full', 'Full screen (F)', () => document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen());
+  const quality = text(''), full = square('full', tr("editor.full_screen_f", "Full screen (F)"), () => document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen());
 
   function leave() {
     if (closed) return;
@@ -421,11 +422,11 @@ export async function play(c) {
   /// Back to the clip in the library, for whoever uses the keyboard
   const back = () => { close(); if (!document.querySelector('dialog[open]')) reach(c.id); };
   const box = make('div', { id: 'viewer', role: 'dialog', ariaLabel: c.label, tabIndex: -1, className: localStorage.folded ? 'folded' : '' },
-    make('header', {}, nav('previous', 'Previous clip', -1), nav('next', 'Next clip', 1), text('', c.date.toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: 'Open file location', onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', 'Close', back)),
+    make('header', {}, nav('previous', tr("editor.previous_clip", "Previous clip"), -1), nav('next', tr("editor.next_clip", "Next clip"), 1), text('', c.date.toLocaleString(currentLanguage(), { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: tr("editor.open_file_location", "Open file location"), onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', tr("editor.close", "Close"), back)),
     screen, fold, aside,
     make('div', { className: 'controls' }, make('div', { className: 'left' }, loud, loud.out),
-      make('div', {}, snapshot, mute, square('back', 'Go to start', () => jump(e.from)), square('stepback', 'Step back one frame (,)', () => frame(-1)), go, square('step', 'Step forward one frame (.)', () => frame(1)), square('forward', 'Go to end', () => { video.pause(); jump(end() - 0.5 / fps); }), full),
-      make('div', { className: 'right' }, saveButton, make('button', { className: 'main', icon: 'share', onclick: shareIt }, 'Share clip'), more)),
+      make('div', {}, snapshot, mute, square('back', tr("editor.go_to_start", "Go to start"), () => jump(e.from)), square('stepback', tr("editor.step_back_one_frame", "Step back one frame (,)"), () => frame(-1)), go, square('step', tr("editor.step_forward_one_frame", "Step forward one frame (.)"), () => frame(1)), square('forward', tr("editor.go_to_end", "Go to end"), () => { video.pause(); jump(end() - 0.5 / fps); }), full),
+      make('div', { className: 'right' }, saveButton, make('button', { className: 'main', icon: 'share', onclick: shareIt }, tr("editor.share_clip", "Share clip")), more)),
     timeline);
   box.leave = leave;
   box.close = close;
@@ -476,7 +477,7 @@ export async function play(c) {
     if (!video.duration) {
       // What is left is to see where it lies, and to delete it.
       broken = true;
-      swap(go, 'play', 'Play');
+      swap(go, 'play', tr("editor.play", "Play"));
       for (const b of box.querySelectorAll('.controls button, .controls input, .names button, .segments button')) b.disabled = b !== more;
       return;
     }

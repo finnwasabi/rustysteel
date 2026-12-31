@@ -23,7 +23,7 @@ Written in Rust, and light enough to forget. No account.
 
 </div>
 
-RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it splits your sound into channels, shapes each of them, cleans up your microphone, and saves the last seconds of a match. No account, no advertising, nothing sent anywhere. Everything stays on your PC. SteelSeries GG does not have to be installed.
+RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it splits your sound into channels, shapes each of them, cleans up your microphone, and saves the last seconds of a match. No account or advertising. Your recordings, settings and audio stay on your PC; the app uses the internet for updates and optional setup downloads. SteelSeries GG does not have to be installed.
 
 > RustySteel is a personal project. It is **not affiliated with, sponsored or endorsed by SteelSeries**. SteelSeries, SteelSeries GG, Sonar and Moments are trademarks of their owners.
 
@@ -42,7 +42,8 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 - A soundboard: drop a file, give it a key, and play it into your microphone.
 
 **Clips**
-- <kbd>Alt</kbd>+<kbd>S</kbd> saves the last 60 seconds. Games are found by themselves, and highlights in VALORANT and League of Legends are saved for you.
+- <kbd>Alt</kbd>+<kbd>S</kbd> saves the last 60 seconds by default. Games are found automatically, and highlights in supported VALORANT and League of Legends configurations can be saved automatically.
+- Game recording is on by default; desktop recording is opt-in. Enable both in Settings for one continuous selected-screen buffer across Alt+Tab, or open the capture status in Moments and choose **Start Desktop Capture** for a temporary screen buffer. Save a clip as usual; Stop restores your automatic recording choices. In mixed screen capture, VALORANT auto-clips require the game to fill that screen.
 - Game, Chat, Media and Mic are separate tracks in the video, so you can still mix them afterwards.
 - An editor with trimming, text, pictures, vertical video and montages. Exports hit the size that Discord allows.
 
@@ -54,7 +55,7 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 
 ## How light
 
-Both programs measured on one PC (Ryzen 7 5700X3D, RX 7800 XT, Windows 11) with the same script, one right after the other, on 28 December 2026. Both ran with their window closed. Percentages are of one CPU core. Your numbers will differ.
+Historical comparison (not a fresh measurement of the current releases): both programs measured on one PC (Ryzen 7 5700X3D, RX 7800 XT, Windows 11) with the same script, one right after the other, on 28 December 2026. Both ran with their window closed. Percentages are of one CPU core. Your numbers will differ.
 
 | | SteelSeries GG 126 | RustySteel 0.8 |
 |---|---:|---:|
@@ -68,18 +69,48 @@ Recording was compared once, on 24 December 2026, in the lobby of VALORANT at 10
 
 GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for people who only use Sonar and Moments.
 
+### Recent capture regression check (31 December 2026)
+
+An isolated synthetic Direct3D scene on the same Ryzen 7 5700X3D / RX 7800 XT PC, using the exact optimized v0.13.4 and v0.13.5 sources, AMD hardware H.264 at 1080p60, 20 Mbps, and a 60-second rolling buffer. Three alternating 60-second samples per version after warm-up. Numbers below are medians; measurements cover the recorder process only, not all RustySteel processes or Windows Audio.
+
+| | 0.13.4 | 0.13.5 |
+|---|---:|---:|
+| Recorder CPU (one core, cycle-based) | 3.218% | 3.248% |
+| Recorder private memory (end of sample) | 212.21 MB | 211.16 MB |
+| Recorder GPU 3D engine | 1.203% | 1.131% |
+| Recorder dedicated GPU memory | 74.01 MB | 74.01 MB |
+| Saved clip frame rate | 60.000 FPS | 60.000 FPS |
+
+All six clips passed H.264/1080p60 validation with no consecutive duplicate synthetic frame IDs. Unpaced synthetic present-submission throughput: 5,118/s without recording, 5,063/s with 0.13.4 and 5,041/s with 0.13.5 (about 0.45% lower between versions; repeat ranges overlap). This is not actual game or monitor-displayed FPS. The Video Encode engine counter was unavailable. No material capture regression was observed in this fixture; real-game FPS, desktop switching and whole-app idle/audio resource use need separate measurements. This test does not update the historical GG comparison.
+
+With capture paused, recorder-only CPU was 0.024% vs 0.022% of one core and private memory 2.032 vs 2.036 MB (medians of three samples each). An offline DSP fixture (6,000 iterations per case, three runs) measured stereo EQ + surround at 38.5 µs per 10 ms block for both versions and 8-channel EQ + surround at 114.7 vs 114.4 µs. These are isolated component checks, not whole-app idle or physical audio latency.
+
+### 0.13.6 candidate (31 December 2026)
+
+A separate paired run of the same fixture compared v0.13.5 with candidate source commit `3b1312a` (update refresh, Settings reorganisation, EN/VI localization and faster foreground preset switching). Three repeats each, freshly measured together. Do not compare absolute scene throughput across the two sessions.
+
+| | 0.13.5 | 0.13.6 candidate |
+|---|---:|---:|
+| Recorder CPU (one core, cycle-based) | 3.193% | 3.219% |
+| Recorder private memory (end of sample) | 209.93 MB | 212.25 MB |
+| Recorder GPU 3D engine | 1.209% | 1.182% |
+| Recorder dedicated GPU memory | 74.01 MB | 74.01 MB |
+| Saved clip frame rate | 60.000 FPS | 60.000 FPS |
+
+Six clips passed the same frame validation. Unpaced synthetic submission throughput changed from 4,568.52 to 4,514.97/s (−1.17%, overlapping repeat ranges), with scene-only baseline 4,556.23/s. Paused recorder CPU 0.023% in both cases; private memory 2.032→2.036 MB. Offline 10 ms DSP blocks: stereo EQ + surround 38.7→38.6 µs; 8-channel EQ + surround 115.2→115.4 µs. These small differences do not indicate a material regression in this fixture; no actual-game FPS, whole-app idle, physical audio latency, or Video Encode utilization claim.
+
 ## Install
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
-2. Windows may say "Windows protected your PC", because the installer has no paid certificate. Choose **More info**, then **Run anyway**. [SECURITY.md](SECURITY.md) shows how to check the file first.
-3. Open RustySteel and follow the window. It sees which case your PC is:
+2. Windows may show a SmartScreen warning because the setup is not Authenticode-signed. Verify the official release file first using [SECURITY.md](SECURITY.md). If Defender or another antivirus reports a detection, do not disable protection; please report the detection name and which release you used.
+3. Open RustySteel. On first launch, choose English or Vietnamese (the Windows display language is preselected when supported); you can change it later in **Settings > General**. Follow the setup window. It sees which case your PC is:
 
 | Your PC | What RustySteel does |
 |---|---|
 | Has neither SteelSeries GG nor Steam | Shows both ways next to each other. **SteelSeries GG** is the recommended one, because it brings over 400 presets: RustySteel downloads it from its maker, starts the installer, and takes the driver and the presets by itself. You need not set up anything in GG. **Steam** works as well, without those presets: install it, wait for its sign-in window, and the driver is there. You need no account |
 | Has Steam, never had SteelSeries GG | The same choice, and here Steam is the quickest: **Set up channels**, Windows asks once, done |
 | Uses SteelSeries GG | Copies your presets by itself. You press **Switch to RustySteel** when you are ready. Only one of the two can handle your sound, so RustySteel asks you to quit GG, starts with Windows itself, and then lets you choose: keep GG, and switch off its start with Windows, or uninstall it. You can go back at any time |
-| SteelSeries GG was uninstalled | Choose **Restore Sonar** on the Audio page to use the saved driver, even with Steam installed. If you already use RustySteel channels, switch back under **Settings > Sound** |
+| SteelSeries GG was uninstalled | Choose **Restore Sonar** on the Audio page to use the saved driver, even with Steam installed. If you already use RustySteel channels, switch back under **Settings > Audio** |
 | Only for recording | Nothing more is needed. Recording, editing and saving clips work right away |
 
 <details>
@@ -88,7 +119,9 @@ GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for
 Windows only shows a new sound device when there is a driver for it that Microsoft has signed. A driver of our own would need a company and a certificate that costs money every year, and asking you to weaken Windows for it is out of the question. Steam already puts a signed driver for virtual speakers on your PC, for its streaming. RustySteel asks Windows to make its own devices with it: *RustySteel - Game*, *Chat*, *Media*, *Aux* and *Microphone*. Nothing of Steam is changed, and nothing of Valve or SteelSeries is part of the download. The uninstaller offers to take the devices away again.
 </details>
 
-**Updates:** once a day, and only while no game runs, RustySteel looks for a new version and downloads it. The file is checked against a signature, and you decide when it is installed. You can switch this off in Settings.
+**Updates:** RustySteel checks daily and when you open its window (rapid reopens share a cooldown). Automatic update work waits until no game is running. Downloads are checked against a signature, and you decide when to install. In **Settings > Updates & Help**, check manually or use the refresh icon beside Install to look for a newer release before installing. A failed refresh leaves the already verified update available.
+
+Settings is organised into five sections: General, Audio, Capture, Shortcuts, and Updates & Help.
 
 ## Questions
 
@@ -135,7 +168,7 @@ Clips are in `Videos\RustySteel`, which you can change in Settings. Settings and
 <details>
 <summary><b>What is missing?</b></summary>
 
-There is no Streamer mode, no control of lights or SteelSeries hardware, and no HDR recording. The window is in English only.
+There is no Streamer mode, no control of lights or SteelSeries hardware, and no HDR recording. The window supports English and Vietnamese; choose your language on the first start or under Settings → General. The installer and technical diagnostics remain in English.
 </details>
 
 ## Contribute
@@ -169,7 +202,7 @@ Viết bằng Rust, nhẹ tới mức bạn quên luôn là nó đang chạy. Kh
 
 </div>
 
-Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả bộ SteelSeries GG chỉ để dùng hai thứ đó. Nên mình làm RustySteel: tách tiếng game, tiếng chat và nhạc ra từng kênh để chỉnh riêng, lọc mic cho sạch, và bấm một phím là có ngay clip pha vừa rồi. Không quảng cáo, không gửi gì ra ngoài, mọi thứ nằm trên máy bạn. Máy không cài SteelSeries GG vẫn dùng được.
+Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả bộ SteelSeries GG chỉ để dùng hai thứ đó. Nên mình làm RustySteel: tách tiếng game, tiếng chat và nhạc ra từng kênh để chỉnh riêng, lọc mic cho sạch, và bấm một phím là có ngay clip pha vừa rồi. Không quảng cáo hay tài khoản. Clip, cài đặt và âm thanh nằm trên máy bạn; app dùng internet để cập nhật và tải thành phần cài đặt khi bạn chọn. Máy không cài SteelSeries GG vẫn dùng được.
 
 > RustySteel là dự án cá nhân, **không liên quan gì tới SteelSeries**, cũng không được họ tài trợ hay chứng nhận. SteelSeries, SteelSeries GG, Sonar và Moments là nhãn hiệu của chủ sở hữu.
 
@@ -188,13 +221,14 @@ Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả 
 - Soundboard: thả file vào, gán phím, bấm là cả team nghe.
 
 **Clip**
-- Vừa có pha đẹp? <kbd>Alt</kbd>+<kbd>S</kbd> là lưu lại 60 giây trước đó. App tự nhận ra game, riêng VALORANT và League of Legends thì tự lưu luôn highlight.
+- Vừa có pha đẹp? <kbd>Alt</kbd>+<kbd>S</kbd> là lưu lại 60 giây trước đó theo mặc định. App tự nhận ra game và có thể tự lưu highlight trong các cấu hình VALORANT và League of Legends được hỗ trợ.
+- Mặc định app chỉ ghi game để giữ riêng tư. Bật cả ghi game và desktop trong Settings để clip liền mạch qua Alt+Tab trên màn hình đã chọn. Hoặc mở trạng thái capture trong Moments và bấm **Start Desktop Capture** để ghi màn hình tạm thời. Lưu clip như bình thường; Stop trả lại cấu hình ghi tự động. Khi ghi cả màn hình, VALORANT chỉ tự lưu highlight nếu game lấp đầy màn hình đã chọn.
 - Trong video, tiếng Game, Chat, Media và Mic nằm riêng từng track. Quay xong vẫn chỉnh to nhỏ từng cái được.
 - Cắt, chèn chữ, chèn hình, làm video dọc, ghép nhiều clip, tất cả trong app. Xuất ra vừa đúng mức Discord cho gửi.
 
 ## Nhẹ cỡ nào
 
-Mình đo cả hai app trên cùng một máy (Ryzen 7 5700X3D, RX 7800 XT, Windows 11), cùng một script, đo liền nhau ngày 28/12/2026, app nào cũng đóng cửa sổ. Phần trăm tính trên một nhân CPU. Máy bạn sẽ ra số khác.
+Số đo tham khảo của các bản cũ, không phải kết quả của các bản mới nhất. Mình đo cả hai app trên cùng một máy (Ryzen 7 5700X3D, RX 7800 XT, Windows 11), cùng một script, đo liền nhau ngày 28/12/2026, app nào cũng đóng cửa sổ. Phần trăm tính trên một nhân CPU. Máy bạn sẽ ra số khác.
 
 | | SteelSeries GG 126 | RustySteel 0.8 |
 |---|---:|---:|
@@ -208,18 +242,48 @@ Phần quay video mình mới so được một lần, ngày 24/12/2026, ở s�
 
 Nói cho công bằng: GG còn lo đèn, chuột, bàn phím, tai nghe, những thứ RustySteel không làm. Bảng này dành cho ai chỉ dùng Sonar và Moments.
 
+### Kiểm tra hiệu năng ghi hình gần đây (31/12/2026)
+
+Mình đo trên cùng máy Ryzen 7 5700X3D / RX 7800 XT, dùng một cảnh Direct3D mô phỏng độc lập và mã nguồn tối ưu đúng phiên bản 0.13.4, 0.13.5. Cả hai ghi H.264 bằng phần cứng AMD ở 1080p60, 20 Mbps, bộ đệm 60 giây. Mỗi bản đo ba lượt xen kẽ, mỗi lượt 60 giây sau khi làm nóng. Bảng là trung vị, chỉ tính tiến trình ghi hình, không tính toàn bộ RustySteel hay Windows Audio.
+
+| | 0.13.4 | 0.13.5 |
+|---|---:|---:|
+| CPU ghi hình (một nhân, tính theo chu kỳ) | 3,218% | 3,248% |
+| Bộ nhớ riêng của tiến trình (cuối lượt đo) | 212,21 MB | 211,16 MB |
+| GPU 3D của tiến trình ghi hình | 1,203% | 1,131% |
+| VRAM riêng của tiến trình | 74,01 MB | 74,01 MB |
+| Tốc độ khung hình clip đã lưu | 60,000 FPS | 60,000 FPS |
+
+Cả sáu clip đều đúng H.264/1080p60, không có hai khung hình mô phỏng liên tiếp trùng mã. Tốc độ gửi khung hình của cảnh mô phỏng chạy không giới hạn: 5.118 lần/giây khi không ghi, 5.063 với 0.13.4 và 5.041 với 0.13.5 (chênh khoảng 0,45% giữa hai bản; khoảng dao động các lượt đo có phần giao nhau). Đây không phải FPS trong game hay FPS hiển thị trên màn hình. Không đọc được chỉ số Video Encode. Chưa thấy mức giảm hiệu năng ghi hình đáng kể trong phép thử này; FPS game thật, chuyển qua lại desktop và mức sử dụng tài nguyên của toàn app cần được đo riêng. Kết quả này không thay thế bảng so sánh GG cũ.
+
+Khi tạm dừng ghi hình, CPU riêng tiến trình là 0,024% so với 0,022% của một nhân; bộ nhớ riêng là 2,032 so với 2,036 MB (trung vị ba lượt mỗi bản). Phép thử xử lý âm thanh ngoại tuyến (6.000 vòng mỗi trường hợp, ba lượt) đo EQ + surround stereo ở mức 38,5 µs mỗi khối 10 ms cho cả hai bản; EQ + surround 8 kênh là 114,7 so với 114,4 µs. Đây là phép thử riêng từng thành phần, không phải mức idle toàn app hay độ trễ âm thanh thực tế.
+
+### Ứng viên 0.13.6 (31/12/2026)
+
+Mình đo lại cùng phép thử, lần này so trực tiếp 0.13.5 với mã nguồn bản thử nghiệm `3b1312a` (làm mới bản cập nhật, chia mục Cài đặt, ngôn ngữ Anh/Việt và chuyển preset nhanh hơn theo game). Ba lượt mỗi bản, đo xen kẽ trong cùng đợt. Không so trực tiếp số khung hình mô phỏng tuyệt đối giữa hai đợt đo.
+
+| | 0.13.5 | Ứng viên 0.13.6 |
+|---|---:|---:|
+| CPU ghi hình (một nhân, tính theo chu kỳ) | 3,193% | 3,219% |
+| Bộ nhớ riêng của tiến trình (cuối lượt đo) | 209,93 MB | 212,25 MB |
+| GPU 3D của tiến trình ghi hình | 1,209% | 1,182% |
+| VRAM riêng của tiến trình | 74,01 MB | 74,01 MB |
+| Tốc độ khung hình clip đã lưu | 60,000 FPS | 60,000 FPS |
+
+Cả sáu clip đều qua cùng phép kiểm tra khung hình. Tốc độ gửi khung hình mô phỏng giảm từ 4.568,52 xuống 4.514,97 lần/giây (−1,17%, khoảng dao động các lượt đo có phần giao nhau), khi không ghi là 4.556,23 lần/giây. CPU khi tạm dừng ghi hình đều là 0,023%; bộ nhớ riêng 2,032→2,036 MB. Xử lý âm thanh ngoại tuyến mỗi khối 10 ms: EQ + surround stereo 38,7→38,6 µs, EQ + surround 8 kênh 115,2→115,4 µs. Chênh lệch nhỏ này chưa cho thấy suy giảm hiệu năng đáng kể trong phép thử. Chưa đo FPS game thật, toàn app khi nghỉ, độ trễ âm thanh thật hay mức sử dụng Video Encode.
+
 ## Cài đặt
 
 1. Tải `RustySteel-...-setup.exe` ở [trang phát hành](https://github.com/finnwasabi/rustysteel/releases/latest) rồi chạy. Không cần quyền admin.
-2. Windows có thể hiện bảng "Windows protected your PC". Lý do là mình chưa mua chứng chỉ ký cho bộ cài. Bấm **More info**, rồi **Run anyway**. Muốn chắc ăn thì xem cách kiểm tra file trước ở [SECURITY.md](SECURITY.md).
-3. Mở RustySteel lên rồi làm theo màn hình. App tự nhìn ra máy bạn đang có gì:
+2. Windows có thể hiện cảnh báo SmartScreen vì bộ cài chưa có chữ ký Authenticode. Kiểm tra file từ bản phát hành chính thức trước theo [SECURITY.md](SECURITY.md). Nếu Defender hoặc phần mềm diệt virus báo phát hiện, đừng tắt bảo vệ; hãy báo tên phát hiện và phiên bản bạn dùng.
+3. Mở RustySteel. Lần đầu, bạn có thể chọn tiếng Việt hoặc tiếng Anh (app chọn sẵn theo ngôn ngữ hiển thị Windows nếu được hỗ trợ). Bạn có thể đổi lại trong **Cài đặt > Chung**. Tiếp tục làm theo màn hình; app tự nhận ra máy bạn đang có gì:
 
 | Máy bạn | RustySteel làm gì |
 |---|---|
 | Chưa có cả SteelSeries GG lẫn Steam | Đưa ra hai cách cho bạn chọn. Nên chọn **SteelSeries GG** vì được thêm hơn 400 preset: RustySteel tải từ trang của hãng, mở bộ cài, rồi tự lấy driver và preset. Bạn không phải chỉnh gì trong GG. Chọn **Steam** cũng được, chỉ là không có mớ preset đó: cài xong, đợi cửa sổ đăng nhập hiện lên là đã có driver, khỏi cần tài khoản |
 | Có Steam, chưa cài SteelSeries GG bao giờ | Vẫn hai lựa chọn trên, nhưng lúc này Steam nhanh nhất: bấm **Set up channels**, Windows hỏi quyền một lần, xong |
 | Đang dùng SteelSeries GG | Tự chép preset của bạn sang. Khi nào sẵn sàng thì bấm **Switch to RustySteel**. Mỗi lúc chỉ một app lo được phần tiếng, nên RustySteel sẽ nhắc bạn thoát GG và tự chạy cùng Windows. Sau đó tuỳ bạn: giữ GG lại và tắt tự khởi động của nó, hoặc gỡ luôn. Đổi ý lúc nào cũng quay lại được |
-| Đã gỡ SteelSeries GG | Bấm **Restore Sonar** ở trang Audio để dùng lại driver đã lưu, kể cả khi máy có Steam. Nếu đang dùng các kênh RustySteel, chuyển lại trong **Settings > Sound** |
+| Đã gỡ SteelSeries GG | Bấm **Restore Sonar** ở trang Audio để dùng lại driver đã lưu, kể cả khi máy có Steam. Nếu đang dùng các kênh RustySteel, chuyển lại trong **Settings > Audio** |
 | Chỉ cần quay game | Khỏi cài thêm gì. Quay, cắt, lưu clip được ngay |
 
 <details>
@@ -230,7 +294,9 @@ Windows chỉ nhận một thiết bị âm thanh mới khi driver của nó có
 May là Steam có sẵn một driver loa ảo đã ký, dùng cho tính năng stream của họ. RustySteel nhờ Windows lấy driver đó tạo ra thiết bị riêng: *RustySteel - Game*, *Chat*, *Media*, *Aux* và *Microphone*. Steam vẫn y nguyên, và trong bộ cài không có món nào của Valve hay SteelSeries. Lúc gỡ app, bộ gỡ sẽ hỏi bạn có muốn xoá luôn mấy thiết bị này không.
 </details>
 
-**Cập nhật:** mỗi ngày một lần, app xem có bản mới không rồi tải sẵn về, và chỉ làm lúc bạn không chơi game. File tải về phải đúng chữ ký mới được dùng, còn cài lúc nào là do bạn. Không thích thì tắt trong Settings.
+**Cập nhật:** app kiểm tra mỗi ngày và khi bạn mở cửa sổ (mở liên tục không kiểm tra dồn dập). Việc cập nhật tự động đợi đến khi không chơi game. File tải về phải đúng chữ ký mới được dùng, còn cài lúc nào là do bạn. Trong **Cài đặt > Cập nhật & Trợ giúp**, bạn có thể kiểm tra thủ công hoặc bấm biểu tượng làm mới cạnh nút cài đặt để tìm bản mới hơn. Nếu kiểm tra lại thất bại, bản đã xác minh vẫn được giữ lại.
+
+Cài đặt được chia thành năm mục: Chung, Âm thanh, Ghi hình, Phím tắt và Cập nhật & Trợ giúp.
 
 ## Hay được hỏi
 
@@ -277,7 +343,7 @@ Clip nằm trong `Videos\RustySteel`, đổi chỗ khác được trong Settings
 <details>
 <summary><b>App còn thiếu gì?</b></summary>
 
-Không có Streamer mode, không chỉnh được đèn hay đồ SteelSeries, chưa quay được HDR. Giao diện hiện chỉ có tiếng Anh.
+Không có Streamer mode, không chỉnh được đèn hay đồ SteelSeries, chưa quay được HDR. Giao diện hỗ trợ tiếng Anh và tiếng Việt; chọn ngôn ngữ khi mở lần đầu hoặc trong Cài đặt → Chung. Bộ cài và nhật ký kỹ thuật vẫn bằng tiếng Anh.
 </details>
 
 ## Góp một tay

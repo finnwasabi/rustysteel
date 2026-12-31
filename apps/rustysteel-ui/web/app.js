@@ -1,3 +1,4 @@
+import { setReloadGuard, t as tr } from './i18n.js';
 // The frame: title bar, pages and theme.
 import { recordingActive } from './recording.js';
 import { icon } from './icons.js';
@@ -11,26 +12,34 @@ import { review } from './review.js';
 
 const pages = { home, sonar, moments, board, settings };
 
-export function go(name) {
+// A language change reloads the WebView only. Wait for edits just as on closing,
+// because a queued clip title/trim save may outlive navigation into Settings.
+setReloadGuard(async () => {
+  document.activeElement?.blur();
+  $('viewer')?.leave();
+  await Promise.allSettled([moments.saved(), settled()]);
+});
+
+export function go(name, section) {
   shutPopup();
   $('viewer')?.close();
   for (const p in pages) $(p).hidden = p !== name;
   for (const b of document.querySelectorAll('#rail [data-page]')) b.ariaCurrent = b.dataset.page === name ? 'page' : null;
   localStorage.page = name;
   sonar.listen();
-  pages[name].show?.();
+  pages[name].show?.(section);
 }
 for (const b of document.querySelectorAll('#rail [data-page]')) b.onclick = () => go(b.dataset.page);
-addEventListener('go', e => { go(e.detail.page); e.detail.then?.(); });
+addEventListener('go', e => { go(e.detail.page, e.detail.section); e.detail.then?.(); });
 
-const THEMES = [['', 'Follow Windows', 'system'], ['light', 'Light', 'light'], ['dark', 'Dark', 'dark']];
+const THEMES = [['', tr("app.follow_windows", "Follow Windows"), 'system'], ['light', tr("app.light", "Light"), 'light'], ['dark', tr("app.dark", "Dark"), 'dark']];
 function theme(name) {
   const [value, label, picture] = THEMES.find(t => t[0] === name) || THEMES[0];
   if ($('theme').dataset.now === picture) return;
   document.documentElement.dataset.theme = localStorage.theme = value;
   $('theme').dataset.now = picture;
-  $('theme').replaceChildren(icon(picture), 'Theme');
-  $('theme').ariaLabel = `Theme: ${label}`;
+  $('theme').replaceChildren(icon(picture), tr("app.theme", "Theme"));
+  $('theme').ariaLabel = tr("app.theme_label", "Theme: {label}", { label });
 }
 theme(localStorage.theme || '');
 $('theme').onclick = () => menu($('theme'), THEMES.map(([v, label, picture]) => [label, picture, () => { theme(v); change(c => { c.general.theme = v; }); }, { checked: v === document.documentElement.dataset.theme }]), 'right');
@@ -46,30 +55,30 @@ onRefresh(() => {
   const game = state.status.game;
   const blocked = recordingActive(state.config.capture, state.status.manual_desktop_capture) && state.status.capture_problem;
   const voice = state.config.sound.voice.on && state.status.sound;
-  $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), text('cut', `Recording ${game}`)] : [],
-    ...blocked ? [make('button', { textContent: 'Recording unavailable', title: blocked, onclick: () => go('moments') })] : [],
-    ...voice ? [Object.assign(document.createElement('i'), { className: 'dot voice' }), 'Voice changer is on'] : []);
+  $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), text('cut', tr("app.recording_game", "Recording {game}", { game }))] : [],
+    ...blocked ? [make('button', { textContent: tr("app.recording_unavailable", "Recording unavailable"), title: blocked, onclick: () => go('moments') })] : [],
+    ...voice ? [Object.assign(document.createElement('i'), { className: 'dot voice' }), tr("app.voice_changer_is_on", "Voice changer is on")] : []);
 });
 let clip;
 onRefresh(() => {
   const now = JSON.stringify(state.status.last_clip);
   if (clip !== undefined && now !== clip && state.status.last_clip) {
     const { Ok: path, Err: e } = state.status.last_clip;
-    path ? toast('Clip saved', path) : toast('Clip not saved', e, true);
+    path ? toast(tr("app.clip_saved", "Clip saved"), path) : toast(tr("app.clip_not_saved", "Clip not saved"), e, true);
     moments.show();
   }
   clip = now;
 });
 onRefresh(() => { review(); });
 // In place of the page, because nothing on it is true or works any more. The editor lies above it and goes on.
-const gone = document.querySelector('main').appendChild(empty('alert', 'RustySteel does not answer', 'The part that runs in the background has stopped. Start RustySteel again, and this page comes back by itself.'));
+const gone = document.querySelector('main').appendChild(empty('alert', tr("app.rustysteel_does_not_answer", "RustySteel does not answer"), tr("app.the_part_that_runs_in_the_background_has_stopped_start_rustysteel_agai", "The part that runs in the background has stopped. Start RustySteel again, and this page comes back by itself.")));
 gone.id = 'gone';
 gone.role = 'alert';
 gone.hidden = true;
 addEventListener('lost', ({ detail: lost }) => {
   gone.hidden = !lost;
   for (const p in pages) $(p).inert = lost || p === 'moments' && !!$('viewer');
-  if (lost && $('viewer')) toast('RustySteel does not answer', 'You can go on editing this clip. Start RustySteel again to share or save it as a new one.', true);
+  if (lost && $('viewer')) toast(tr("app.rustysteel_does_not_answer", "RustySteel does not answer"), tr("app.you_can_go_on_editing_this_clip_start_rustysteel_again_to_share_or_sav", "You can go on editing this clip. Start RustySteel again to share or save it as a new one."), true);
   if (!lost) pages[localStorage.page].show?.();
 });
 // The window waits for this before it goes, but not for long.
@@ -79,14 +88,14 @@ addEventListener('closing', async () => {
   await Promise.allSettled([moments.saved(), settled()]);
   invoke('window', { action: 'gone' });
 });
-addEventListener('error', e => toast('Something went wrong in the window', e.message, true));
-addEventListener('unhandledrejection', e => toast('Something went wrong in the window', String(e.reason), true));
+addEventListener('error', e => toast(tr("app.something_went_wrong_in_the_window", "Something went wrong in the window"), e.message, true));
+addEventListener('unhandledrejection', e => toast(tr("app.something_went_wrong_in_the_window", "Something went wrong in the window"), String(e.reason), true));
 
 go(localStorage.page in pages ? localStorage.page : 'sonar');
 refresh().finally(() => invoke('window', { action: 'show' })).then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
   // Once for each broken file, and after the guide, which would lie over it.
   const e = state.status?.problem;
-  if (e && localStorage.problem !== e) toast(...(e.includes('All of it is used') ? ['Some settings could not be read', e] : ['Your settings could not be read', `RustySteel started with the standard ones. ${e}`]), true);
+  if (e && localStorage.problem !== e) toast(...(e.includes('All of it is used') ? [tr("app.some_settings_could_not_be_read", "Some settings could not be read"), e] : [tr("app.your_settings_could_not_be_read", "Your settings could not be read"), tr("app.default_settings_error", "RustySteel started with the standard ones. {error}", { error: e })]), true);
   localStorage.problem = e || '';
 });
 setInterval(() => unseen() || refresh(), 2000);

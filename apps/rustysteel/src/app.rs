@@ -19,7 +19,7 @@ use rustysteel_common::{
     clips,
     config::{self, Config},
     ipc::{Conn, MicAction, Request, Response, Role, Server, Source, Status, Update},
-    log, named, processes,
+    locale, log, named, processes,
 };
 use std::{
     path::{Path, PathBuf},
@@ -172,15 +172,20 @@ fn news(c: &config::Capture, told: &mut Option<(config::AutoClip, bool)>) -> Opt
 }
 
 /// How to save a clip, for the message that a recording has started
-fn how_to_save(c: &config::Capture) -> String {
+fn how_to_save(c: &config::Capture, general: &config::General) -> String {
     let last = match c.clip_seconds {
-        60 => "minute".into(),
-        s if s % 60 == 0 => format!("{} minutes", s / 60),
-        s => format!("{s} seconds"),
+        60 => locale::message(general, "native.record.minute", "minute", &[]),
+        s if s % 60 == 0 => locale::message(general, "native.record.minutes", "{n} minutes", &[("n", &(s / 60).to_string())]),
+        s => locale::message(general, "native.record.seconds", "{n} seconds", &[("n", &s.to_string())]),
     };
     match c.save_hotkey.as_str() {
-        "" => "No key saves clips. Choose one in the settings".into(),
-        key => format!("{key} saves the last {last}"),
+        "" => locale::message(general, "native.record.no_key", "No key saves clips. Choose one in the settings", &[]),
+        key => locale::message(
+            general,
+            "native.record.save_key",
+            "{key} saves the last {last}",
+            &[("key", key), ("last", &last)],
+        ),
     }
 }
 
@@ -600,14 +605,13 @@ impl App {
         if let Some((name, true, general)) = changed {
             let note = Note::Clip {
                 title: match channel {
-                    0 => "Playing on",
-                    presets::MIC => "Microphone",
-                    presets::GAME => "Game plays on",
-                    presets::CHAT => "Chat plays on",
-                    presets::MEDIA => "Media plays on",
-                    _ => "Aux plays on",
-                }
-                .into(),
+                    0 => locale::message(&general, "native.output.playing_on", "Playing on", &[]),
+                    presets::MIC => locale::message(&general, "native.output.microphone", "Microphone", &[]),
+                    presets::GAME => locale::message(&general, "native.output.game_plays", "Game plays on", &[]),
+                    presets::CHAT => locale::message(&general, "native.output.chat_plays", "Chat plays on", &[]),
+                    presets::MEDIA => locale::message(&general, "native.output.media_plays", "Media plays on", &[]),
+                    _ => locale::message(&general, "native.output.aux_plays", "Aux plays on", &[]),
+                },
                 detail: name,
                 good: true,
             };
@@ -1019,20 +1023,21 @@ impl App {
     /// Turns the recording on or off, or that of the desktop, and says so on the screen.
     pub fn flip_recording(&self, desktop: bool) {
         let flipped = self.update_recording(!desktop, |c, manual| {
-            let (on, what) = if desktop {
-                (&mut c.capture.desktop, "Desktop recording")
-            } else {
-                (&mut c.capture.enabled, "Recording")
-            };
+            let on = if desktop { &mut c.capture.desktop } else { &mut c.capture.enabled };
             *on = if desktop { !*on } else { next_master_recording(*on, manual) };
-            let title = format!("{what} is {}", if *on { "on" } else { "off" });
+            let title = match (desktop, *on) {
+                (true, true) => locale::message(&c.general, "native.record.desktop_on", "Desktop recording is on", &[]),
+                (true, false) => locale::message(&c.general, "native.record.desktop_off", "Desktop recording is off", &[]),
+                (false, true) => locale::message(&c.general, "native.record.on", "Recording is on", &[]),
+                (false, false) => locale::message(&c.general, "native.record.off", "Recording is off", &[]),
+            };
             Ok((title, c.general.clone()))
         });
         match flipped {
             Ok((title, look)) => overlay::show(
                 Note::Clip {
                     title,
-                    detail: "Clips".into(),
+                    detail: locale::message(&look, "native.record.clips", "Clips", &[]),
                     good: true,
                 },
                 &look,
@@ -1051,8 +1056,12 @@ impl App {
         match flipped {
             Ok((on, name, look)) => overlay::show(
                 Note::Clip {
-                    title: if on { format!("Voice: {name}") } else { "Your own voice".into() },
-                    detail: "Voice changer".into(),
+                    title: if on {
+                        locale::message(&look, "native.voice.name", "Voice: {name}", &[("name", &name)])
+                    } else {
+                        locale::message(&look, "native.voice.own", "Your own voice", &[])
+                    },
+                    detail: locale::message(&look, "native.voice.changer", "Voice changer", &[]),
                     good: true,
                 },
                 &look,
@@ -1297,17 +1306,29 @@ impl App {
                 if !test && both.due(Instant::now()) && !self.plays() {
                     let twice = self.config().sound.enabled && switcher::sonar_runs();
                     if both.news(twice) {
+                        let general = self.config().general;
                         let (title, detail) = (
-                            "SteelSeries GG is running, too".into(),
-                            "Quit one of them, or both handle your sound".into(),
+                            locale::message(&general, "native.gg.running", "SteelSeries GG is running, too", &[]),
+                            locale::message(&general, "native.gg.quit_one", "Quit one of them, or both handle your sound", &[]),
                         );
-                        overlay::show(Note::Clip { title, detail, good: false }, &self.config().general);
+                        overlay::show(Note::Clip { title, detail, good: false }, &general);
                     }
                 }
-                let asked = self.look_now.swap(false, SeqCst);
-                let opened = self.look_on_open.swap(false, SeqCst);
                 let automatic = !test && lock(&self.config).general.updates;
-                if schedule.due(Instant::now(), asked, opened, automatic, || self.plays()) {
+                let plays = self.plays();
+                let (asked, due) = {
+                    // Serialize queuing a check with starting one and with installation.
+                    let mut status = lock(&self.update);
+                    let asked = self.look_now.swap(false, SeqCst);
+                    let opened = self.look_on_open.swap(false, SeqCst);
+                    let due = schedule.due(Instant::now(), asked, opened, automatic, || plays);
+                    if due {
+                        status.looking = true;
+                        status.problem = None;
+                    }
+                    (asked, due)
+                };
+                if due {
                     let known = self.look_for_update(asked);
                     schedule.finished(Instant::now(), known);
                 }
@@ -1315,77 +1336,88 @@ impl App {
         });
     }
 
+    /// Explicit checks ignore the automatic cooldown, but not an already queued or active check.
+    fn request_update_check(&self) {
+        let mut status = lock(&self.update);
+        if !status.looking {
+            self.look_now.store(true, SeqCst);
+            status.looking = true;
+            status.problem = None;
+        }
+    }
+
     /// True when it is known whether there is something new, and that is here.
     fn look_for_update(&self, asked: bool) -> bool {
-        lock(&self.update).looking = true;
+        let before = lock(&self.ready).clone();
+        // A newer signed release can replace a prepared update. An older or identical
+        // release cannot displace it, including if the feed temporarily goes backwards.
+        let baseline = before.as_ref().map(|r| r.version.as_str());
         let go_on = || !self.stopping.load(SeqCst) && (asked || !self.plays());
-        let found = update::look(&self.dir, env!("CARGO_PKG_VERSION"), go_on, |u| {
+        let found = update::look(&self.dir, env!("CARGO_PKG_VERSION"), baseline, go_on, |u| {
             *lock(&self.update) = Update { looking: true, ..u };
         });
-        let before = lock(&self.ready).clone();
         let (now, known) = match found {
             Ok(Some(r)) => {
-                let now = Update {
-                    version: r.version.clone(),
-                    done: 1.0,
-                    ready: true,
-                    looked: true,
-                    ..Default::default()
-                };
+                let now = update::ready_status(Some(&r), None, true);
                 if before.as_ref() != Some(&r) {
                     log!("version {} is ready", r.version);
-                    let (title, detail) = (format!("RustySteel {} is ready", r.version), "Open RustySteel to install it".into());
-                    overlay::show(Note::Clip { title, detail, good: true }, &self.config().general);
+                    let general = self.config().general;
+                    let title = locale::message(
+                        &general,
+                        "native.update.ready",
+                        "RustySteel {version} is ready",
+                        &[("version", &r.version)],
+                    );
+                    let detail = locale::message(&general, "native.update.open", "Open RustySteel to install it", &[]);
+                    overlay::show(Note::Clip { title, detail, good: true }, &general);
                 }
                 *lock(&self.ready) = Some(r);
                 (now, true)
             }
-            Ok(None) => {
-                let looked = true;
-                (
-                    Update {
-                        looked,
-                        ..Default::default()
-                    },
-                    true,
-                )
-            }
+            Ok(None) => (update::ready_status(before.as_ref(), None, true), true),
             Err(e) => {
                 let stopped = e.kind() == std::io::ErrorKind::Interrupted;
                 log!("looking for a new version: {e}");
                 let problem = (!stopped).then(|| e.to_string());
                 // One that is here already can still be installed.
-                let old = before.map(|r| Update {
-                    version: r.version,
-                    done: 1.0,
-                    ready: true,
-                    ..Default::default()
-                });
-                let old = old.unwrap_or_default();
-                (Update { problem, ..old }, false)
+                (update::ready_status(before.as_ref(), problem, false), false)
             }
         };
         *lock(&self.update) = now;
         known
     }
 
-    pub fn install_update(&self) -> std::io::Result<()> {
+    pub fn install_update(&self, version: Option<&str>) -> std::io::Result<()> {
+        // Keep the status guard until the verified installer starts; the worker cannot
+        // replace the prepared file while it is being opened. Reject an outdated dialog.
+        let status = lock(&self.update);
+        if status.looking {
+            return Err(std::io::Error::other("An update check is in progress"));
+        }
         let ready = lock(&self.ready).clone();
         let ready = ready.ok_or_else(|| std::io::Error::other("there is no update to install"))?;
+        if version.is_some_and(|v| v != ready.version) {
+            return Err(std::io::Error::other("The ready version has changed. Review the new update first."));
+        }
         let window = lock(&self.ui).as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         update::install(&self.dir, &ready, window)
     }
 
     /// The version that can be installed now
     pub fn new_version(&self) -> Option<String> {
+        let status = lock(&self.update);
+        if status.looking {
+            return None;
+        }
         lock(&self.ready).as_ref().map(|r| r.version.clone())
     }
 
     /// After an update that the user started here
     pub fn tell_updated(&self, window: bool) {
         let title = format!("RustySteel {}", env!("CARGO_PKG_VERSION"));
-        let detail = "The update is installed".into();
-        overlay::show(Note::Clip { title, detail, good: true }, &self.config().general);
+        let general = self.config().general;
+        let detail = locale::message(&general, "native.update.installed", "The update is installed", &[]);
+        overlay::show(Note::Clip { title, detail, good: true }, &general);
         if window {
             if let Err(e) = self.open_ui() {
                 log!("window not opened: {e}");
@@ -1494,7 +1526,10 @@ impl App {
                     let config = self.config();
                     // The recording starts again when the window changes, and that is no news.
                     if self.announced.swap(pid, SeqCst) != pid && config.capture.notify {
-                        let (title, detail) = (format!("Recording {game}"), how_to_save(&config.capture));
+                        let (title, detail) = (
+                            locale::message(&config.general, "native.record.started", "Recording {game}", &[("game", &game)]),
+                            how_to_save(&config.capture, &config.general),
+                        );
                         overlay::show(Note::Clip { title, detail, good: true }, &config.general);
                     }
                     Response::Ok
@@ -1528,11 +1563,10 @@ impl App {
                     Response::Ok
                 }
                 Request::CheckUpdate => {
-                    self.look_now.store(true, SeqCst);
-                    lock(&self.update).looking = true;
+                    self.request_update_check();
                     Response::Ok
                 }
-                Request::InstallUpdate => done(self.install_update()),
+                Request::InstallUpdate { version } => done(self.install_update(version.as_deref())),
                 Request::GetGg => done(self.get_gg()),
                 Request::StopGg => {
                     self.stop_gg.store(true, SeqCst);
@@ -1544,6 +1578,18 @@ impl App {
                 }
                 Request::Tell { title, detail } => {
                     overlay::show(Note::Clip { title, detail, good: true }, &self.config().general);
+                    Response::Ok
+                }
+                Request::TellLocalized { title, detail } => {
+                    let general = self.config().general;
+                    overlay::show(
+                        Note::Clip {
+                            title: title.render(&general),
+                            detail: detail.render(&general),
+                            good: true,
+                        },
+                        &general,
+                    );
                     Response::Ok
                 }
                 Request::Mixer => {
@@ -1946,6 +1992,21 @@ mod tests {
     }
 
     #[test]
+    fn explicit_update_checks_coalesce_and_block_install_until_finished() {
+        let app = App::new(std::env::temp_dir(), Config::default(), None);
+        app.request_update_check();
+        assert!(app.look_now.swap(false, SeqCst));
+        // The worker took the queued request but is still looking.
+        app.request_update_check();
+        assert!(!app.look_now.load(SeqCst));
+        assert!(app.install_update(None).unwrap_err().to_string().contains("in progress"));
+        // A new intentional request can bypass the automatic cooldown when done.
+        lock(&app.update).looking = false;
+        app.request_update_check();
+        assert!(app.look_now.load(SeqCst));
+    }
+
+    #[test]
     fn opening_the_window_checks_between_daily_looks_but_not_repeatedly() {
         let start = Instant::now();
         let mut s = UpdateSchedule::new(start);
@@ -2090,11 +2151,17 @@ mod tests {
     #[test]
     fn the_start_message_names_the_key_and_the_length() {
         let of = |clip_seconds, key: &str| {
-            how_to_save(&Capture {
-                clip_seconds,
-                save_hotkey: key.into(),
-                ..Capture::default()
-            })
+            how_to_save(
+                &Capture {
+                    clip_seconds,
+                    save_hotkey: key.into(),
+                    ..Capture::default()
+                },
+                &config::General {
+                    language: "en".into(),
+                    ..Default::default()
+                },
+            )
         };
         assert_eq!(of(60, "Alt+S"), "Alt+S saves the last minute");
         assert_eq!(of(1200, "F9"), "F9 saves the last 20 minutes");

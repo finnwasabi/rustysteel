@@ -28,13 +28,18 @@ export function restart() {
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
     requests: [], commands: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
+    responses: {}, requestErrors: {}, choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
   globalThis.localStorage = {};
+  document.activeElement = null;
   state.config = T.config;
   state.status = { source: {}, update: {} };
 }
 
 globalThis.document = fake();
+if (!globalThis.CustomEvent) globalThis.CustomEvent = class extends Event {
+  constructor(name, options = {}) { super(name, options); this.detail = options.detail; }
+};
 globalThis.localStorage = {};
 globalThis.window = { __TAURI__: { core: { Channel: function () {} } } };
 globalThis.addEventListener = (...a) => events.addEventListener(...a);
@@ -45,6 +50,8 @@ export const state = {};
 export const $ = id => { if (!T.elements.has(id)) T.elements.set(id, fake()); return T.elements.get(id); };
 export function ask(request) {
   T.requests.push(request);
+  if (request.type in T.requestErrors) return Promise.reject(T.requestErrors[request.type]);
+  if (request.type in T.responses) return Promise.resolve(T.responses[request.type]);
   if (['restore_sonar', 'desktop_capture', 'set_recording_enabled'].includes(request.type) && T.requestError) return Promise.reject(T.requestError);
   if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
   if (request.type === 'save_preset') {
@@ -53,9 +60,10 @@ export function ask(request) {
   }
   return Promise.resolve({});
 }
-export const make = (tag, { icon, data, css, ...props } = {}) => {
+export const make = (tag, { icon, data, css, ...props } = {}, ...children) => {
   const e = fake();
-  Object.assign(e, props);
+  Object.assign(e, { tag, children, dataset: data || {}, attributes: {} }, props);
+  e.setAttribute = (key, value) => { e.attributes[key] = value; };
   T.nodes.push(e);
   if (tag === 'button') T.buttons.push(e);
   if (tag === 'input' && props.type === 'range') T.faders.set(props.ariaLabel, e);
@@ -72,12 +80,24 @@ export const decibels = v => `${v} dB`;
 export const readable = e => String(e?.message ?? e);
 export const unseen = () => false;
 export const question = async () => T.confirm;
-export const invoke = async (name, args) => { T.commands.push([name, args]); if (name === 'screens') return T.screens; };
-export const dialog = (_, build) => build(() => {});
+export const invoke = async (name, args) => {
+  T.commands.push([name, args]);
+  if (name === 'screens') {
+    if (T.screens instanceof Error) throw T.screens;
+    return T.screens;
+  }
+};
+export const dialog = (name, build) => T.dialogHandler ? new Promise(resolve => T.dialogHandler(name, build(resolve))) : build(() => {});
 export const once = f => f;
-export const redraw = () => {}, menu = () => {}, toast = () => {};
+export const redraw = (box, ...children) => { box.children = children; };
+export const menu = () => {}, toast = () => {};
+export const inUse = () => T.editing;
+export const thrift = c => c === 'hevc' ? 0.75 : c === 'av1' ? 0.6 : 1;
+export const choose = (label, options, value, edit) => { T.choices.push({ label, options, value, edit }); return fake(); };
+export const hotkey = (label, get, edit) => { T.hotkeys.push({ label, get, edit }); return fake(); };
+export const segments = (label, options, value, edit) => { T.segments.push({ label, options, value, edit }); return fake(); };
 export const popover = (anchor, kind, ...children) => { T.popovers.push({ anchor, kind, children }); return fake(); };
-export const boost = fake, empty = fake, hotkey = fake, keycaps = fake, search = fake, segments = fake, text = fake;
+export const boost = fake, empty = fake, keycaps = fake, search = fake, text = fake;
 export const toggle = (label, on, edit) => { T.toggles.push({ label, on, edit }); return fake(); };
 
 // presets.js
@@ -97,3 +117,5 @@ export const missing = () => T.missing, startup = () => {};
 export const find = () => {}, HEAD = '';
 export const check = fake, voice = () => [];
 export const changer = fake, studio = fake, meter = fake, icon = fake;
+
+export const settled = async () => {};

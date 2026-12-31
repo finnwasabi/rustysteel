@@ -1,3 +1,4 @@
+import { t as tr } from './i18n.js';
 // What every page shares: the link to the main process, the settings, and the controls that open over the page.
 import { icon } from './icons.js';
 
@@ -87,11 +88,11 @@ export const change = edit => queue = queue.then(async () => {
       const { config, revision } = await ask({ type: 'get_config' });
       edit(config);
       done = (await ask({ type: 'set_config', config, revision })).type !== 'old';
-      if (!done && tries > 20) throw 'Something else keeps changing the settings.';
+      if (!done && tries > 20) throw tr("ui.something_else_keeps_changing_the_settings", "Something else keeps changing the settings.");
     }
   } catch (e) {
     saved = false;
-    toast('Setting not saved', e, true);
+    toast(tr("ui.setting_not_saved", "Setting not saved"), e, true);
     dispatchEvent(new Event('unsaved'));
   }
   await refresh();
@@ -121,7 +122,7 @@ export function latest(send) {
     while (next) {
       const { value } = next;
       next = undefined;
-      try { await send(value); } catch (e) { fail('Not changed')(e); }
+      try { await send(value); } catch (e) { fail(tr("ui.not_changed", "Not changed"))(e); }
     }
     busy = false;
   };
@@ -134,7 +135,7 @@ export function toast(title, detail = '', bad = false, action) {
   const box = $('toasts');
   const t = make('div', { className: `toast${bad ? ' bad' : ''}`, icon: bad ? 'alert' : 'check' },
     make('div', {}, make('h3', { textContent: title }), detail && make('p', { className: 'dim', textContent: detail }), action && make('button', { className: 'act', textContent: action[0], onclick: () => { close(); action[1](); } })),
-    square('close', 'Dismiss', () => close(), 'plain'));
+    square('close', tr("ui.dismiss", "Dismiss"), () => close(), 'plain'));
   const close = () => { t.remove(); if (!box.children.length && box.matches(':popover-open')) box.hidePopover(); };
   while (box.children.length > 3) box.firstChild.remove();
   box.append(t);
@@ -227,7 +228,7 @@ export const question = ({ title, detail, action, bad, value }) => dialog('', cl
     setTimeout(() => input.select());
   }
   return [make('h2', { textContent: title }), detail && make('p', { textContent: detail }), input,
-    make('div', { className: 'buttons' }, make('button', { textContent: 'Cancel', onclick: () => close() }),
+    make('div', { className: 'buttons' }, make('button', { textContent: tr("ui.cancel", "Cancel"), onclick: () => close() }),
       make('button', { textContent: action, className: bad ? 'danger' : 'main', onclick: send }))].filter(Boolean);
 });
 
@@ -250,7 +251,7 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
   const out = write && make('output');
   const low = out && parseFloat(write(least)), high = out && parseFloat(write(most));
   if (high > low) {
-    out.title = 'Double click to type a number';
+    out.title = tr("ui.double_click_to_type_a_number", "Double click to type a number");
     out.ondblclick = () => {
       if (input.disabled || out.firstElementChild) return;
       const field = make('input', { type: 'text', inputMode: 'decimal', className: 'typed', ariaLabel: label, value: parseFloat(out.textContent) });
@@ -288,7 +289,7 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
 /// The boost of the microphone. It is in two places, and both move together.
 const boosts = new Set();
 export function boost() {
-  const s = slider({ least: 0, most: 30, step: 1, value: state.config?.sound.mic_boost || 0, label: 'Microphone boost', write: decibels, oninput: v => send(v) });
+  const s = slider({ least: 0, most: 30, step: 1, value: state.config?.sound.mic_boost || 0, label: tr("ui.microphone_boost", "Microphone boost"), write: decibels, oninput: v => send(v) });
   boosts.add(s);
   return s;
 }
@@ -326,11 +327,11 @@ const plain = keys => keys.toLowerCase().split('+').map(k => k.trim()).sort().jo
 /// Every hotkey in the settings, with what it is for
 function hotkeys({ capture: r, sound: s, board: b }) {
   const channels = [['Game', s.game], ['Mic', s.mic], ['Chat', s.chat], ['Media', s.media], ['Aux', s.aux]];
-  return [['saving a clip', r.save_hotkey], ['recording on or off', r.hotkey], ['the desktop on or off', r.desktop_hotkey], ['the microphone in clips', r.mic_hotkey],
-    ['Master volume up', s.master_up], ['Master volume down', s.master_down], ['Master mute', s.master_mute], ['the next output device', s.next_output], ['the previous output device', s.previous_output],
-    ...channels.flatMap(([name, c]) => [[`${name} volume up`, c.up], [`${name} volume down`, c.down], [`${name} mute`, c.mute], [`${name} next device`, c.next_output], [`${name} previous device`, c.previous_output]]),
-    ['the voice changer', s.voice.key], ['stopping all sounds', b.stop_key], ...b.sounds.map(n => [`the sound ${n.name}`, n.key]),
-    ['the desktop preset', s.profiles.desktop_key], ...s.profiles.games.map(g => [`the preset of ${g.name}`, g.key])];
+  return [[tr("ui.saving_a_clip", "saving a clip"), r.save_hotkey], [tr("ui.recording_on_or_off", "recording on or off"), r.hotkey], [tr("ui.the_desktop_on_or_off", "the desktop on or off"), r.desktop_hotkey], [tr("ui.the_microphone_in_clips", "the microphone in clips"), r.mic_hotkey],
+    [tr("ui.master_volume_up", "Master volume up"), s.master_up], [tr("ui.master_volume_down", "Master volume down"), s.master_down], [tr("ui.master_mute", "Master mute"), s.master_mute], [tr("ui.the_next_output_device", "the next output device"), s.next_output], [tr("ui.the_previous_output_device", "the previous output device"), s.previous_output],
+    ...channels.flatMap(([name, c]) => [[tr("ui.value_volume_up", "{channel} volume up", { channel: name }), c.up], [tr("ui.value_volume_down", "{channel} volume down", { channel: name }), c.down], [tr("ui.value_mute", "{channel} mute", { channel: name }), c.mute], [tr("ui.value_next_device", "{channel} next device", { channel: name }), c.next_output], [tr("ui.value_previous_device", "{channel} previous device", { channel: name }), c.previous_output]]),
+    [tr("ui.the_voice_changer", "the voice changer"), s.voice.key], [tr("ui.stopping_all_sounds", "stopping all sounds"), b.stop_key], ...b.sounds.map(n => [tr("ui.the_sound_value", "the sound {name}", { name: n.name }), n.key]),
+    [tr("ui.the_desktop_preset", "the desktop preset"), s.profiles.desktop_key], ...s.profiles.games.map(g => [tr("ui.the_preset_of_value", "the preset of {name}", { name: g.name }), g.key])];
 }
 /// What has the key `keys` in these settings
 export const owner = (config, keys) => keys && hotkeys(config).find(k => k[1] && plain(k[1]) === plain(keys))?.[0];
@@ -354,9 +355,9 @@ function listen(field, on) {
 }
 /// Shows a hotkey, and takes a new one while it has the focus.
 export function hotkey(label, get, set) {
-  const i = make('input', { type: 'text', readOnly: true, className: 'keys', ariaLabel: label, title: 'Click, then press the keys. Backspace clears it.' });
-  i.show = () => { if (i !== waits) i.value = signs(get()).join('+') || 'None'; };
-  const wait = () => { i.value = 'Press the keys'; listen(i, true); };
+  const i = make('input', { type: 'text', readOnly: true, className: 'keys', ariaLabel: label, title: tr("ui.click_then_press_the_keys_backspace_clears_it", "Click, then press the keys. Backspace clears it.") });
+  i.show = () => { if (i !== waits) i.value = signs(get()).join('+') || tr("ui.none", "None"); };
+  const wait = () => { i.value = tr("ui.press_the_keys", "Press the keys"); listen(i, true); };
   // The focus stays, or the next Tab would begin at the top of the window.
   const rest = () => { listen(i, false); i.show(); };
   i.onfocus = () => { if (!back) wait(); };
@@ -373,17 +374,17 @@ export function hotkey(label, get, set) {
     if (e.key !== 'Backspace' && !/^([A-Z0-9]|F\d+)$/.test(key) && !NAMED.includes(key)) return;
     const all = e.key === 'Backspace' ? '' : [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win', key].filter(Boolean).join('+');
     // Shift alone does not help, it only makes another letter.
-    if (all && !(e.ctrlKey || e.altKey || e.metaKey) && (/^[A-Z0-9]$/.test(key) || SIGNS[key]?.length === 1)) return toast('This key needs another one with it', `No program could type ${signs(key)} any more. Hold Ctrl, Alt or Win too.`, true);
+    if (all && !(e.ctrlKey || e.altKey || e.metaKey) && (/^[A-Z0-9]$/.test(key) || SIGNS[key]?.length === 1)) return toast(tr("ui.this_key_needs_another_one_with_it", "This key needs another one with it"), tr("ui.no_program_could_type_value_any_more_hold_ctrl_alt_or_win_too", "No program could type {key} any more. Hold Ctrl, Alt or Win too.", { key: signs(key) }), true);
     const owner = taken(all, set);
-    if (owner) return toast(`${signs(all).join('+')} is taken`, `It is the key for ${owner}. Press another one, or clear it there first.`, true);
+    if (owner) return toast(tr("ui.value_is_taken", "{key} is taken", { key: signs(all).join('+') }), tr("ui.it_is_the_key_for_value_press_another_one_or_clear_it_there_first", "It is the key for {action}. Press another one, or clear it there first.", { action: owner }), true);
     listen(i, false);
-    i.value = signs(all).join('+') || 'None';
+    i.value = signs(all).join('+') || tr("ui.none", "None");
     change(c => set(c, all)).then(i.show);
   };
   i.show();
   return i;
 }
-export const keycaps = keys => make('span', { className: 'keycaps' }, ...(keys ? signs(keys) : ['None']).map(textContent => make('kbd', { textContent })));
+export const keycaps = keys => make('span', { className: 'keycaps' }, ...(keys ? signs(keys) : [tr("ui.none", "None")]).map(textContent => make('kbd', { textContent })));
 
 export const search = (label, oninput) => {
   const i = make('input', { type: 'search', placeholder: label, ariaLabel: label });

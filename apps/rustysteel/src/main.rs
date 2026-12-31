@@ -32,7 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::w,
+    core::{w, HSTRING},
     Win32::{
         Foundation::E_ACCESSDENIED,
         UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND},
@@ -90,10 +90,15 @@ fn repair_channels(dir: &Path, name: &str, mut turn: Option<Single>, times: u32,
 
 /// Says why nothing happens: a program with more rights than this one neither answers it nor lets it look.
 fn tell_of_the_other() {
-    // SAFETY: the strings are static.
+    // SAFETY: the HSTRING text and static title stay alive for the MessageBoxW call.
     unsafe {
-        let text = w!("RustySteel is already running as administrator. Quit it from its icon next to the clock, then start it again.");
-        MessageBoxW(None, text, w!("RustySteel"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        let text = HSTRING::from(rustysteel_common::locale::text(
+            rustysteel_common::locale::system_language(),
+            "native.error.admin_running",
+            "RustySteel is already running as administrator. Quit it from its icon next to the clock, then start it again.",
+            &[],
+        ));
+        MessageBoxW(None, &text, w!("RustySteel"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 
@@ -204,11 +209,16 @@ fn main() {
     if has("--open") && updated != Some(true) {
         if let Err(e) = app.open_ui() {
             log!("cannot open the window: {e}");
-            // SAFETY: the strings are static.
+            // SAFETY: the HSTRING text and static title stay alive for the MessageBoxW call.
             unsafe {
                 MessageBoxW(
                     None,
-                    w!("RustySteel started, but its window could not be opened. Try Open RustySteel from the icon next to the clock."),
+                    &HSTRING::from(rustysteel_common::locale::message(
+                        &app.config().general,
+                        "native.error.window",
+                        "RustySteel started, but its window could not be opened. Try Open RustySteel from the icon next to the clock.",
+                        &[],
+                    )),
                     w!("RustySteel"),
                     MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
                 );

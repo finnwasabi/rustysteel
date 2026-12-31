@@ -4,8 +4,19 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.6] - 2026-12-31
+
+### Added
+- English and Vietnamese interface languages, including tray notifications and Settings. On the first start, the supported Windows display language is selected by default; you can choose another and change it later under Settings > General. Existing installations keep English until you choose otherwise. The installer and technical diagnostics remain in English.
+- An accessible refresh button beside Install in Settings > Updates & Help, so you can check for a newer version without installing the update already downloaded.
+
 ### Changed
-- Game presets now switch as soon as you bring a game to the front.
+- Settings is organised into General, Audio, Capture, Shortcuts, and Updates & Help, with remembered navigation and independent device loading. Existing capture and audio preferences stay in place.
+- Game presets now switch as soon as you bring a game to the front. Thanks to [kspinfps](https://github.com/kspinfps) for this improvement.
+
+### Fixed
+- A failed refresh keeps the previously verified update ready to install; a stale installation confirmation cannot silently install a different version.
+- Changing interface language saves pending settings and clip edits before refreshing the window; the audio and capture processes keep running.
 
 ## [0.13.5] - 2026-12-31
 
