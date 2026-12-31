@@ -210,9 +210,91 @@ pub fn recycle(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Resolve the selected or Windows default clip directory, consistently for the recorder and startup recovery.
+pub fn folder(cfg: &crate::config::Capture) -> PathBuf {
+    if !cfg.clip_dir.is_empty() {
+        // As the library does it, or its paths would not be the ones that titles are kept under.
+        return PathBuf::from(cfg.clip_dir.replace('/', "\\"));
+    }
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+    // SAFETY: the returned string is copied, then freed as documented.
+    let videos = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None).ok().map(|p| {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0.cast()));
+            s
+        })
+    };
+    crate::home(Path::new(
+        &videos.unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_default() + r"\Videos"),
+    ))
+}
+
+/// Exactly the names used by the full-screen recorder, not arbitrary MP4s.
+pub fn manual_partial_base(name: &str) -> Option<&str> {
+    let base = name.strip_suffix(".recording.part.mp4")?;
+    let mut words = base.strip_prefix("Screen Recording ")?.split(' ');
+    let (day, time) = (words.next()?, words.next()?);
+    let like = |s: &str, form: &str| {
+        s.len() == form.len()
+            && s.bytes()
+                .zip(form.bytes())
+                .all(|(a, b)| if b == b'0' { a.is_ascii_digit() } else { a == b })
+    };
+    if !like(day, "0000-00-00") || !like(time, "00-00-00") {
+        return None;
+    }
+    if let Some(number) = words.next() {
+        if number.is_empty() || number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    words.next().is_none().then_some(base)
+}
+
+/// Startup uses only a directory listing, whether automatic recording is
+/// enabled or not. This never opens media or initiates a capture source.
+pub fn manual_recovery_folder(cfg: &crate::config::Capture) -> Option<PathBuf> {
+    let folder = folder(cfg);
+    std::fs::read_dir(&folder)
+        .ok()?
+        .flatten()
+        .take(10_000)
+        .any(|file| file.file_name().to_str().and_then(manual_partial_base).is_some() && file.file_type().is_ok_and(|kind| kind.is_file()))
+        .then_some(folder)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_capture_startup_can_find_owned_partial_without_enabling_any_source() {
+        let folder = std::env::temp_dir().join(format!("rustysteel-recovery-startup-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let mut cfg = crate::config::Capture {
+            clip_dir: folder.to_string_lossy().into_owned(),
+            enabled: false,
+            games: false,
+            desktop: false,
+            ..Default::default()
+        };
+        let unrelated = folder.join("Screen Recording notes 2026-12-31 01-02-03.recording.part.mp4");
+        std::fs::write(&unrelated, b"unrelated").unwrap();
+        assert!(manual_recovery_folder(&cfg).is_none());
+        let owned = folder.join("Screen Recording 2026-12-31 01-02-03 2.recording.part.mp4");
+        std::fs::write(&owned, b"synthetic").unwrap();
+        assert_eq!(manual_recovery_folder(&cfg), Some(folder.clone()));
+        assert!(!cfg.active());
+        cfg.enabled = true; // Recovery does not depend upon recording policy.
+        assert_eq!(manual_recovery_folder(&cfg), Some(folder.clone()));
+        std::fs::remove_file(owned).unwrap();
+        std::fs::remove_file(unrelated).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
 
     /// It leaves a tiny file in the recycle bin, so it only runs when asked for.
     #[test]

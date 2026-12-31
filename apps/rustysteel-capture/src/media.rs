@@ -55,15 +55,15 @@ unsafe fn catch_up(w: &IMFSinkWriter) -> bool {
 }
 
 /// What the file has to say about a track in front of its packets
-struct Head {
-    codec: Codec,
-    size: (u32, u32),
-    entry: Vec<u8>,
+pub(crate) struct Head {
+    pub(crate) codec: Codec,
+    pub(crate) size: (u32, u32),
+    pub(crate) entry: Vec<u8>,
 }
 
 impl Head {
     /// Nothing for pictures that only the writer of Windows can describe
-    fn of(ty: &Type, first: &[u8]) -> Option<Self> {
+    pub(crate) fn of(ty: &Type, first: &[u8]) -> Option<Self> {
         // SAFETY: the type is only read.
         let (kind, size, header) = unsafe {
             let mut header = vec![0; ty.0.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).unwrap_or(0) as usize];
@@ -202,7 +202,7 @@ fn write_by_windows(path: &Path, tracks: &[(Arc<Type>, Vec<Kept>)], start: i64, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustysteel_media::{gpu, mf, mp4::Mp4, sound};
     use windows::Win32::System::{
@@ -212,7 +212,7 @@ mod tests {
     };
 
     /// What an encoder says of pictures of 1920x1080, four a second
-    fn kind() -> IMFMediaType {
+    pub(crate) fn kind() -> IMFMediaType {
         // SAFETY: setup of this thread and plain Media Foundation calls.
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();

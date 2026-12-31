@@ -4,6 +4,16 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.11] - 2026-12-31
+
+### Added
+- Record Screen and Stop & Save in Moments record a full desktop video to an MP4 file, separately from the existing replay-clip buffer and shortcut. Uses the selected monitor and clip microphone, reuses the single video capture encoder, and streams to disk with bounded memory, a one-hour limit and free-space protection. Recordings interrupted by a crash can be recovered on startup when a valid checkpoint is present.
+- Preview screens shows small, one-time monitor thumbnails on request to help identify displays. Previews are never polled or saved separately, and are cleared when hidden or when a capture transition begins.
+
+### Changed
+- During a full recording, the recording duration and Stop & Save remain visible, including on smaller windows. Ordinary Start/Stop Desktop Capture and Alt+S continue to operate the rolling clip buffer.
+- Privacy boundaries, source switches and uncertain or unavailable devices stop or refuse manual recording safely; the UI reports saving, partial recovery or failure explicitly.
+
 ## [0.13.10] - 2026-12-31
 
 ### Added

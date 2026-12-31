@@ -11,6 +11,7 @@ mod moments;
 mod overlay;
 mod programs;
 mod routes;
+mod screen_record;
 mod sound;
 mod switcher;
 mod tray;
@@ -225,6 +226,7 @@ fn main() {
             }
         }
     }
+    app.clone().recover_screen_recordings();
     let watcher = app.clone().supervise_capture();
     if let Err(e) = tray::run(&app) {
         log!("tray: {e}");

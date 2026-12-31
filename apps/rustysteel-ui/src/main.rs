@@ -4,6 +4,7 @@ mod carry;
 mod editor;
 mod levels;
 mod library;
+mod monitor_previews;
 mod noises;
 mod share;
 
@@ -466,6 +467,13 @@ fn main() {
         .manage(Exports::default())
         .manage(levels::Turn::default())
         .on_window_event(|window, event| {
+            // Native focus loss (Alt+Tab, lock, hide) disposes thumbnails;
+            // no polling, and focusing again never requests another snapshot.
+            if matches!(event, tauri::WindowEvent::Focused(false)) {
+                if let Some(page) = window.get_webview_window(window.label()) {
+                    let _ = page.eval("dispatchEvent(new Event('monitor-preview-clear'))");
+                }
+            }
             if let tauri::WindowEvent::Resized(_) = event {
                 // Minimising is a change of size, too. The page has nothing to draw then.
                 static AWAY: AtomicBool = AtomicBool::new(false);
@@ -500,6 +508,8 @@ fn main() {
             levels::no_levels,
             clips,
             screens,
+            monitor_previews::monitor_previews,
+            monitor_previews::cancel_monitor_previews,
             clip_details,
             edit_clip,
             delete_clip,

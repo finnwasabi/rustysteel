@@ -84,9 +84,9 @@ let shown;
 function bar() {
   if (!state.config) return;
   refreshCapturePicker();
-  const c = state.config.capture, manual = state.status.manual_desktop_capture, active = recordingActive(c, manual);
+  const c = state.config.capture, manual = state.status.manual_desktop_capture || !!state.status.screen_recording, active = recordingActive(c, manual);
   const game = active && state.status.game, problem = active && state.status.capture_problem;
-  const now = JSON.stringify([c, manual, game, state.status.capture_pid, problem]);
+  const now = JSON.stringify([c, manual, game, state.status.capture_pid, problem, state.status.screen_recording]);
   // A popup beside one of these buttons would lose its place, so that waits until it is closed.
   if (now === shown || top.querySelector('[aria-expanded]')) return;
   shown = now;

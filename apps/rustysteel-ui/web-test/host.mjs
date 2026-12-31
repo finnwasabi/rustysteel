@@ -28,7 +28,7 @@ export function restart() {
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
     requests: [], commands: [], questions: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
-    responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
+    previewResult: null, responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
   globalThis.localStorage = {};
   document.activeElement = null;
@@ -83,6 +83,7 @@ export const unseen = () => false;
 export const question = async options => { T.questions.push(options); return T.confirm; };
 export const invoke = async (name, args) => {
   T.commands.push([name, args]);
+  if (name === 'monitor_previews') return T.previewResult?.(args);
   if (name === 'screens') {
     if (T.screens instanceof Error) throw T.screens;
     return T.screens;
@@ -97,7 +98,13 @@ export const thrift = c => c === 'hevc' ? 0.75 : c === 'av1' ? 0.6 : 1;
 export const choose = (label, options, value, edit) => { T.choices.push({ label, options, value, edit }); return fake(); };
 export const hotkey = (label, get, edit) => { T.hotkeys.push({ label, get, edit }); return fake(); };
 export const segments = (label, options, value, edit) => { T.segments.push({ label, options, value, edit }); return fake(); };
-export const popover = (anchor, kind, ...children) => { T.popovers.push({ anchor, kind, children }); return fake(); };
+export const popover = (anchor, kind, ...children) => {
+  const pop = { anchor, kind, children };
+  T.popovers.push(pop);
+  const node = fake();
+  node.hidePopover = () => { pop.requestsAtClose = [...T.requests]; };
+  return node;
+};
 export const keycaps = keys => make('span', { className: 'keycaps', keys });
 export const boost = fake, empty = fake, search = fake, text = fake;
 export const toggle = (label, on, edit) => { T.toggles.push({ label, on, edit }); return fake(); };

@@ -1,6 +1,6 @@
 import { setReloadGuard, t as tr } from './i18n.js';
 // The frame: title bar, pages and theme.
-import { recordingActive } from './recording.js';
+import { recordingActive, screenRecordingLabel } from './recording.js';
 import { icon } from './icons.js';
 import { $, change, empty, invoke, make, menu, onRefresh, refresh, settled, shutPopup, state, text, toast, unseen } from './ui.js';
 import * as home from './home.js';
@@ -53,20 +53,33 @@ $('bar').onmousedown = e => {
 
 onRefresh(() => {
   theme(['light', 'dark'].includes(state.config.general.theme) ? state.config.general.theme : '');
-  const game = state.status.game;
-  const blocked = recordingActive(state.config.capture, state.status.manual_desktop_capture) && state.status.capture_problem;
+  const game = state.status.game, screen = state.status.screen_recording;
+  const blocked = recordingActive(state.config.capture, state.status.manual_desktop_capture || !!screen) && state.status.capture_problem;
   const voice = state.config.sound.voice.on && state.status.sound;
-  $('live').replaceChildren(...game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), text('cut', tr("app.recording_game", "Recording {game}", { game }))] : [],
+  $('live').replaceChildren(...screen ? [Object.assign(document.createElement('i'), { className: 'dot recording' }), make('button', { textContent: screenRecordingLabel(screen), onclick: () => go('moments') })] : game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), text('cut', tr("app.recording_game", "Recording {game}", { game }))] : [],
     ...blocked ? [make('button', { textContent: tr("app.recording_unavailable", "Recording unavailable"), title: blocked, onclick: () => go('moments') })] : [],
     ...voice ? [Object.assign(document.createElement('i'), { className: 'dot voice' }), tr("app.voice_changer_is_on", "Voice changer is on")] : []);
 });
-let clip;
+let clip, video;
 onRefresh(() => {
+  const result = state.status.screen_recording_result;
+  const videoNow = JSON.stringify(result);
+  const justVideo = video !== undefined && videoNow !== video && result;
+  if (justVideo) {
+    const { Ok: path, Err: e } = result.result;
+    if (e) toast(tr("screen-recording.not_saved", "Video not saved"), e, true);
+    else if (result.interrupted) toast(tr("screen-recording.partial", "Partial video saved"), result.interrupted, true);
+    else toast(tr("screen-recording.saved", "Screen recording saved"), path);
+    if (path) moments.show();
+  }
+  video = videoNow;
   const now = JSON.stringify(state.status.last_clip);
   if (clip !== undefined && now !== clip && state.status.last_clip) {
     const { Ok: path, Err: e } = state.status.last_clip;
-    path ? toast(tr("app.clip_saved", "Clip saved"), path) : toast(tr("app.clip_not_saved", "Clip not saved"), e, true);
-    moments.show();
+    if (!justVideo || path !== result.result.Ok) {
+      path ? toast(tr("app.clip_saved", "Clip saved"), path) : toast(tr("app.clip_not_saved", "Clip not saved"), e, true);
+      moments.show();
+    }
   }
   clip = now;
 });

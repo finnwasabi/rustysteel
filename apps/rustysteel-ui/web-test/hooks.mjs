@@ -1,6 +1,6 @@
 // Gives the real sonar.js the stubbed host in place of the modules next to it.
 const STUBS = /^\.\/(ui|presets|settings|setup|fit|voice|changer|meter|icons)\.js$/;
-const SONAR = /\/web\/(sonar|setup|capture-controls|capture-devices|settings|changer)\.js(\?.*)?$/;
+const SONAR = /\/web\/(sonar|setup|capture-controls|capture-devices|monitor-previews|settings|changer)\.js(\?.*)?$/;
 const SETTINGS = /\/web\/settings\.js(\?.*)?$/;
 const RECORDING = /\/web\/(recording|i18n)\.js$/;
 export function resolve(specifier, context, nextResolve) {

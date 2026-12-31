@@ -43,6 +43,7 @@ const RESTART: usize = 2;
 const AUTOSTART: usize = 3;
 const QUIT: usize = 4;
 const UPDATE: usize = 5;
+const STOP_SCREEN: usize = 6;
 
 /// Hotkey numbers are the channel times 3, plus one of these.
 const UP: usize = 0;
@@ -171,6 +172,28 @@ pub fn tell_clip(result: &std::result::Result<String, String>, look: &General, v
     chime::play(result.is_ok(), volume);
 }
 
+pub fn tell_screen_recording(result: &rustysteel_common::ipc::ScreenRecordingResult, look: &General, volume: f32) {
+    let note = match (&result.result, &result.interrupted) {
+        (Ok(_), Some(why)) => Note::Clip {
+            title: locale::message(look, "native.screen_recording.partial", "Partial video saved", &[]),
+            detail: why.clone(),
+            good: false,
+        },
+        (Ok(path), None) => Note::Clip {
+            title: locale::message(look, "native.screen_recording.saved", "Screen recording saved", &[]),
+            detail: std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            good: true,
+        },
+        (Err(e), _) => Note::Clip {
+            title: locale::message(look, "native.screen_recording.not_saved", "Screen recording not saved", &[]),
+            detail: e.clone(),
+            good: false,
+        },
+    };
+    overlay::show(note, look);
+    chime::play(result.result.is_ok() && result.interrupted.is_none(), volume);
+}
+
 pub fn run(app: &Arc<App>) -> Result<()> {
     // SAFETY: plain window setup on this thread. The class name and the window procedure are static.
     unsafe {
@@ -277,6 +300,41 @@ fn put_icon(when: impl Fn(&State) -> bool) {
     });
 }
 
+/// Reuse the existing tray timer; do not start a background scheduler.
+fn screen_tip() {
+    use rustysteel_common::ipc::ScreenRecordingPhase;
+    STATE.with_borrow_mut(|state| {
+        let Some(state) = state else { return };
+        let title = if let Some(session) = state.app.screen_recording_status() {
+            let general = state.app.config().general;
+            match session.phase {
+                ScreenRecordingPhase::Starting => locale::message(&general, "native.screen_recording.starting", "Starting screen recording", &[]),
+                ScreenRecordingPhase::Recording => {
+                    let time = format!("{:02}:{:02}", session.elapsed_seconds / 60, session.elapsed_seconds % 60);
+                    locale::message(
+                        &general,
+                        "native.screen_recording.active",
+                        "Recording screen · {time}",
+                        &[("time", &time)],
+                    )
+                }
+                ScreenRecordingPhase::Saving => locale::message(&general, "native.screen_recording.saving", "Saving screen recording", &[]),
+            }
+        } else {
+            "RustySteel".to_owned()
+        };
+        let mut tip = [0u16; 128];
+        for (to, from) in tip[..127].iter_mut().zip(title.encode_utf16()) {
+            *to = from;
+        }
+        if state.icon.szTip != tip {
+            state.icon.szTip = tip;
+            // SAFETY: the tray icon is owned by the message thread.
+            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &state.icon) };
+        }
+    });
+}
+
 extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let find = |f: &dyn Fn(&State) -> Option<Arc<App>>| STATE.with_borrow(|s| s.as_ref().and_then(f));
     match msg {
@@ -320,6 +378,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
         WM_TIMER => {
             hotkeys(hwnd);
+            screen_tip();
             put_icon(|s| !s.shown);
             if let Some(app) = find(&|s| Some(s.app.clone())) {
                 app.save_volume(false);
@@ -336,6 +395,21 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 app.set_away(away);
             }
             LRESULT(0)
+        }
+        // Locking the desktop is an explicit privacy boundary for a full recording.
+        WM_WTSSESSION_CHANGE if wp.0 as u32 == WTS_SESSION_LOCK => {
+            if let Some(app) = find(&|s| Some(s.app.clone())) {
+                app.cancel_screen_recording();
+            }
+            LRESULT(0)
+        }
+        // Sleep is a privacy boundary, even for a short suspend that would not
+        // otherwise create a noticeable gap in encoded packet timestamps.
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_APMSUSPEND => {
+            if let Some(app) = find(&|s| Some(s.app.clone())) {
+                app.cancel_screen_recording();
+            }
+            LRESULT(1)
         }
         // Signing out or shutting down: the process ends as soon as this returns. The effect must not stay off, because the
         // next start of Windows may be without this program.
@@ -519,6 +593,21 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
             &HSTRING::from(locale::message(&general, "native.tray.open", "Open RustySteel", &[])),
         );
         let _ = SetMenuDefaultItem(m, OPEN as u32, 0);
+        if let Some(session) = app.screen_recording_status() {
+            let saving = session.phase == rustysteel_common::ipc::ScreenRecordingPhase::Saving;
+            let (flags, label) = if saving {
+                (
+                    MF_STRING | MF_GRAYED,
+                    locale::message(&general, "native.screen_recording.saving", "Saving screen recording", &[]),
+                )
+            } else {
+                (
+                    MF_STRING,
+                    locale::message(&general, "native.screen_recording.stop_save", "Stop & Save screen recording", &[]),
+                )
+            };
+            let _ = AppendMenuW(m, flags, STOP_SCREEN, &HSTRING::from(label));
+        }
         if let Some(v) = &offered {
             let _ = AppendMenuW(
                 m,
@@ -578,6 +667,11 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
                 Ok(())
             }) {
                 log!("settings not saved: {e}");
+            }
+        }
+        STOP_SCREEN => {
+            if let Err(e) = app.set_screen_recording(false) {
+                log!("could not stop screen recording: {e}");
             }
         }
         QUIT => app.quit(true),

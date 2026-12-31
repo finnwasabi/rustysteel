@@ -2,7 +2,7 @@
 //! The bytes lie one after the other in large pieces of memory, because thousands of small ones leave holes between them.
 //! A piece goes back to Windows as soon as nothing in it is needed.
 use rustysteel_media::mf::Packet;
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, fmt, sync::Arc};
 
 /// More missing than this is no hiccup. A busy graphics card or a capture that starts can take three seconds, and that is no
 /// reason to forget the last minute.
@@ -88,6 +88,59 @@ impl From<Packet> for Kept {
     }
 }
 
+/// Why a cursor cannot go on
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadError {
+    /// Packets were dropped before they were read
+    Overrun,
+    /// Time went backward or jumped too far ahead
+    Discontinuity,
+    /// A single packet is larger than the byte limit
+    PacketTooLarge,
+    /// The cursor is ahead of everything this ring ever held
+    InvalidCursor,
+    /// A limit of zero
+    InvalidLimit,
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Overrun => "packets were dropped before they were read",
+            Self::Discontinuity => "the packet times are not continuous",
+            Self::PacketTooLarge => "a packet is larger than the byte limit",
+            Self::InvalidCursor => "the cursor does not belong to this ring",
+            Self::InvalidLimit => "the packet and byte limits must not be zero",
+        })
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+/// A place in a ring for a reader that takes every packet once. The ring knows nothing of it and drops packets as always.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    /// Sequence number of the next packet to look at
+    next: u64,
+    start: i64,
+    /// A key packet must come first and has not come yet
+    key: bool,
+    last_time: Option<i64>,
+    last_end: Option<i64>,
+}
+
+impl Cursor {
+    /// Whether the packet comes before the first one that is wanted
+    fn skips(&self, p: &Spot) -> bool {
+        (self.last_time.is_none() && p.time < self.start) || (self.key && !p.key)
+    }
+
+    /// Whether the packet does not follow on the last one that was read
+    fn breaks(&self, p: &Spot) -> bool {
+        self.last_time.is_some_and(|time| p.time < time) || self.last_end.is_some_and(|end| p.time.saturating_sub(end) > GAP)
+    }
+}
+
 /// Every audio packet is a key packet, so one rule fits both kinds of track.
 pub struct Ring {
     packets: VecDeque<Spot>,
@@ -96,6 +149,10 @@ pub struct Ring {
     gone: usize,
     size: usize,
     keep: i64,
+    /// Sequence number of the packet in front, which is also how many are gone
+    first_sequence: u64,
+    /// Sequence number the next packet gets
+    next_sequence: u64,
 }
 
 impl Ring {
@@ -106,6 +163,8 @@ impl Ring {
             gone: 0,
             size,
             keep,
+            first_sequence: 0,
+            next_sequence: 0,
         }
     }
 
@@ -119,15 +178,18 @@ impl Ring {
         // The PC was asleep. A clip across that would stand still for hours.
         if self.end().is_some_and(|end| p.time - end > GAP) {
             self.packets.clear();
+            self.first_sequence = self.next_sequence;
         }
         let oldest = p.end() - self.keep;
         let spot = self.store(p);
         self.packets.push_back(spot);
+        self.next_sequence += 1;
         while let Some(k) = self.packets.iter().skip(1).position(|p| p.key).map(|i| i + 1) {
             if self.packets[k].time > oldest {
                 break;
             }
             self.packets.drain(..k);
+            self.first_sequence += k as u64;
         }
         while self.gone < self.packets[0].piece {
             self.pieces.pop_front();
@@ -159,6 +221,13 @@ impl Ring {
         self.packets.back().map(Spot::end)
     }
 
+    fn kept(&self, p: &Spot) -> Kept {
+        Kept {
+            piece: self.pieces[p.piece - self.gone].clone(),
+            spot: *p,
+        }
+    }
+
     /// From the last key packet at or before `start`, or from the first key packet there is.
     pub fn since(&self, start: i64) -> Vec<Kept> {
         let i = self
@@ -166,11 +235,72 @@ impl Ring {
             .iter()
             .rposition(|p| p.key && p.time <= start)
             .or_else(|| self.packets.iter().position(|p| p.key));
-        let kept = |p: &Spot| Kept {
-            piece: self.pieces[p.piece - self.gone].clone(),
-            spot: *p,
-        };
-        i.map(|i| self.packets.iter().skip(i).map(kept).collect()).unwrap_or_default()
+        i.map(|i| self.packets.iter().skip(i).map(|p| self.kept(p)).collect()).unwrap_or_default()
+    }
+
+    /// A cursor at the first packet at or after `start`, which may be still to come. With `key` that is the first key packet
+    /// there, never the one before. Fails if packets from `start` on may be gone already.
+    pub fn cursor(&self, start: i64, key: bool) -> Result<Cursor, ReadError> {
+        if self.first_sequence > 0 && self.packets.front().is_some_and(|p| p.time > start) {
+            return Err(ReadError::Overrun);
+        }
+        let next = self
+            .packets
+            .iter()
+            .position(|p| p.time >= start && (p.key || !key))
+            .map_or(self.next_sequence, |i| self.first_sequence + i as u64);
+        Ok(Cursor {
+            next,
+            start,
+            key,
+            last_time: None,
+            last_end: None,
+        })
+    }
+
+    /// The packets the cursor has not seen yet. Looks at no more than `max_packets`, skipped ones among them, and returns no
+    /// more than `max_bytes`, so an empty result can also mean that all of them were skipped.
+    /// Good packets in front of a bad one are returned first, and the next call reports the error. An error leaves the cursor
+    /// where it was.
+    pub fn after(&self, cursor: &mut Cursor, max_packets: usize, max_bytes: usize) -> Result<Vec<Kept>, ReadError> {
+        if max_packets == 0 || max_bytes == 0 {
+            return Err(ReadError::InvalidLimit);
+        }
+        if cursor.next > self.next_sequence {
+            return Err(ReadError::InvalidCursor);
+        }
+        if cursor.next < self.first_sequence {
+            return Err(ReadError::Overrun);
+        }
+        let from = (cursor.next - self.first_sequence) as usize;
+        let (mut now, mut room, mut packets) = (*cursor, max_bytes, Vec::new());
+        for p in self.packets.range(from..).take(max_packets) {
+            if now.skips(p) {
+                now.next += 1;
+                continue;
+            }
+            let error = if now.breaks(p) {
+                Some(ReadError::Discontinuity)
+            } else if p.len > max_bytes {
+                Some(ReadError::PacketTooLarge)
+            } else {
+                None
+            };
+            match error {
+                Some(e) if packets.is_empty() => return Err(e),
+                Some(_) => break,
+                None if p.len > room => break,
+                None => {}
+            }
+            room -= p.len;
+            packets.push(self.kept(p));
+            now.next += 1;
+            now.key = false;
+            now.last_time = Some(p.time);
+            now.last_end = Some(p.end());
+        }
+        *cursor = now;
+        Ok(packets)
     }
 
     #[cfg(test)]
@@ -190,6 +320,19 @@ mod tests {
             duration: 1,
             key,
         }
+    }
+
+    fn sized(time: i64, len: usize) -> Packet {
+        Packet {
+            data: vec![time as u8; len].into(),
+            time,
+            duration: 1,
+            key: true,
+        }
+    }
+
+    fn times(packets: &[Kept]) -> Vec<i64> {
+        packets.iter().map(Kept::time).collect()
     }
 
     #[test]
@@ -292,5 +435,213 @@ mod tests {
             assert_eq!(r.gone, r.packets[0].piece);
         }
         assert!(r.pieces.iter().map(|b| b.capacity()).sum::<usize>() < 54 * 100);
+    }
+
+    #[test]
+    fn sequence_numbers_follow_every_way_a_packet_goes() {
+        let mut r = Ring::new(10, 64);
+        for t in (0..40).chain(2 * GAP..2 * GAP + 40) {
+            r.push(&p(t, t % 5 == 0));
+            assert_eq!(r.next_sequence - r.first_sequence, r.packets.len() as u64);
+        }
+        assert_eq!(r.next_sequence, 80);
+    }
+
+    #[test]
+    fn packets_at_the_same_time_are_each_read_once() {
+        let mut r = Ring::new(100, 64);
+        let same = |byte: u8| Packet {
+            data: [byte; 4].into(),
+            time: 5,
+            duration: 1,
+            key: true,
+        };
+        r.push(&same(1));
+        r.push(&same(2));
+        let mut c = r.cursor(5, true).unwrap();
+        let first = r.after(&mut c, 10, 100).unwrap();
+        assert_eq!(first.iter().map(Kept::data).collect::<Vec<_>>(), [[1; 4], [2; 4]]);
+        assert!(r.after(&mut c, 10, 100).unwrap().is_empty());
+        r.push(&same(3));
+        let second = r.after(&mut c, 10, 100).unwrap();
+        assert_eq!(second.iter().map(Kept::data).collect::<Vec<_>>(), [[3; 4]]);
+        assert!(r.after(&mut c, 10, 100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bounded_reads_follow_one_another_while_the_ring_rolls() {
+        let mut r = Ring::new(10, 64);
+        let mut c = r.cursor(0, true).unwrap();
+        let mut read = vec![];
+        for t in 0..100 {
+            r.push(&p(t, t % 5 == 0));
+            if t % 3 == 2 {
+                loop {
+                    let packets = r.after(&mut c, 2, 100).unwrap();
+                    assert!(packets.len() <= 2);
+                    if packets.is_empty() {
+                        break;
+                    }
+                    assert!(packets.iter().all(|k| k.data() == [k.time() as u8; 4]));
+                    read.extend(times(&packets));
+                }
+            }
+        }
+        assert_eq!(read, (0..99).collect::<Vec<_>>());
+        assert!(r.first_sequence > 0);
+    }
+
+    #[test]
+    fn a_cursor_starts_at_or_after_the_start() {
+        let mut r = Ring::new(100, 64);
+        for t in 0..20 {
+            r.push(&p(t, t % 5 == 0));
+        }
+        for (start, key, first) in [(12, true, 15), (15, true, 15), (12, false, 12), (-5, true, 0)] {
+            let mut c = r.cursor(start, key).unwrap();
+            assert_eq!(times(&r.after(&mut c, 1, 100).unwrap()), [first]);
+        }
+        // Only the first packet has to be a key packet
+        let mut c = r.cursor(12, true).unwrap();
+        assert_eq!(times(&r.after(&mut c, 100, 1000).unwrap()), (15..20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_cursor_waits_for_its_start_and_its_key() {
+        let mut r = Ring::new(100, 64);
+        r.push(&p(0, true));
+        let mut c = r.cursor(3, true).unwrap();
+        let mut any = r.cursor(3, false).unwrap();
+        for (t, k) in [(1, false), (2, true), (3, false), (4, false), (5, true), (6, false)] {
+            r.push(&p(t, k));
+        }
+        assert_eq!(times(&r.after(&mut c, 100, 1000).unwrap()), [5, 6]);
+        assert_eq!(times(&r.after(&mut any, 100, 1000).unwrap()), [3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn skipped_packets_count() {
+        let mut r = Ring::new(100, 64);
+        let mut c = r.cursor(0, true).unwrap();
+        for t in 0..7 {
+            r.push(&p(t, t == 5));
+        }
+        assert!(r.after(&mut c, 3, 100).unwrap().is_empty());
+        assert_eq!(c.next, 3);
+        assert_eq!(times(&r.after(&mut c, 3, 100).unwrap()), [5]);
+        assert_eq!(times(&r.after(&mut c, 3, 100).unwrap()), [6]);
+    }
+
+    #[test]
+    fn a_packet_that_does_not_fit_waits_for_the_next_read() {
+        let mut r = Ring::new(100, 64);
+        for (t, len) in [(0, 4), (1, 4), (2, 6), (3, 0), (4, 10)] {
+            r.push(&sized(t, len));
+        }
+        let mut c = r.cursor(0, true).unwrap();
+        assert_eq!(times(&r.after(&mut c, 100, 10).unwrap()), [0, 1]);
+        assert_eq!(times(&r.after(&mut c, 100, 10).unwrap()), [2, 3]);
+        assert_eq!(times(&r.after(&mut c, 100, 10).unwrap()), [4]);
+        assert!(r.after(&mut c, 100, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_packet_over_the_limit_is_an_error_and_stays_unread() {
+        let mut r = Ring::new(100, 64);
+        r.push(&sized(0, 4));
+        r.push(&sized(1, 11));
+        let mut c = r.cursor(0, true).unwrap();
+        assert_eq!(times(&r.after(&mut c, 100, 10).unwrap()), [0]);
+        let before = c;
+        assert_eq!(r.after(&mut c, 100, 10).err(), Some(ReadError::PacketTooLarge));
+        assert_eq!(c, before);
+        assert_eq!(times(&r.after(&mut c, 100, 11).unwrap()), [1]);
+    }
+
+    #[test]
+    fn wrong_limits_and_cursors_are_refused() {
+        let mut r = Ring::new(100, 64);
+        r.push(&p(0, true));
+        let mut c = r.cursor(0, true).unwrap();
+        let before = c;
+        assert_eq!(r.after(&mut c, 0, 10).err(), Some(ReadError::InvalidLimit));
+        assert_eq!(r.after(&mut c, 10, 0).err(), Some(ReadError::InvalidLimit));
+        assert_eq!(c, before);
+        r.after(&mut c, 10, 10).unwrap();
+        let other = Ring::new(100, 64);
+        assert_eq!(other.after(&mut c, 10, 10).err(), Some(ReadError::InvalidCursor));
+    }
+
+    #[test]
+    fn dropped_packets_are_never_passed_over_in_silence() {
+        let mut r = Ring::new(3, 64);
+        let mut c = r.cursor(0, true).unwrap();
+        for t in 0..10 {
+            r.push(&p(t, true));
+        }
+        let before = c;
+        assert_eq!(r.after(&mut c, 100, 1000).err(), Some(ReadError::Overrun));
+        assert_eq!(c, before);
+        assert_eq!(r.times(), [7, 8, 9]);
+        assert_eq!(r.cursor(6, true), Err(ReadError::Overrun));
+        let mut c = r.cursor(7, true).unwrap();
+        assert_eq!(times(&r.after(&mut c, 100, 1000).unwrap()), [7, 8, 9]);
+    }
+
+    #[test]
+    fn a_long_gap_ends_a_read_even_with_nothing_unread() {
+        let mut r = Ring::new(100 * GAP, 64);
+        r.push(&p(0, true));
+        let mut behind = r.cursor(0, true).unwrap();
+        let mut c = behind;
+        assert_eq!(times(&r.after(&mut c, 100, 1000).unwrap()), [0]);
+        r.push(&p(GAP + 2, true));
+        assert_eq!(r.times(), [GAP + 2]);
+        let before = c;
+        assert_eq!(r.after(&mut c, 100, 1000).err(), Some(ReadError::Discontinuity));
+        assert_eq!(c, before);
+        assert_eq!(r.after(&mut behind, 100, 1000).err(), Some(ReadError::Overrun));
+    }
+
+    #[test]
+    fn a_gap_that_the_ring_keeps_is_no_break() {
+        let mut r = Ring::new(100 * GAP, 64);
+        r.push(&p(0, true));
+        r.push(&p(GAP + 1, true));
+        let mut c = r.cursor(0, true).unwrap();
+        assert_eq!(times(&r.after(&mut c, 100, 1000).unwrap()), [0, GAP + 1]);
+    }
+
+    #[test]
+    fn time_that_goes_backward_ends_a_read() {
+        let mut r = Ring::new(100, 64);
+        for t in [5, 6, 4] {
+            r.push(&p(t, true));
+        }
+        let mut c = r.cursor(5, true).unwrap();
+        assert_eq!(times(&r.after(&mut c, 100, 1000).unwrap()), [5, 6]);
+        let before = c;
+        assert_eq!(r.after(&mut c, 100, 1000).err(), Some(ReadError::Discontinuity));
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn reading_changes_nothing_for_a_clip() {
+        let mut read = Ring::new(10, 64);
+        let mut plain = Ring::new(10, 64);
+        let mut c = read.cursor(0, true).unwrap();
+        let clip = |r: &Ring, start| {
+            let packets = r.since(start);
+            packets.iter().map(|k| (k.time(), k.key(), k.data().to_vec())).collect::<Vec<_>>()
+        };
+        for t in 0..50 {
+            read.push(&p(t, t % 5 == 0));
+            plain.push(&p(t, t % 5 == 0));
+            assert_eq!(times(&read.after(&mut c, 10, 100).unwrap()), [t]);
+            assert_eq!(read.times(), plain.times());
+            for start in [0, t - 7, t] {
+                assert_eq!(clip(&read, start), clip(&plain, start));
+            }
+        }
     }
 }
