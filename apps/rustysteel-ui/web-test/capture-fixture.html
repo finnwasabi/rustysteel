@@ -1,0 +1,29 @@
+<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><link rel="stylesheet" href="../web/style.css"><style>
+*, *::before, *::after { animation: none !important; transition: none !important; }
+body{display:block;padding:24px;background:var(--ground)} #moments{padding:0;display:block}.fixture-header{display:flex;justify-content:space-between;align-items:center;padding:0 0 14px;border-bottom:1px solid var(--line);margin-bottom:12px}.fixture-header h1{font-size:20px}.fixture-badge{font-size:11px;color:var(--dim)}#anchor{display:flex;justify-content:flex-end}.pop.wide.capture-picker{max-height:calc(100vh - 106px)}#toasts{display:none}
+</style></head><body><section id="moments"><div class="fixture-header"><h1>Moments</h1><span class="fixture-badge">Synthetic fixture</span></div><div id="anchor"></div></section><div id="toasts" popover></div><script type="module">
+const params=new URLSearchParams(location.search), active=params.get('active')==='1';
+document.documentElement.dataset.theme=params.get('theme')||'dark';
+const canvas=document.createElement('canvas'); canvas.width=240; canvas.height=135;
+const ctx=canvas.getContext('2d');
+const gradient=ctx.createLinearGradient(0,0,240,135); gradient.addColorStop(0,'#27475b'); gradient.addColorStop(1,'#17242d');
+ctx.fillStyle=gradient;ctx.fillRect(0,0,240,135);
+ctx.fillStyle='#101924';ctx.fillRect(14,14,152,103);ctx.fillStyle='#263a4d';ctx.fillRect(14,14,152,12);
+ctx.fillStyle='#577891';ctx.fillRect(20,32,42,76);ctx.fillStyle='#314b61';ctx.fillRect(67,32,89,14);ctx.fillRect(67,51,89,57);
+ctx.fillStyle='#112334';ctx.fillRect(175,39,50,78);ctx.fillStyle='#476577';ctx.fillRect(180,45,40,6);ctx.fillRect(180,57,34,4);ctx.fillRect(180,67,40,4);ctx.fillRect(180,77,27,4);
+ctx.fillStyle='#90b4c6';ctx.fillRect(85,11,70,3);ctx.fillStyle='#0c1721';ctx.fillRect(0,125,240,10);ctx.fillStyle='#9db3be';for(let i=0;i<7;i++)ctx.fillRect(99+i*7,128,4,4);
+const pixels=ctx.getImageData(0,0,240,135).data, len=54+240*135*4, buf=new Uint8Array(4+len), dv=new DataView(buf.buffer);
+dv.setUint32(0,len,true); buf[4]=66;buf[5]=77;dv.setUint32(6,len,true);dv.setUint32(14,54,true);dv.setUint32(18,40,true);dv.setInt32(22,240,true);dv.setInt32(26,-135,true);dv.setUint16(30,1,true);dv.setUint16(32,32,true);dv.setUint32(38,240*135*4,true);
+for(let i=0;i<pixels.length;i+=4){buf[58+i]=pixels[i+2];buf[59+i]=pixels[i+1];buf[60+i]=pixels[i];buf[61+i]=255;}
+const {chooseLanguage}=await import('../web/i18n.js'); chooseLanguage(await (await fetch('../web/locales.json')).json(),params.get('lang')||'en');
+const {state}=await import('../web/ui.js');
+state.config={capture:{enabled:true,games:true,desktop:false,screen:'DISPLAY2',microphone:true,microphone_device:'USBMIC',clip_seconds:60,save_hotkey:'Alt+S'}};
+state.status={game:'VALORANT',clip_mic_available:true,...active?{screen_recording:{phase:'recording',generation:1,elapsed_seconds:35}}:{}};
+let store=structuredClone(state.config), previews=[]; window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='screens')return [['DISPLAY1',1920,1080,true],['DISPLAY2',2560,1440,false]];
+if(command==='monitor_previews'){previews.push(...args.ids);document.body.dataset.previewIds=previews.join(',');return buf;}if(command==='cancel_monitor_previews')return;if(command==='ask'){let r=args.request;if(r.type==='clip_inputs')return {inputs:[['USBMIC','HyperX SoloCast 2']]};if(r.type==='get_config')return {config:structuredClone(store),revision:1};if(r.type==='set_config'){store=structuredClone(r.config);return {type:'ok'};}if(r.type==='status')return {status:state.status};}throw Error('Synthetic fixture only: '+command);}}};
+const {captureStatusButton}=await import('../web/capture-controls.js'); const button=captureStatusButton();document.getElementById('anchor').append(button);button.click();
+if(params.get('switch')==='1'){
+ setTimeout(()=>{const select=document.querySelector('.capture-picker select');select.value='DISPLAY1';select.dispatchEvent(new Event('change'));setTimeout(()=>document.querySelector('dialog[open] button.main')?.click(),50);},50);
+ setTimeout(()=>{document.body.dataset.savedScreen=store.capture.screen;document.body.dataset.openPreview=String(!!document.querySelector('.capture-picker:popover-open img'));},500);
+}
+</script></body></html>

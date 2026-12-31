@@ -62,7 +62,7 @@ export async function setCaptureDevice(kind, value, close = () => {}) {
   // an apparently idle recorder may have gained a buffer before this edit
   // commits. Confirm all actual source changes, never an unchanged choice.
   const detail = kind === 'screen'
-    ? tr("capture-devices.screen_change_temporary", "If capture is active, changing the screen discards any unsaved buffer and ends temporary desktop capture. Saved clips are kept.")
+    ? tr("capture-devices.screen_change_buffer", "If capture is active, changing the screen clears the unsaved clip buffer. Saved clips are kept.")
     : tr("capture-devices.change_buffer", "If capture is active, changing the microphone restarts it and discards any unsaved buffer. Saved clips are kept.");
   const warning = state.status.screen_recording ? detail + ' ' + tr("screen-recording.source_change", "The current screen video will stop and save the recorded portion.") : detail;
   if (!await question({ title: tr("capture-devices.change_source_title", "Change capture source?"), detail: warning, action: tr("capture-devices.change_source_action", "Change source") })) return false;
