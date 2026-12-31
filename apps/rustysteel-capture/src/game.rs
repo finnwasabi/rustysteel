@@ -122,14 +122,20 @@ impl<T> Focus<T> {
     }
 }
 
-fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> Focus<Game> {
+/// The client area of a window that is there to be seen.
+fn shown(window: HWND) -> Option<RECT> {
     let mut r = RECT::default();
-    let mut pid = 0;
     // SAFETY: a stale window handle only makes these calls fail.
+    unsafe { (IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && GetClientRect(window, &mut r).is_ok()).then_some(r) }
+}
+
+fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> Focus<Game> {
+    let Some(r) = shown(window) else {
+        return Focus::Other;
+    };
+    let mut pid = 0;
+    // SAFETY: a stale window handle only makes this call fail.
     unsafe {
-        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetClientRect(window, &mut r).is_err() {
-            return Focus::Other;
-        }
         GetWindowThreadProcessId(window, Some(&mut pid));
     }
     let Some(path) = process_path(pid).filter(|_| pid != 0) else {
@@ -300,7 +306,7 @@ pub fn fills_screen(game: &Game, screen: HMONITOR) -> bool {
 }
 
 /// Screen capture is guarded on each frame. A process path is read only when
-/// the foreground HWND changes, not at capture FPS. Screen capture still
+/// the foreground HWND changes or is shown again, not at capture FPS. Screen capture still
 /// covers all visible content; exclusions deliberately concern foreground.
 pub struct ScreenGuard(Option<HWND>, bool);
 
@@ -309,7 +315,13 @@ impl ScreenGuard {
         Self(None, false)
     }
 
-    fn cached(&mut self, window: HWND, classify: impl FnOnce() -> bool) -> bool {
+    /// A window that is not shown blocks nothing, as in `check`. That is never remembered as the answer for its program, because
+    /// the same window can be shown a moment later.
+    fn cached(&mut self, window: HWND, shown: bool, classify: impl FnOnce() -> bool) -> bool {
+        if !shown {
+            *self = Self::new();
+            return false;
+        }
         if self.0 != Some(window) {
             self.0 = Some(window);
             self.1 = classify();
@@ -322,7 +334,11 @@ impl ScreenGuard {
     pub fn blocked(&mut self, cfg: &Capture, profiles: &[Profile]) -> bool {
         // SAFETY: no preconditions; stale handles fail below.
         let window = unsafe { GetForegroundWindow() };
-        self.cached(window, || {
+        // A cached allowed foreground stays allowed even if hidden, whereas a
+        // hidden window is never cached. No extra Win32 geometry checks at FPS
+        // for a stable allowed foreground; a blocked frame ends capture.
+        let visible = self.0 == Some(window) && !self.1 || shown(window).is_some();
+        self.cached(window, visible, || {
             let mut pid = 0;
             // SAFETY: output is initialized and stale window simply fails.
             unsafe {
@@ -373,11 +389,28 @@ mod tests {
         let (mut a, mut b) = (0u8, 0u8);
         let desktop = HWND((&raw mut a).cast());
         let game = HWND((&raw mut b).cast());
-        assert!(!guard.cached(desktop, || false));
-        assert!(!guard.cached(desktop, || panic!("no process lookup on repeated frames")));
-        assert!(guard.cached(game, || true));
-        assert!(guard.cached(game, || panic!("no repeated lookup")));
-        assert!(!guard.cached(desktop, || false));
+        assert!(!guard.cached(desktop, true, || false));
+        assert!(!guard.cached(desktop, true, || panic!("no process lookup on repeated frames")));
+        assert!(guard.cached(game, true, || true));
+        assert!(guard.cached(game, true, || panic!("no repeated lookup")));
+        assert!(!guard.cached(desktop, true, || false));
+    }
+
+    #[test]
+    fn screen_guard_ignores_a_window_only_while_it_is_not_shown() {
+        let mut guard = ScreenGuard::new();
+        let mut a = 0u8;
+        let game = HWND((&raw mut a).cast());
+        // In front before it is visible: no lookup, and no answer that would stay when it appears.
+        assert!(!guard.cached(game, false, || panic!("no lookup for a hidden window")));
+        assert!(!guard.cached(game, false, || panic!("no lookup for a hidden window")));
+        assert!(guard.cached(game, true, || true));
+        assert!(guard.cached(game, true, || panic!("no repeated lookup")));
+        // Minimized and restored
+        assert!(!guard.cached(game, false, || panic!("no lookup for a minimized window")));
+        assert!(guard.cached(game, true, || true));
+        assert!(shown(HWND::default()).is_none());
+        assert!(ScreenGuard::new().0.is_none());
     }
 
     #[test]

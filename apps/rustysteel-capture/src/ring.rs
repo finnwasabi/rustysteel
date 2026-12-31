@@ -259,6 +259,7 @@ impl Ring {
             self.packets.clear();
             self.bytes = 0;
             self.first_sequence = self.next_sequence;
+            self.keyless_since = None;
         }
         let oldest = p.end() - self.keep;
         let spot = self.store(p);
@@ -278,18 +279,19 @@ impl Ring {
         if p.time < 0 || (p.key && p.data.is_empty()) || !(0..=GAP).contains(&p.duration) || p.time.checked_add(p.duration).is_none() {
             return Err(PictureError::Malformed);
         }
-        if !p.key
-            && (self.keyless >= budget.keyless()
-                || self
-                    .keyless_since
-                    .is_some_and(|start| p.time.saturating_sub(start) > KEYLESS as i64 * crate::clock::SECOND))
-        {
+        let gap = self.gap(p);
+        // Time that the PC was asleep is not held against the encoder. The count goes on, so gaps do not hide a storm.
+        let too_old = !gap
+            && self
+                .keyless_since
+                .is_some_and(|start| p.time.saturating_sub(start) > KEYLESS as i64 * crate::clock::SECOND);
+        if !p.key && (self.keyless >= budget.keyless() || too_old) {
             return Err(PictureError::NoKey);
         }
         // Asked for each time, because `keep` changes with the rules for automatic clips.
         let (most, most_bytes) = budget.most(self.keep);
         let len = p.data.len();
-        if self.gap(p) {
+        if gap {
             // Nothing of the old will be left, so only the packet itself counts.
             if self.size.max(len) > most_bytes {
                 return Err(PictureError::OverBudget);
@@ -300,6 +302,8 @@ impl Ring {
             self.gone += self.pieces.len();
             self.pieces.clear();
             self.allocated = 0;
+            // `push` finds no gap any more, so the new timeline starts here.
+            self.keyless_since = None;
         } else {
             let over = |r: &Self| {
                 r.packets.len() >= most || r.bytes.saturating_add(len) > most_bytes || r.allocated.saturating_add(r.new_piece(len)) > most_bytes
@@ -414,7 +418,33 @@ impl Ring {
     /// more than `max_bytes`, so an empty result can also mean that all of them were skipped.
     /// Good packets in front of a bad one are returned first, and the next call reports the error. An error leaves the cursor
     /// where it was.
+    /// Nothing is copied, so whoever holds on to the newest packet keeps the last piece closed. A reader that does so all the
+    /// time needs `after_owned`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn after(&self, cursor: &mut Cursor, max_packets: usize, max_bytes: usize) -> Result<Vec<Kept>, ReadError> {
+        let spots = self.unread(cursor, max_packets, max_bytes)?;
+        Ok(spots.iter().map(|p| self.kept(p)).collect())
+    }
+
+    /// Like `after`, but the packets are copied into one piece of their own. The ring's pieces are never shared, so the reader
+    /// can hold on to a packet while the ring goes on filling its last piece.
+    pub fn after_owned(&self, cursor: &mut Cursor, max_packets: usize, max_bytes: usize) -> Result<Vec<Kept>, ReadError> {
+        let mut spots = self.unread(cursor, max_packets, max_bytes)?;
+        if spots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut batch = Vec::with_capacity(spots.iter().map(|p| p.len).sum());
+        for p in &mut spots {
+            let at = batch.len();
+            batch.extend_from_slice(&self.pieces[p.piece - self.gone][p.at..][..p.len]);
+            (p.piece, p.at) = (0, at);
+        }
+        let piece = Arc::new(batch);
+        Ok(spots.into_iter().map(|spot| Kept { piece: piece.clone(), spot }).collect())
+    }
+
+    /// The bounded read behind `after` and `after_owned`
+    fn unread(&self, cursor: &mut Cursor, max_packets: usize, max_bytes: usize) -> Result<Vec<Spot>, ReadError> {
         if max_packets == 0 || max_bytes == 0 {
             return Err(ReadError::InvalidLimit);
         }
@@ -445,7 +475,7 @@ impl Ring {
                 None => {}
             }
             room -= p.len;
-            packets.push(self.kept(p));
+            packets.push(*p);
             now.next += 1;
             now.key = false;
             now.last_time = Some(p.time);
@@ -459,11 +489,27 @@ impl Ring {
     fn times(&self) -> Vec<i64> {
         self.packets.iter().map(|p| p.time).collect()
     }
+
+    /// Actual bytes of all pieces
+    #[cfg(test)]
+    pub fn allocated(&self) -> usize {
+        self.allocated
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Length of picture `n` at this bitrate, with a key picture every second that is eight times the mean
+    pub fn realistic(kbps: usize, fps: usize, n: usize) -> usize {
+        let mean = kbps * 125 / fps;
+        if n.is_multiple_of(fps) {
+            8 * mean
+        } else {
+            mean * (fps - 8) / (fps - 1)
+        }
+    }
 
     fn p(time: i64, key: bool) -> Packet {
         Packet {
@@ -544,15 +590,148 @@ mod tests {
         }
     }
 
+    /// The manual recording always holds the newest picture, because its length is only known when the next one is there.
+    #[test]
+    fn a_reader_that_holds_the_newest_picture_does_not_use_up_the_budget() {
+        let (kbps, fps, seconds) = (20_000, 60, 13);
+        let budget = Budget::new(kbps, fps as u32);
+        let keep = 5 * SECOND;
+        let cap = budget.most(keep).1;
+        let at = |n: i64| n * SECOND / fps;
+        let record = |owned: bool| -> Result<usize, (i64, PictureError)> {
+            let mut r = Ring::new(keep, PICTURE);
+            let mut c = r.cursor(0, true).unwrap();
+            let mut held: Option<Kept> = None;
+            let mut peak = 0;
+            for n in 0..seconds * fps {
+                let len = realistic(kbps as usize, fps as usize, n as usize);
+                let p = Packet {
+                    data: vec![n as u8; len].into(),
+                    time: at(n),
+                    duration: at(n + 1) - at(n),
+                    key: n % fps == 0,
+                };
+                r.push_picture(&p, &budget).map_err(|e| (n, e))?;
+                if let Some(before) = &held {
+                    assert_eq!(before.time(), at(n - 1));
+                    assert_eq!(before.data().first(), Some(&((n - 1) as u8)));
+                    assert_eq!(before.data().last(), Some(&((n - 1) as u8)));
+                }
+                assert_eq!(r.allocated, r.pieces.iter().map(|b| b.capacity()).sum::<usize>());
+                peak = peak.max(r.allocated);
+                let read = if owned {
+                    r.after_owned(&mut c, 64, 8 << 20)
+                } else {
+                    r.after(&mut c, 64, 8 << 20)
+                };
+                let mut packets = read.unwrap();
+                assert_eq!(times(&packets), [at(n)]);
+                held = packets.pop();
+            }
+            assert!(r.first_sequence > 0, "the ring has rolled");
+            Ok(peak)
+        };
+        let peak = record(true).unwrap();
+        println!("{seconds} s through a ring of 5 s: {peak} of {cap} bytes allocated");
+        assert!(peak <= cap);
+        // Six seconds of payload are 15 MB. The rest is what is left over at the end of the pieces.
+        assert!(peak < 32 << 20, "{peak}");
+        // Without the copy each picture takes a whole piece, which is what the budget is there to stop.
+        assert_eq!(record(false).unwrap_err().1, PictureError::OverBudget);
+    }
+
+    #[test]
+    fn a_reader_that_holds_its_sound_leaves_the_last_piece_open() {
+        let mut r = Ring::new(5 * SECOND, SOUND);
+        let mut c = r.cursor(0, true).unwrap();
+        let mut held = vec![];
+        for n in 0..600 {
+            r.push(&sized(n * SECOND / 47, 2000));
+            // Every other time the batch before is still being held.
+            if n % 2 == 0 {
+                held = r.after_owned(&mut c, 64, 8 << 20).unwrap();
+            }
+            assert!(!held.is_empty());
+            assert!(r.allocated <= 6 * SOUND, "{}", r.allocated);
+        }
+    }
+
+    #[test]
+    fn owned_reads_follow_the_same_rules_and_share_one_batch() {
+        let mut r = Ring::new(100, 16);
+        // The last one goes back in time.
+        for (t, len) in [(0, 4), (1, 4), (2, 6), (3, 0), (4, 10), (2, 3)] {
+            r.push(&sized(t, len));
+        }
+        let start = r.cursor(0, true).unwrap();
+        let all = |packets: &[Kept]| {
+            let each = packets.iter().map(|k| (k.time(), k.duration(), k.key(), k.data().to_vec()));
+            each.collect::<Vec<_>>()
+        };
+        for (packets, bytes) in [(100, 1000), (2, 1000), (100, 10), (100, 9), (0, 10), (10, 0)] {
+            let (mut a, mut b) = (start, start);
+            let error = loop {
+                let shared = r.after(&mut a, packets, bytes);
+                let owned = r.after_owned(&mut b, packets, bytes);
+                assert_eq!(a, b);
+                match (shared, owned) {
+                    (Ok(shared), Ok(owned)) => {
+                        assert!(!owned.is_empty());
+                        assert_eq!(all(&shared), all(&owned));
+                        drop(shared);
+                        assert!(r.pieces.iter().all(|p| Arc::strong_count(p) == 1));
+                        assert!(owned.iter().all(|k| Arc::ptr_eq(&k.piece, &owned[0].piece)));
+                        assert_eq!(owned[0].piece.len(), owned.iter().map(|k| k.data().len()).sum::<usize>());
+                    }
+                    (Err(shared), Err(owned)) => {
+                        assert_eq!(shared, owned);
+                        break owned;
+                    }
+                    _ => panic!("only one of the reads failed"),
+                }
+            };
+            let expected = match (packets, bytes) {
+                (0, _) | (_, 0) => ReadError::InvalidLimit,
+                (_, 9) => ReadError::PacketTooLarge,
+                _ => ReadError::Discontinuity,
+            };
+            assert_eq!(error, expected);
+        }
+        r.keep(3);
+        r.push(&sized(20, 4));
+        let mut c = start;
+        assert_eq!(r.after_owned(&mut c, 100, 1000).err(), Some(ReadError::Overrun));
+        assert_eq!(c, start);
+    }
+
+    #[test]
+    fn sleep_does_not_count_as_time_without_a_key_picture() {
+        let budget = Budget::new(1_000, 15);
+        let mut r = Ring::new(5 * SECOND, 64);
+        assert_eq!(r.push_picture(&picture(0, 1, 4, true), &budget), Ok(()));
+        let woke = 100 * GAP;
+        for t in [0, 4, 8, 10] {
+            assert_eq!(r.push_picture(&picture(woke + t * SECOND, 1, 4, false), &budget), Ok(()));
+        }
+        // From there on the time counts as always.
+        let late = woke + 10 * SECOND + 1;
+        assert_eq!(r.push_picture(&picture(late, 1, 4, false), &budget), Err(PictureError::NoKey));
+        assert_eq!(r.push_picture(&picture(late, 1, 4, true), &budget), Ok(()));
+        assert_eq!(times(&r.since(0)), [late]);
+    }
+
     #[test]
     fn long_gaps_do_not_hide_missing_key_pictures() {
         let budget = Budget::new(1_000, 15);
         let mut r = Ring::new(5 * SECOND, 64);
-        assert_eq!(r.push_picture(&picture(0, 1, 4, false), &budget), Ok(()));
-        assert_eq!(r.push_picture(&picture(2 * GAP, 1, 4, false), &budget), Ok(()));
-        assert_eq!(r.push_picture(&picture(3 * GAP, 1, 4, false), &budget), Err(PictureError::NoKey));
+        let most = budget.keyless() as i64;
+        for n in 0..most {
+            assert_eq!(r.push_picture(&picture(n * 3 * GAP, 1, 4, false), &budget), Ok(()));
+        }
+        let next = most * 3 * GAP;
+        assert_eq!(r.push_picture(&picture(next, 1, 4, false), &budget), Err(PictureError::NoKey));
         // A real keyframe after a sleep gap establishes a valid new timeline.
-        assert_eq!(r.push_picture(&picture(3 * GAP, 1, 4, true), &budget), Ok(()));
+        assert_eq!(r.push_picture(&picture(next, 1, 4, true), &budget), Ok(()));
         assert_eq!(r.since(0).len(), 1);
     }
 
