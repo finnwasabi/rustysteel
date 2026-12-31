@@ -141,7 +141,7 @@ impl Device {
     /// Something to hear with, or to speak into. A channel of Sonar whose driver has just gone has no adapter any more, but a
     /// real device may have been given such a name.
     pub fn is_real(&self) -> bool {
-        let left_over = self.adapter.is_empty() && self.name.starts_with(SONAR_CHANNEL);
+        let left_over = self.adapter.is_empty() && (self.name.is_empty() || self.name.starts_with(SONAR_CHANNEL));
         !left_over && !self.is_sonar() && !self.name.starts_with(OURS) && !HOLLOW.iter().any(|h| self.adapter.ends_with(h))
     }
 
@@ -937,6 +937,48 @@ mod tests {
         assert_eq!(kinds(&d("SteelSeries Sonar - Gaming", "")), (false, false));
         assert_eq!(kinds(&d("SteelSeries Sonar - Gaming", "Realtek")), (false, true));
         assert_eq!(kinds(&d("Speakers", "")), (false, true));
+    }
+
+    #[test]
+    fn a_microphone_with_unreadable_properties_cannot_feed_back() {
+        let mut mic = Device {
+            id: "wire".into(),
+            name: "SteelSeries Sonar - Microphone".into(),
+            adapter: SONAR.into(),
+        };
+        let choice = Choice {
+            wanted: vec![mic.id.clone()],
+            ..Choice::default()
+        };
+        for _ in 0..2 {
+            assert!(pick(std::slice::from_ref(&mic), &choice).is_none());
+            mic.name.clear();
+            mic.adapter.clear();
+        }
+    }
+
+    #[test]
+    fn reconnect_uses_the_saved_id_and_never_guesses_from_a_name() {
+        let mut choice = Choice {
+            wanted: vec!["headset".into()],
+            strict: true,
+            ..Choice::default()
+        };
+        let device = |id: &str| Device {
+            id: id.into(),
+            name: "Microphone".into(),
+            adapter: "USB".into(),
+        };
+        let all = [device("desk"), device("headset")];
+        let replacement = [device("desk"), device("new")];
+        for _ in 0..100 {
+            assert_eq!(pick(&all, &choice), Some(&all[1]));
+            assert_eq!(pick(&all[..1], &choice), None);
+            assert_eq!(pick(&replacement, &choice), None);
+        }
+        choice.strict = false;
+        assert_eq!(pick(&replacement, &choice), Some(&replacement[0]));
+        assert_eq!(pick(&all, &choice), Some(&all[1]));
     }
 
     #[test]
