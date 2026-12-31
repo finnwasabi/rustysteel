@@ -389,6 +389,19 @@ impl Linger {
     }
 }
 
+/// The stable pace belongs to the physical-input / virtual-render route, not to all future devices.
+#[derive(Default)]
+struct PaceRoute(Option<(String, String)>);
+
+impl PaceRoute {
+    fn select(&mut self, input: &str, wire: &str, pace: &AtomicUsize) {
+        if self.0.as_ref().is_none_or(|(old_input, old_wire)| old_input != input || old_wire != wire) {
+            self.0 = Some((input.into(), wire.into()));
+            pace.store(0, Relaxed);
+        }
+    }
+}
+
 /// Starts a session when somebody needs the microphone, and ends it after that.
 fn supervise(shared: &Arc<Shared>) {
     let _com = match Com::new() {
@@ -396,6 +409,7 @@ fn supervise(shared: &Arc<Shared>) {
         Err(e) => return log!("microphone: {e}"),
     };
     let mut session: Option<(Setup, JoinHandle<Result<()>>)> = None;
+    let mut pace_route = PaceRoute::default();
     // Without it the device is opened anew each time.
     let mut watch = device::Watch::new().map_err(|e| log!("microphone: {e}")).ok();
     let mut known = None;
@@ -455,8 +469,9 @@ fn supervise(shared: &Arc<Shared>) {
                 if !again {
                     // Nobody listened to what is still in there. A sound that plays goes on when only the settings are new.
                     shared.board.clear();
-                    // Retain a learned stable period across calls; the compatibility setting can reset it.
                 }
+                // The old thread is joined before changing its pace; other setups on the same route keep it.
+                pace_route.select(&setup.input.id, &setup.wire.id, &shared.pace);
                 *lock(&shared.input) = Some(setup.input.id.clone());
                 let (s, now) = (shared.clone(), setup.clone());
                 session = Some((setup, named("microphone voice", move || run(&s, &now))));
@@ -584,13 +599,15 @@ impl Capture {
                     first_channel(&mut self.mono, x, self.channels);
                 }
                 self.packets.ReleaseBuffer(frames)?;
-                health.packet(flags, &self.mono, frames as usize - n);
+                let truncated = frames as usize - n;
+                health.packet(flags, &self.mono, truncated);
                 if let Some(n) = &mut self.cut_off {
                     *n += studio::cut_off(self.mono.as_flattened());
                 }
                 self.splice.packet(
                     &mut self.mono,
                     flags & windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
+                    truncated > 0,
                 );
                 chain.process(&self.mono, |y| out(y.as_flattened()));
             }
@@ -689,15 +706,19 @@ struct Splice {
     last: Option<f32>,
     from: f32,
     left: usize,
+    truncated: bool,
 }
 impl Splice {
     const FRAMES: usize = 96;
 
-    fn packet(&mut self, mono: &mut [[f32; 1]], discontinuity: bool) {
+    fn packet(&mut self, mono: &mut [[f32; 1]], discontinuity: bool, truncated: bool) {
         if mono.is_empty() {
+            self.truncated |= truncated;
             return;
         }
-        if discontinuity {
+        // Truncating the preceding packet drops its tail before this packet arrives.
+        let missing_tail = std::mem::replace(&mut self.truncated, truncated);
+        if discontinuity || missing_tail {
             if let Some(last) = self.last {
                 self.from = last;
                 self.left = Self::FRAMES;
@@ -1069,22 +1090,59 @@ mod tests {
     fn a_discontinuity_fades_without_delaying_or_changing_other_packets() {
         let mut s = Splice::default();
         let mut a = [[0.4]; 100];
-        s.packet(&mut a, true);
+        s.packet(&mut a, true, false);
         assert_eq!(a, [[0.4]; 100]); // startup flag is not a discontinuity
         let mut b = [[-0.4]; 48];
-        s.packet(&mut b, true);
+        s.packet(&mut b, true, false);
         assert_eq!(b[0], [0.4]);
         assert_eq!(s.left, 48);
         let mut c = [[-0.4]; 100];
-        s.packet(&mut c, false);
+        s.packet(&mut c, false, false);
         assert_eq!(c[0], [0.0]);
         assert_eq!(c[48..], [[-0.4]; 52]);
         assert_eq!(s.left, 0);
         let mut d = [[0.3]; 100];
-        s.packet(&mut d, false);
+        s.packet(&mut d, false, false);
         assert_eq!(d, [[0.3]; 100]);
     }
 
+    #[test]
+    fn learned_pace_is_reset_only_for_a_changed_route() {
+        let mut route = PaceRoute::default();
+        let pace = AtomicUsize::new(0);
+        route.select("input-a", "wire-a", &pace);
+        pace.store(PIECES.len(), Relaxed);
+        route.select("input-a", "wire-a", &pace);
+        assert_eq!(pace.load(Relaxed), PIECES.len());
+        route.select("input-b", "wire-a", &pace);
+        assert_eq!(pace.load(Relaxed), 0);
+        pace.store(2, Relaxed);
+        route.select("input-b", "wire-a", &pace);
+        assert_eq!(pace.load(Relaxed), 2);
+        route.select("input-b", "wire-b", &pace);
+        assert_eq!(pace.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn truncated_packet_marks_the_next_nonempty_packet_not_the_current_one() {
+        let mut s = Splice::default();
+        let mut a = [[0.4]; 100];
+        s.packet(&mut a, false, true);
+        assert_eq!(a, [[0.4]; 100]);
+        s.packet(&mut [], false, false);
+        let mut b = [[-0.4]; 100];
+        s.packet(&mut b, false, false);
+        assert_eq!(b[0], [0.4]);
+        assert_eq!(b[96..], [[-0.4]; 4]);
+        let mut c = [[0.3]; 100];
+        s.packet(&mut c, false, false);
+        assert_eq!(c, [[0.3]; 100]);
+
+        // A Windows discontinuity flag must not consume or suppress a new truncation.
+        s.packet(&mut a, true, true);
+        s.packet(&mut b, false, false);
+        assert_eq!(b[0], a[99]);
+    }
     #[test]
     fn input_discontinuities_are_distinct_from_startup_and_output_gaps() {
         use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY;

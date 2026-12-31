@@ -103,7 +103,7 @@ fn simulate(packet: usize, size: usize, shared: bool, ppm: i64, hz: usize, skip:
                 *x = [0.5 * (std::f64::consts::TAU * (((made + i + offset) * hz) % 48000) as f64 / 48000.0).sin() as f32];
             }
             if repair {
-                splice.packet(&mut input, skip && made >= 48000 * 6 && made < 48000 * 6 + packet);
+                splice.packet(&mut input, skip && made >= 48000 * 6 && made < 48000 * 6 + packet, false);
             }
             dsp.process(&input, |x| line.put(x.as_flattened()));
             made += packet;
@@ -240,7 +240,7 @@ fn cost() {
                     first_channel(&mut mono, black_box(&source), 2);
                     if count {
                         health.packet(black_box(0), &mono, 0);
-                        splice.packet(&mut mono, false);
+                        splice.packet(&mut mono, false, false);
                     }
                     dsp.process(&mono, |x| line.put(x.as_flattened()));
                     made += 336;
