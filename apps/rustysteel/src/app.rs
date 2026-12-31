@@ -23,6 +23,7 @@ use rustysteel_common::{
     locale, log, named, processes,
 };
 use std::{
+    io,
     path::{Path, PathBuf},
     process::Child,
     sync::{
@@ -1390,6 +1391,36 @@ impl App {
             std::thread::sleep(TICK);
         }
         true
+    }
+
+    /// One bounded, asynchronous name-only scan on startup. The recovery-only
+    /// companion is launched only if a manual partial exists, not for normal
+    /// startup, and cannot start a capture source.
+    pub fn recover_screen_recordings(self: Arc<Self>) {
+        let capture = lock(&self.config).capture.clone();
+        named("screen recovery", move || {
+            let Some(folder) = clips::manual_recovery_folder(&capture) else { return };
+            if self.stopping.load(SeqCst) {
+                return;
+            }
+            let run = || -> io::Result<()> {
+                let exe = std::env::current_exe()?.with_file_name("rustysteel-capture.exe");
+                let mut child = std::process::Command::new(exe).arg("--recover-manual").arg(folder).spawn()?;
+                if let Some(job) = &self.job {
+                    if let Err(e) = job.add(&child) {
+                        log!("recovery is not tied to this process: {e}");
+                    }
+                }
+                let status = child.wait()?;
+                if !status.success() {
+                    return Err(io::Error::other(format!("screen recovery: {status}")));
+                }
+                Ok(())
+            };
+            if let Err(e) = run() {
+                log!("screen recovery: {e}");
+            }
+        });
     }
 
     fn start(&self, exe: &str) -> std::io::Result<Child> {

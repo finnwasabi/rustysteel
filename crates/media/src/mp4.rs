@@ -367,7 +367,7 @@ impl Mp4 {
             }
         }
         for p in tracks.iter().flat_map(|t| &t.packets) {
-            if p.offset + p.size as u64 > end {
+            if p.offset.checked_add(p.size as u64).is_none_or(|offset| offset > end) {
                 return Err(bad("a packet lies outside of the file"));
             }
         }
@@ -620,9 +620,19 @@ pub fn recover_checkpoint(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(0); // Exclusive while reading AND trimming checkpoint.
+        options.share_mode(0).custom_flags(0x0020_0000); // Exclusive, FILE_FLAG_OPEN_REPARSE_POINT.
     }
-    let clip = Mp4::parse_file(options.open(path)?)?;
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Never follow a swapped symlink/reparse point, even after a folder
+        // entry was already checked by the recovery scanner.
+        if file.metadata()?.file_attributes() & 0x400 != 0 {
+            return Err(bad("recording checkpoint is a reparse point"));
+        }
+    }
+    let clip = Mp4::parse_file(file)?;
     if clip.picture()?.packets.first().is_none_or(|p| !p.key) {
         return Err(bad("recording checkpoint has no key picture"));
     }

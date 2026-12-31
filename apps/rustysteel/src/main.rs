@@ -226,6 +226,7 @@ fn main() {
             }
         }
     }
+    app.clone().recover_screen_recordings();
     let watcher = app.clone().supervise_capture();
     if let Err(e) = tray::run(&app) {
         log!("tray: {e}");

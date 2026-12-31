@@ -25,7 +25,7 @@ use events::{Director, Plan, Recent, Title};
 use ring::{Kept, Ring};
 pub use rustysteel_common::named;
 use rustysteel_common::{
-    clips::Mark,
+    clips::{folder as clip_folder, manual_partial_base, Mark},
     config::Capture,
     data_dir,
     games::Game as Profile,
@@ -48,14 +48,13 @@ use windows::Win32::{
     Foundation::HWND,
     Media::MediaFoundation::{MFStartup, MFSTARTUP_FULL, MF_VERSION},
     System::{
-        Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED},
+        Com::{CoInitializeEx, COINIT_MULTITHREADED},
         SystemInformation::GetLocalTime,
         Threading::{GetCurrentProcess, GetCurrentThread, SetThreadPriority, TerminateProcess, THREAD_PRIORITY_BELOW_NORMAL},
     },
     UI::{
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
         Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
-        Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
         WindowsAndMessaging::{MsgWaitForMultipleObjects, PeekMessageW, MSG, PM_REMOVE, QS_ALLINPUT, WM_HOTKEY},
     },
 };
@@ -97,6 +96,15 @@ struct Tracks {
 }
 
 fn main() -> ExitCode {
+    // Recovery is intentionally a separate, short-lived invocation. It does
+    // not connect to the recorder supervisor or initialize any capture API.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|flag| flag == "--recover-manual") {
+        let Some(folder) = args.next() else { return ExitCode::FAILURE };
+        let _ = logging::init(&data_dir(), "capture-recovery");
+        recover_manual(Path::new(&folder), SystemTime::now());
+        return ExitCode::SUCCESS;
+    }
     let _ = logging::init(&data_dir(), "capture");
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -810,37 +818,27 @@ fn publish_recording(part: &Path, path: &Path) -> io::Result<()> {
 }
 
 fn recover_manual(folder: &Path, before: SystemTime) {
-    use rustysteel_media::mp4::{self, Mp4};
-    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+    use rustysteel_media::mp4;
+    let since = Instant::now();
+    let mut examined = 0;
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten().take(10_000) {
+        if examined >= 32 || since.elapsed() > Duration::from_secs(10) {
+            break;
+        }
+        let name = file.file_name();
+        let Some(base) = name.to_str().and_then(manual_partial_base) else {
+            continue;
+        };
         if !file.file_type().is_ok_and(|kind| kind.is_file()) || !file.metadata().and_then(|m| m.modified()).is_ok_and(|modified| modified < before) {
             continue;
         }
-        let name = file.file_name();
-        let Some(base) = name.to_str().and_then(|name| name.strip_suffix(".recording.part.mp4")) else {
-            continue;
-        };
-        if !base.starts_with("Screen Recording ") || !unfinished::ours(&format!("{base}.part.mp4")) {
-            continue;
-        }
-        let path = folder.join(format!("{base}.mp4"));
-        if path.exists() {
+        examined += 1;
+        let path = folder.join(format!("{base} (Recovered).mp4"));
+        if path.exists() || folder.join(format!("{base}.mp4")).exists() {
             continue;
         }
         let part = file.path();
         let recover = || -> io::Result<()> {
-            let clip = Mp4::open(&part)?;
-            let picture = clip.picture()?;
-            let size = clip.file.metadata()?.len();
-            if picture.packets.first().is_none_or(|p| !p.key)
-                || clip
-                    .tracks
-                    .iter()
-                    .flat_map(|t| &t.packets)
-                    .any(|p| p.offset.checked_add(p.size as u64).is_none_or(|end| end > size))
-            {
-                return Err(io::Error::other("incomplete recording index"));
-            }
-            drop(clip);
             mp4::recover_checkpoint(&part)?;
             publish_recording(&part, &path)
         };
@@ -1011,27 +1009,57 @@ fn free_name(folder: &Path, game: &str) -> PathBuf {
     path
 }
 
-fn clip_folder(cfg: &Capture) -> PathBuf {
-    if !cfg.clip_dir.is_empty() {
-        // As the library does it, or its paths would not be the ones that titles are kept under.
-        return PathBuf::from(cfg.clip_dir.replace('/', "\\"));
-    }
-    // SAFETY: the returned string is copied, then freed as documented.
-    let videos = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None).ok().map(|p| {
-            let s = p.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(p.0.cast()));
-            s
-        })
-    };
-    rustysteel_common::home(Path::new(
-        &videos.unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_default() + r"\Videos"),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_recovery_only_publishes_old_owned_valid_checkpoints() {
+        use rustysteel_media::mp4::{Kind, Mp4, NewTrack, Writer};
+        let folder = std::env::temp_dir().join(format!("rustysteel-recover-{}-{}", std::process::id(), clock::now()));
+        std::fs::create_dir(&folder).unwrap();
+        let name = "Screen Recording 2026-12-31 01-02-03";
+        let part = folder.join(format!("{name}.recording.part.mp4"));
+        let final_path = folder.join(format!("{name} (Recovered).mp4"));
+        let invalid = folder.join("Screen Recording 2026-12-31 01-02-04.recording.part.mp4");
+        let other = folder.join("holiday.recording.part.mp4");
+        std::fs::write(&invalid, b"broken").unwrap();
+        std::fs::write(&other, b"untouched").unwrap();
+        let mut w = Writer::create_new(
+            &part,
+            vec![NewTrack {
+                kind: Kind::Picture,
+                scale: 90_000,
+                entry: {
+                    let mut box_bytes = vec![0, 0, 0, 88, b't', b'e', b's', b't'];
+                    box_bytes.resize(88, 0);
+                    box_bytes
+                },
+                name: "Video".into(),
+                size: (64, 64),
+                skip: 0,
+                length: None,
+            }],
+            100,
+        )
+        .unwrap();
+        w.write(0, &[1, 2, 3], 9000, true).unwrap();
+        w.checkpoint().unwrap();
+        let after = SystemTime::now() + Duration::from_secs(1);
+        recover_manual(&folder, after);
+        assert!(part.exists(), "live writer must remain untouched");
+        assert!(!final_path.exists());
+        drop(w);
+        recover_manual(&folder, after);
+        assert!(!part.exists());
+        assert_eq!(Mp4::open(&final_path).unwrap().picture().unwrap().packets.len(), 1);
+        assert_eq!(std::fs::read(&invalid).unwrap(), b"broken");
+        assert_eq!(std::fs::read(&other).unwrap(), b"untouched");
+        for path in [final_path, invalid, other] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(folder).unwrap();
+    }
 
     #[test]
     fn only_a_game_visible_on_the_recorded_screen_can_start_auto_clipping() {
