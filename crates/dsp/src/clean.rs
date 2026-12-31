@@ -140,6 +140,10 @@ impl<const N: usize> Cleaner<N> {
         self.spec_mean = std::array::from_fn(|i| 1e-3 - 9e-4 * i as f32 / (BINS - 1) as f32);
     }
 
+    pub(crate) fn pending(&self) -> usize {
+        self.filled
+    }
+
     /// Takes any number of frames, and gives blocks of `HOP` whenever one is ready. `rest` is the share of the
     /// original that stays in, as a gain.
     pub fn process(&mut self, input: &[[f32; N]], rest: f32, mut out: impl FnMut(&[[f32; N]; HOP])) {

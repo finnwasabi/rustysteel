@@ -144,10 +144,17 @@ impl<const N: usize> Voice<N> {
     /// Calls `out` with sound as it gets ready.
     pub fn process(&mut self, input: &[[f32; N]], mut out: impl FnMut(&[[f32; N]])) {
         let mut buffer = [[0.0; N]; PART];
-        for input in input.chunks(PART) {
+        let mut remaining = input;
+        while !remaining.is_empty() {
             let s = self.settings;
             let wanted = s.cleaning();
-            if self.cleaning != wanted && self.fade == 0 {
+            // End the fade on a block boundary. Otherwise a reset loses part of the packet.
+            let (hop, pending) = match (self.cleaning, &self.ai, &self.plain) {
+                (Cleaning::Ai, Some(c), _) => (clean::HOP, c.pending()),
+                (Cleaning::Plain, _, Some(c)) => (reduce::HOP, c.pending()),
+                _ => (PART, 0),
+            };
+            if self.cleaning != wanted && self.fade == 0 && pending == 0 {
                 self.cleaning = wanted;
                 self.wait = s.late();
                 match wanted {
@@ -159,6 +166,9 @@ impl<const N: usize> Voice<N> {
             let (gate, stabiliser) = (&mut self.gate, &mut self.stabiliser);
             let (fade, wait) = (&mut self.fade, &mut self.wait);
             let up = self.cleaning == wanted;
+            let limit = if up { PART } else { hop - pending };
+            let (input, tail) = remaining.split_at(remaining.len().min(limit));
+            remaining = tail;
             let mut rest = |x: &[[f32; N]]| {
                 let y = &mut buffer[..x.len()];
                 y.copy_from_slice(x);
@@ -608,6 +618,30 @@ mod tests {
         assert!((12.0..18.0).contains(&half), "{half} dB left");
         assert!(level(1.0, 0.1414).abs() < 2.0, "a normal voice stays: {}", level(1.0, 0.1414));
         assert!(level(1.0, 0.0001) < -58.0, "silence is not turned up");
+    }
+
+    #[test]
+    fn switching_cleaners_keeps_every_frame() {
+        for settings in [
+            Settings {
+                steady: 0.5,
+                ..Settings::OFF
+            },
+            Settings {
+                clean: Some(0.004),
+                ..Settings::OFF
+            },
+        ] {
+            let mut voice = Voice::<1>::new(&settings);
+            let mut frames = 0;
+            for i in 0..6 {
+                if i == 1 {
+                    voice.set(&Settings::OFF);
+                }
+                voice.process(&[[0.0]; 144], |x| frames += x.len());
+            }
+            assert_eq!(frames, 6 * 144);
+        }
     }
 
     #[test]
