@@ -1,0 +1,179 @@
+name: Recover unpublished 0.13.9
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-v0.13.9-recovery
+  cancel-in-progress: false
+jobs:
+  guard:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require the exact recovery ref
+        run: |
+          if ($env:GITHUB_REPOSITORY -cne 'finnwasabi/rustysteel' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/tags/v0.13.9-recovery') { throw 'Wrong recovery ref' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify immutable source and recover pinned notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github\recover-0139.ps1 -NotesPath "$env:RUNNER_TEMP\recovery-notes.md" -EvidencePath "$env:RUNNER_TEMP\recovery-evidence.json"
+  check:
+    needs: guard
+    uses: ./.github/workflows/ci.yml
+  release:
+    if: github.repository == 'finnwasabi/rustysteel' && github.ref == 'refs/tags/v0.13.9-recovery' && github.event_name == 'workflow_dispatch'
+    needs: [guard, check]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      SETUP: RustySteel-0.13.9-setup.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          path: recovery
+      - name: Recheck release guard using the write-capable token
+        working-directory: recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github\recover-0139.ps1 -NotesPath "$env:RUNNER_TEMP\recovery-notes.md" -EvidencePath "$env:RUNNER_TEMP\recovery-evidence.json"
+      # Build the tagged source, not the recovery workflow checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a1aafd6e1f7b7d502c3c9dc38307a38d14d49b69
+          persist-credentials: false
+          path: source
+      - name: Verify build checkout and version
+        working-directory: source
+        run: |
+          if ((git rev-parse HEAD) -ne 'a1aafd6e1f7b7d502c3c9dc38307a38d14d49b69' -or
+              (git rev-parse 'HEAD^{tree}') -ne '7cb0b382a3e7dc663929c8420927cfb12a07a02f' -or
+              (git status --porcelain)) { throw 'Original checkout mismatch' }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($v -ne '0.13.9') { throw 'Original version mismatch' }
+      - run: cargo build --release --workspace --locked
+        working-directory: source
+      - name: Build the original installer
+        working-directory: source
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\rustysteel.iss'
+      - run: cargo install rsign2 --version 0.7.0 --locked
+      - name: Record exact source and digest
+        working-directory: source/target/installer
+        run: |
+          $evidence = Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP\recovery-evidence.json" | ConvertFrom-Json -AsHashtable
+          $evidence.installer = [ordered]@{
+            name = $env:SETUP
+            sha256 = (Get-FileHash -LiteralPath $env:SETUP -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $evidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath RECOVERY-PROVENANCE.json -Encoding utf8NoBOM
+      - name: Sign installer and recovery manifest
+        working-directory: source/target/installer
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'release.key'
+          try {
+            if (-not $env:SIGNING_KEY) { throw 'Missing release signing key' }
+            [IO.File]::WriteAllText($key, $env:SIGNING_KEY)
+            foreach ($file in @($env:SETUP, 'RECOVERY-PROVENANCE.json')) {
+              rsign sign -W -s $key -x "$file.minisig" -t $file $file
+              if ($LASTEXITCODE) { throw "Not signed: $file" }
+            }
+          } finally { Remove-Item -LiteralPath $key -ErrorAction SilentlyContinue }
+          foreach ($file in @($env:SETUP, 'RECOVERY-PROVENANCE.json')) {
+            rsign verify -p "$env:GITHUB_WORKSPACE\source\assets\update.pub" -x "$file.minisig" $file
+            if ($LASTEXITCODE) { throw "Signature verification failed: $file" }
+          }
+          $checksums = foreach ($file in @($env:SETUP, 'RECOVERY-PROVENANCE.json')) {
+            "$((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant())  $file"
+          }
+          ($checksums -join "`n") + "`n" | Set-Content -NoNewline -LiteralPath SHA256SUMS.txt -Encoding utf8NoBOM
+      - name: Attest the actual recovery workflow and artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            source/target/installer/RustySteel-0.13.9-setup.exe
+            source/target/installer/RECOVERY-PROVENANCE.json
+      - name: Attest exact original tagged build source
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: source/target/installer/RustySteel-0.13.9-setup.exe
+          predicate-type: https://github.com/finnwasabi/rustysteel/attestation/recovery/v1
+          predicate-path: source/target/installer/RECOVERY-PROVENANCE.json
+      - name: Verify both signed provenance claims
+        working-directory: source/target/installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $manifest = Get-Content -Raw -LiteralPath RECOVERY-PROVENANCE.json | ConvertFrom-Json -AsHashtable
+          $policy = @('--repo', 'finnwasabi/rustysteel',
+            '--signer-workflow', 'finnwasabi/rustysteel/.github/workflows/recover-0139.yml',
+            '--source-ref', 'refs/tags/v0.13.9-recovery', '--source-digest', $manifest.workflowCommit,
+            '--deny-self-hosted-runners')
+          foreach ($file in @($env:SETUP, 'RECOVERY-PROVENANCE.json')) {
+            gh attestation verify $file @policy
+            if ($LASTEXITCODE) { throw "Standard provenance verification failed: $file" }
+          }
+          $json = gh attestation verify $env:SETUP @policy --predicate-type https://github.com/finnwasabi/rustysteel/attestation/recovery/v1 --format json
+          if ($LASTEXITCODE) { throw 'Original source attestation verification failed' }
+          $results = @(($json -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable)
+          if (-not $results.Count) { throw 'No verified custom attestations' }
+          $found = $false
+          foreach ($result in $results) {
+            $predicate = $result.verificationResult.statement.predicate
+            if (-not $predicate) { continue }
+            $same = $true
+            foreach ($key in $manifest.Keys) {
+              if ($key -ne 'installer' -and $predicate[$key] -cne $manifest[$key]) { $same = $false }
+            }
+            if ($same -and $predicate.installer.name -ceq $manifest.installer.name -and
+                $predicate.installer.sha256 -ceq $manifest.installer.sha256) { $found = $true }
+          }
+          if (-not $found) { throw 'Custom attestation does not describe the signed manifest' }
+      - name: Recheck source tag and release absence before publishing
+        working-directory: recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github\recover-0139.ps1 -NotesPath "$env:RUNNER_TEMP\recovery-notes.md" -EvidencePath "$env:RUNNER_TEMP\recovery-evidence.json"
+          $manifest = Get-Content -Raw -LiteralPath "$env:GITHUB_WORKSPACE\source\target\installer\RECOVERY-PROVENANCE.json" | ConvertFrom-Json
+          if ($manifest.notesSha256 -ne (Get-FileHash -LiteralPath "$env:RUNNER_TEMP\recovery-notes.md" -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Recovered notes changed' }
+      - name: Publish only the existing original tag
+        working-directory: source/target/installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $manifest = Get-Content -Raw -LiteralPath RECOVERY-PROVENANCE.json | ConvertFrom-Json
+          if ($manifest.installer.sha256 -ne (Get-FileHash -LiteralPath $env:SETUP -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Installer digest mismatch' }
+          foreach ($file in @($env:SETUP, 'RECOVERY-PROVENANCE.json')) {
+            rsign verify -p "$env:GITHUB_WORKSPACE\source\assets\update.pub" -x "$file.minisig" $file
+            if ($LASTEXITCODE) { throw "Signature verification failed: $file" }
+          }
+          gh release create v0.13.9 $env:SETUP "$env:SETUP.minisig" SHA256SUMS.txt RECOVERY-PROVENANCE.json RECOVERY-PROVENANCE.json.minisig --repo finnwasabi/rustysteel --title "RustySteel 0.13.9" --notes-file "$env:RUNNER_TEMP\recovery-notes.md" --verify-tag
+          if ($LASTEXITCODE) { throw 'Not published' }
+          $releaseJson = gh release view v0.13.9 --repo finnwasabi/rustysteel --json tagName,isDraft,assets
+          if ($LASTEXITCODE) { throw 'Published release could not be verified' }
+          $release = ($releaseJson -join [Environment]::NewLine) | ConvertFrom-Json
+          if ($release.tagName -cne 'v0.13.9' -or $release.isDraft) { throw 'Wrong or draft release' }
+          $expectedAssets = @($env:SETUP, "$env:SETUP.minisig", 'SHA256SUMS.txt', 'RECOVERY-PROVENANCE.json', 'RECOVERY-PROVENANCE.json.minisig')
+          if (@($release.assets).Count -ne $expectedAssets.Count) { throw 'Unexpected release asset count' }
+          foreach ($asset in $release.assets) {
+            if ($asset.name -cnotin $expectedAssets) { throw "Unexpected asset: $($asset.name)" }
+            $hash = (Get-FileHash -LiteralPath $asset.name -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($asset.digest -cne "sha256:$hash") { throw "Published asset digest mismatch: $($asset.name)" }
+          }
+          $tag = @(git ls-remote --tags origin refs/tags/v0.13.9 'refs/tags/v0.13.9^{}')
+          if ($LASTEXITCODE -or $tag.Count -ne 2 -or
+              ($tag -notmatch '^66246854deb924c60a206d411f2d037cbe650962\s+refs/tags/v0\.13\.9$').Count -ne 1 -or
+              ($tag -notmatch '^a1aafd6e1f7b7d502c3c9dc38307a38d14d49b69\s+refs/tags/v0\.13\.9\^\{\}$').Count -ne 1) { throw 'Published tag identity mismatch' }
