@@ -183,17 +183,25 @@ beforeEach(() => {
   document.getElementById('home').replaceChildren();
 });
 
-test('Home recovers on the next refresh after a failed preset list load', async () => {
-  let failOnce = true;
+test('Home recovers on the next refresh after a failed preset list load and reports repeated failures only once', async () => {
+  let failuresLeft = 3;
   mock.presetsHandler = async () => {
-    if (failOnce) { failOnce = false; throw 'backend busy'; }
+    if (failuresLeft-- > 0) throw 'backend busy';
     return [{ id: 'p1', name: 'Flat' }];
   };
   home.show();
   await tick();
   assert.equal(document.getElementById('home').children.length, 0, 'failed first load leaves page empty');
+  assert.equal(mock.toasts.length, 1, 'first failure reports one error toast');
 
-  // Next refresh with identical config must retry and render
+  // Two more failing refreshes must retry quietly without repeating the toast
+  for (const f of mock.refreshers) f();
+  await tick();
+  for (const f of mock.refreshers) f();
+  await tick();
+  assert.equal(mock.toasts.length, 1, 'repeated preset failures must not spam toasts');
+
+  // Next refresh succeeds and renders Home
   for (const f of mock.refreshers) f();
   await tick();
   assert.ok(document.getElementById('home').children.length > 0, 'Home must recover on next refresh after failure');

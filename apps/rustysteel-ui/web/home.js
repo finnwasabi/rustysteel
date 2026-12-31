@@ -5,7 +5,8 @@ import { icon } from './icons.js';
 import { pick, presets, tile } from './presets.js';
 
 let chosen; // `exe` of the profile on show, '' is the desktop
-let drawn, drawRun = 0;
+let drawn, drawRun = 0, loadFailed = false;
+const loadFail = e => { if (!loadFailed) { loadFailed = true; fail(tr("home.profiles_not_loaded", "Profiles not loaded"))(e); } };
 
 const pictures = new Map();
 /// The icon of a program, or its first letter while there is none
@@ -20,7 +21,7 @@ function picture(game) {
   return box;
 }
 
-export function show() { drawn = undefined; draw().catch(fail(tr("home.profiles_not_loaded", "Profiles not loaded"))); }
+export function show() { drawn = undefined; draw().catch(loadFail); }
 
 const profile = (c, exe) => c.sound.profiles.games.find(g => g.exe === exe);
 
@@ -32,6 +33,7 @@ async function draw() {
   if (now0 === drawn) return;
   const mine = ++drawRun;
   const all = await presets(1);
+  loadFailed = false;
   if (mine !== drawRun || $('home').hidden || !state.config) return;
   const p = state.config.sound.profiles, live = state.status.profile || '';
   if (chosen === undefined || (chosen && !profile(state.config, chosen))) chosen = live;
@@ -52,7 +54,7 @@ async function draw() {
     make('p', { className: 'lead', textContent: tr("home.start_a_game_and_its_preset_goes_on_the_game_channel_by_itself_leave_i", "Start a game and its preset goes on the Game channel by itself. Leave it and the desktop preset comes back.") }),
     make('div', { className: 'box row profiles' }, make('div', {}, make('h3', { textContent: tr("home.follow_the_game_i_play", "Follow the game I play") }), make('p', { textContent: tr("home.looking_at_another_window_during_a_game_changes_nothing", "Looking at another window during a game changes nothing.") })),
       toggle(tr("home.follow_the_game_i_play", "Follow the game I play"), p.enabled, v => change(c => { c.sound.profiles.enabled = v; }))),
-    make('div', { className: 'games', role: 'group', ariaLabel: tr("home.profiles", "Profiles") }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { chosen = x.exe; draw().catch(fail(tr("home.profiles_not_loaded", "Profiles not loaded"))); } },
+    make('div', { className: 'games', role: 'group', ariaLabel: tr("home.profiles", "Profiles") }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { chosen = x.exe; draw().catch(loadFail); } },
       picture(x), text('cut', x.name), text('status', ...p.enabled && x.exe === live ? [make('i', { className: 'dot on' }), tr("home.live", "Live")] : []))),
       make('button', { className: 'add', onclick: add, icon: 'plus' }, text('', tr("home.add_a_game", "Add a game")))),
     make('div', { className: 'box profile', data: { channel: 'game' } },
@@ -105,4 +107,4 @@ const add = once(async () => {
   change(c => { if (!profile(c, g.exe)) c.sound.profiles.games.push({ ...g, preset: id || '' }); });
 });
 
-onRefresh(() => draw().catch(fail(tr("home.profiles_not_loaded", "Profiles not loaded"))));
+onRefresh(() => draw().catch(loadFail));
