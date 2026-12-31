@@ -4,6 +4,9 @@ class Element {
   get isConnected() { if (this._connected !== undefined) return this._connected; return this.parent ? this.parent.isConnected : !this._detached; }
   set isConnected(v) { this._connected = v; }
   get firstChild() { return this.children[0]; }
+  get firstElementChild() { return this.children.find(c => c instanceof Element) ?? null; }
+  get valueAsNumber() { return Number(this.value); }
+  select() {}
   get textContent() { return this.words + this.children.map(c => c.textContent ?? c).join(''); }
   set textContent(v) { this.children = []; this.words = String(v); this.writes++; }
   setAttribute(k, v) { this[k] = v; }

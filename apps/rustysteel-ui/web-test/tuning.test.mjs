@@ -23,3 +23,31 @@ test('pending corrections are never represented as the active preset correction'
   assert.match(tuningStatus({on: true, found: f}, pending).label, /8.7 dB/);
   assert.equal(tuningStatus({on: false, found: f}, pending).kind, 'off');
 });
+
+test('voice changer retries failed voice list and syncs external hotkey changes', async () => {
+  const { T, restart, state } = await import('./host.mjs');
+  restart();
+  state.config.sound.voice = { on: false, kind: 'robot', strength: 0.5, pitch: 0, formant: 0, key: 'Alt+V' };
+  const { changer } = await import('../web/changer.js');
+  T.requestErrors.voices = 'backend busy';
+  let shown = 0;
+  const origHotkey = T.hotkeys.length;
+  changer();
+  await new Promise(r => setImmediate(r));
+  assert.ok(T.buttons.some(b => b.textContent === 'Try again'), 'failed voice list offered no retry');
+  delete T.requestErrors.voices;
+  T.responses.voices = { voices: [['robot', 'Robot']] };
+  T.buttons.findLast(b => b.textContent === 'Try again').onclick();
+  await new Promise(r => setImmediate(r));
+  assert.ok(T.buttons.some(b => b.dataset?.kind === 'robot'));
+  const hk = T.hotkeys[origHotkey].node;
+  hk.show = () => { shown++; };
+  state.config.sound.voice.key = 'Ctrl+Alt+V';
+  for (const r of T.refreshers) r();
+  assert.equal(shown, 1, 'refresh did not update voice changer hotkey');
+  const robot = T.buttons.findLast(b => b.dataset?.kind === 'robot');
+  await robot.onclick();
+  assert.equal(state.config.sound.voice.on, true);
+  await robot.onclick();
+  assert.equal(state.config.sound.voice.on, false);
+});
