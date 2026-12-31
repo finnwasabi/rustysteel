@@ -33,7 +33,7 @@ export async function play(c) {
   e.gains ||= [];
   e.muted ||= [];
   e.items ||= [];
-  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, unsaved = false, titleUnsaved = false, aboutUnsaved = false, tagsUnsaved = false, closed = false, broken = false;
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, unsaved = false, titleUnsaved = false, aboutUnsaved = false, tagsUnsaved = false, refused = 0, closed = false, broken = false;
 
   const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
@@ -44,16 +44,23 @@ export async function play(c) {
     clearTimeout(dirty);
     dirty = undefined;
     unsaved = false;
-    return edit(c, { edit: isEdited(e) ? structuredClone(e) : {} }).then(ok => { if (ok === false) unsaved = true; return ok; });
+    return edit(c, { edit: isEdited(e) ? structuredClone(e) : {} }).then(ok => { if (ok === false) { unsaved = true; refused++; } return ok; });
   };
   const changed = () => { clearTimeout(dirty); unsaved = true; dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
   const flush = async () => {
-    if (dirty !== undefined || unsaved) await save();
-    if (titleUnsaved) await saveTitle();
-    if (aboutUnsaved) await saveAbout();
-    if (tagsUnsaved) await saveTags();
-    await saved();
-    return !(dirty !== undefined || unsaved || titleUnsaved || aboutUnsaved || tagsUnsaved);
+    for (;;) {
+      const before = refused;
+      const work = [];
+      if (dirty !== undefined || unsaved) work.push(save());
+      if (titleUnsaved) work.push(saveTitle());
+      if (aboutUnsaved) work.push(saveAbout());
+      if (tagsUnsaved) work.push(saveTags());
+      const results = await Promise.all(work);
+      await saved();
+      if (results.includes(false) || refused !== before) return false;
+      if (closed) return false;
+      if (dirty === undefined && !unsaved && !titleUnsaved && !aboutUnsaved && !tagsUnsaved) return true;
+    }
   };
 
   // Playing
@@ -405,7 +412,7 @@ export async function play(c) {
     const sent = title.value;
     titleUnsaved = false;
     return edit(c, { title: sent.trim() }).then(ok => {
-      if (ok === false) { titleUnsaved = true; return false; }
+      if (ok === false) { titleUnsaved = true; refused++; return false; }
       if (title.value === sent) title.value = c.label;
       return true;
     });
@@ -416,7 +423,7 @@ export async function play(c) {
     const sent = about.value;
     aboutUnsaved = false;
     return edit(c, { description: sent.trim() }).then(ok => {
-      if (ok === false) { aboutUnsaved = true; return false; }
+      if (ok === false) { aboutUnsaved = true; refused++; return false; }
       if (about.value === sent) about.value = c.description || '';
       return true;
     });
@@ -427,7 +434,7 @@ export async function play(c) {
     const sent = tags.value;
     tagsUnsaved = false;
     return edit(c, { tags: [...new Set(sent.split(',').map(t => t.trim()).filter(Boolean))] }).then(ok => {
-      if (ok === false) { tagsUnsaved = true; return false; }
+      if (ok === false) { tagsUnsaved = true; refused++; return false; }
       if (tags.value === sent) tags.value = (c.tags || []).join(', ');
       return true;
     });

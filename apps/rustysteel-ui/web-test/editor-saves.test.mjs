@@ -459,3 +459,117 @@ test('closing playback twice does not reject AudioContext.close', () => {
   flushTimers();
   assert.equal(ctxLog.closes, 1);
 });
+
+test('a change made while Save trim waits for the save exports once with the newest edit', async () => {
+  const c = { id: 'clip-mid', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', edit: {} };
+  moments.library.clips = [c];
+  await editor.play(c);
+  const viewer = document.getElementById('viewer');
+  const video = viewer.querySelector('video');
+
+  // Trim at 4s and click Save trim; first edit_clip pauses in flight
+  video.currentTime = 4;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
+  let resolveFirst;
+  const savedFroms = [];
+  let exports = 0, exportedFrom;
+  mock.editHandler = args => {
+    if (args.id !== c.id) return;
+    savedFroms.push(args.what.edit.from);
+    if (savedFroms.length === 1) return new Promise(r => { resolveFirst = r; });
+  };
+  mock.exportHandler = args => {
+    exports++;
+    exportedFrom = args.job.parts[0].from;
+    return { id: 'trim-mid', name: 'trim.mp4', seconds: 22, bytes: 500 };
+  };
+
+  const saveTrimBtn = viewer.querySelectorAll('button').find(b => b.children.includes('Save trim'));
+  const clickDone = saveTrimBtn.onclick();
+  await tick();
+  assert.ok(resolveFirst, 'first save should be in flight');
+
+  // User changes the trim to 8s while Save trim is waiting for the first save
+  video.currentTime = 8;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
+
+  resolveFirst();
+  await clickDone;
+
+  assert.deepEqual(savedFroms, [4, 8], 'both edits must be saved in order before export');
+  assert.equal(exports, 1, 'trim must be exported exactly once');
+  assert.equal(exportedFrom, 8, 'export must use the newest edit');
+  viewer.leave();
+});
+
+test('leaving right after refused title, tags, description and edit queues all four before moments.saved ends', async () => {
+  const c = { id: 'clip-all4', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', title: '', tags: [], description: '', edit: {} };
+  moments.library.clips = [c];
+  await editor.play(c);
+  const viewer = document.getElementById('viewer');
+  const video = viewer.querySelector('video');
+  const inputs = viewer.querySelectorAll('input').filter(i => i.type === 'text');
+  const titleInput = inputs[0], tagsInput = inputs[1], aboutInput = viewer.querySelector('textarea');
+
+  // Refuse all four saves first
+  mock.editHandler = () => Promise.reject('disk full');
+  video.currentTime = 5;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
+  flushTimers();
+  titleInput.value = 'New title';
+  tagsInput.value = 'clutch';
+  aboutInput.value = 'Great play';
+  await Promise.all([titleInput.onchange(), tagsInput.onchange(), aboutInput.onchange(), moments.saved()]);
+
+  // Now allow saves (async IPC), leave immediately (synchronous), and await moments.saved()
+  const sent = [];
+  mock.editHandler = args => new Promise(r => setImmediate(() => { sent.push(Object.keys(args.what)[0]); r(); }));
+  viewer.leave();
+  await moments.saved();
+
+  assert.deepEqual(sent.sort(), ['description', 'edit', 'tags', 'title'], 'all four refused fields must be handed over on leave');
+  assert.equal(c.edit.from, 5);
+  assert.equal(c.title, 'New title');
+  assert.deepEqual(c.tags, ['clutch']);
+  assert.equal(c.description, 'Great play');
+});
+
+test('a save refused on the second round stops the action with one message and keeps the pending change', async () => {
+  const c = { id: 'clip-r2', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', edit: {} };
+  moments.library.clips = [c];
+  await editor.play(c);
+  const viewer = document.getElementById('viewer');
+  const video = viewer.querySelector('video');
+
+  video.currentTime = 3;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
+
+  let resolveFirst, round = 0, exports = 0;
+  mock.editHandler = args => {
+    if (args.id !== c.id) return;
+    round++;
+    if (round === 1) return new Promise(r => { resolveFirst = r; });
+    if (round === 2) return Promise.reject('read-only');
+  };
+  mock.exportHandler = () => { exports++; return { id: 'trim-r2', name: 'trim.mp4', seconds: 20, bytes: 500 }; };
+
+  const saveTrimBtn = viewer.querySelectorAll('button').find(b => b.children.includes('Save trim'));
+  const clickDone = saveTrimBtn.onclick();
+  await tick();
+
+  // Change trim to 9s during round 1; round 2 will be refused
+  video.currentTime = 9;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
+  resolveFirst();
+  await clickDone;
+
+  assert.equal(exports, 0, 'action must stop when second-round save is refused');
+  assert.equal(mock.toasts.filter(t => t.bad).length, 1, 'exactly one error message must be shown');
+  assert.equal(c.edit.from, 3, 'refused second round must not overwrite c.edit');
+
+  // Next flush (on leave) retries and saves the pending 9s edit
+  mock.editHandler = null;
+  viewer.leave();
+  await moments.saved();
+  assert.equal(c.edit.from, 9, 'pending second-round edit must be kept and saved on next flush');
+});
