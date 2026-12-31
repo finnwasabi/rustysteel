@@ -20,12 +20,11 @@ use windows::{
         System::StationsAndDesktops::{
             CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_NAME,
         },
-        UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible},
+        UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY},
     },
 };
 
 const MAX_EDGE: i32 = 240;
-const MAX_MONITORS: usize = 16;
 static REQUEST: Mutex<()> = Mutex::new(());
 static CANCELLED: AtomicU64 = AtomicU64::new(0);
 
@@ -41,7 +40,14 @@ fn thumbnail_size(width: i32, height: i32) -> Option<(i32, i32)> {
     Some((small(width), small(height)))
 }
 
-fn monitors() -> Vec<(String, RECT)> {
+#[derive(PartialEq)]
+struct Display {
+    id: String,
+    rect: RECT,
+    primary: bool,
+}
+
+fn monitors() -> Vec<Display> {
     extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
@@ -49,15 +55,19 @@ fn monitors() -> Vec<(String, RECT)> {
         unsafe {
             if GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool() {
                 let id = String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0').to_owned();
-                (*(data.0 as *mut Vec<(String, RECT)>)).push((id, info.monitorInfo.rcMonitor));
+                (*(data.0 as *mut Vec<Display>)).push(Display {
+                    id,
+                    rect: info.monitorInfo.rcMonitor,
+                    primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                });
             }
         }
         BOOL(1)
     }
-    let mut displays: Vec<(String, RECT)> = Vec::new();
+    let mut displays: Vec<Display> = Vec::new();
     // SAFETY: the callback runs synchronously, only while displays is live.
     if unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut displays as isize)) }.as_bool() {
-        displays.sort_by(|a, b| a.0.cmp(&b.0));
+        displays.sort_by(|a, b| a.id.cmp(&b.id));
         displays
     } else {
         Vec::new()
@@ -171,57 +181,85 @@ fn normal_desktop() -> bool {
         found && String::from_utf16_lossy(&name).trim_end_matches('\0').eq_ignore_ascii_case("Default")
     }
 }
-fn permitted(window: &WebviewWindow, link: &State<super::Link>) -> bool {
-    let Ok(hwnd) = window.hwnd() else {
-        return false;
-    };
+fn selected_monitor(ids: &[String], token: u64) -> Result<&str, String> {
+    match ids {
+        [id] if token != 0 && !id.is_empty() && id.len() <= 256 && !id.contains('\0') => Ok(id),
+        _ => Err("Invalid selected monitor".into()),
+    }
+}
+
+fn matches_selected(displays: &[Display], id: &str, configured: &str) -> bool {
+    if configured.is_empty() {
+        displays.iter().any(|d| d.primary && d.id == id)
+    } else {
+        configured == id
+    }
+}
+
+fn permitted(window: &WebviewWindow, link: &State<super::Link>) -> Option<String> {
+    let hwnd = window.hwnd().ok()?;
     // SAFETY: no preconditions. Do not start a snapshot on a locked/other desktop or after the UI loses focus.
     let focused = || unsafe { GetForegroundWindow() == hwnd && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
     if !focused() || !normal_desktop() {
-        return false;
+        return None;
     }
     // The main process checks config, manual recording phase and privacy
     // atomically under its state locks; this never starts a recording.
-    let enabled = matches!(
-        super::ask(link.clone(), Request::ScreenPreviewAllowed),
-        Ok(Response::ScreenPreviewAllowed { allowed: true })
-    );
-    enabled && focused() && normal_desktop()
+    let Ok(Response::ScreenPreviewAllowed {
+        allowed: true,
+        selected_screen: Some(configured),
+    }) = super::ask(link.clone(), Request::ScreenPreviewAllowed)
+    else {
+        return None;
+    };
+    (focused() && normal_desktop()).then_some(configured)
 }
 
-/// Only called by the explicit Preview button. One response contains length-prefixed BMPs in requested order;
-/// zero length means disconnected or inaccessible. Never substitute another monitor for an exact ID.
-#[tauri::command(async)]
-pub fn monitor_previews(window: WebviewWindow, link: State<super::Link>, ids: Vec<String>, token: u64) -> Result<tauri::ipc::Response, String> {
-    let _guard = REQUEST.try_lock().map_err(|_| "Preview already in progress")?;
-    if token == 0 || ids.is_empty() || ids.len() > MAX_MONITORS || ids.iter().any(|id| id.is_empty() || id.len() > 256) {
-        return Err("Invalid monitor list".into());
-    }
-    let allowed = || CANCELLED.load(Relaxed) != token && permitted(&window, &link);
+/// One invocation, with permission, cancellation and topology rechecked before
+/// returning. The same path accepts synthetic fixtures without touching a display.
+fn snapshot(
+    id: &str,
+    displays: &[Display],
+    mut permitted: impl FnMut() -> Option<String>,
+    mut unchanged: impl FnMut() -> bool,
+    mut cancelled: impl FnMut() -> bool,
+    mut thumbnail: impl FnMut(RECT) -> Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    let mut allowed = || {
+        !cancelled() && permitted().is_some_and(|selected| matches_selected(displays, id, &selected)) && !cancelled() && unchanged() && !cancelled()
+    };
     if !allowed() {
         return Err("Preview unavailable".into());
     }
-    let displays = monitors();
-    let mut result = Vec::new();
-    for id in ids {
-        if !allowed() || monitors() != displays {
-            return Err("Preview unavailable".into());
-        }
-        let bytes = displays
-            .iter()
-            .find(|(name, _)| name == &id)
-            .and_then(|(_, rect)| thumbnail(*rect))
-            .unwrap_or_default();
-        result.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        result.extend_from_slice(&bytes);
-    }
-    if !allowed() || monitors() != displays {
+    let bytes = displays.iter().find(|d| d.id == id).and_then(|d| thumbnail(d.rect)).unwrap_or_default();
+    if !allowed() {
         return Err("Preview unavailable".into());
     }
-    Ok(tauri::ipc::Response::new(result))
+    let mut result = Vec::with_capacity(4 + bytes.len());
+    result.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    result.extend_from_slice(&bytes);
+    Ok(result)
 }
 
-/// Stop a pending batch before its next screen; a completed GDI copy cannot be interrupted.
+/// Called once when the Capture dropdown opens or the committed display changes.
+/// The existing wire format carries one length-prefixed BMP; zero length is unavailable.
+#[tauri::command(async)]
+pub fn monitor_previews(window: WebviewWindow, link: State<super::Link>, ids: Vec<String>, token: u64) -> Result<tauri::ipc::Response, String> {
+    let _guard = REQUEST.try_lock().map_err(|_| "Preview already in progress")?;
+    let id = selected_monitor(&ids, token)?;
+    let displays = monitors();
+    let bytes = snapshot(
+        id,
+        &displays,
+        || permitted(&window, &link),
+        || monitors() == displays,
+        || CANCELLED.load(Relaxed) == token,
+        thumbnail,
+    )?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Cancel an in-flight snapshot; a GDI copy already in progress cannot be interrupted.
 #[tauri::command]
 pub fn cancel_monitor_previews(token: u64) {
     CANCELLED.store(token, Relaxed);
@@ -230,6 +268,99 @@ pub fn cancel_monitor_previews(token: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn request_accepts_only_one_exact_monitor() {
+        let a = String::from("screen-a");
+        assert_eq!(selected_monitor(std::slice::from_ref(&a), 1).unwrap(), "screen-a");
+        assert!(selected_monitor(&[], 1).is_err());
+        assert!(selected_monitor(&[a.clone(), a.clone()], 1).is_err());
+        assert!(selected_monitor(&[a], 0).is_err());
+        for id in [String::new(), "a\0b".into(), "a".repeat(257)] {
+            assert!(selected_monitor(&[id], 1).is_err());
+        }
+    }
+
+    fn display(id: &str, primary: bool, left: i32) -> Display {
+        Display {
+            id: id.into(),
+            rect: RECT {
+                left,
+                top: 0,
+                right: left + 1920,
+                bottom: 1080,
+            },
+            primary,
+        }
+    }
+
+    #[test]
+    fn selection_matches_config_or_current_primary_without_fallback() {
+        let displays = [display("screen-a", true, 0), display("screen-b", false, -1920)];
+        assert!(matches_selected(&displays, "screen-b", "screen-b"));
+        assert!(!matches_selected(&displays, "screen-a", "screen-b"));
+        assert!(!matches_selected(&displays, "SCREEN-B", "screen-b"));
+        assert!(matches_selected(&displays, "screen-a", ""));
+        assert!(!matches_selected(&displays, "screen-b", ""));
+        assert!(!matches_selected(&[], "screen-a", ""));
+    }
+
+    #[test]
+    fn selected_snapshot_takes_one_small_image_only() {
+        let displays = [display("a", true, 0), display("b", false, -1920)];
+        let mut calls = 0;
+        let result = snapshot(
+            "b",
+            &displays,
+            || Some("b".into()),
+            || true,
+            || false,
+            |rect| {
+                assert_eq!(rect.left, -1920);
+                calls += 1;
+                Some(vec![7, 8, 9])
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(result, [3, 0, 0, 0, 7, 8, 9]);
+        assert_eq!(
+            snapshot(
+                "missing",
+                &displays,
+                || Some("missing".into()),
+                || true,
+                || false,
+                |_| panic!("no fallback")
+            )
+            .unwrap(),
+            [0; 4]
+        );
+        assert!(snapshot("a", &displays, || Some("b".into()), || true, || false, |_| panic!("not selected")).is_err());
+        assert!(snapshot("a", &displays, || None, || true, || false, |_| panic!("not permitted")).is_err());
+    }
+
+    #[test]
+    fn snapshot_discards_after_cancel_topology_or_selected_source_change() {
+        use std::cell::Cell;
+        let displays = [display("a", true, 0), display("b", false, 1920)];
+        for change in 0..3 {
+            let copied = Cell::new(false);
+            let result = snapshot(
+                "a",
+                &displays,
+                || Some(if change == 0 && copied.get() { "b" } else { "a" }.into()),
+                || !(change == 1 && copied.get()),
+                || change == 2 && copied.get(),
+                |_| {
+                    copied.set(true);
+                    Some(vec![42])
+                },
+            );
+            assert!(copied.get());
+            assert!(result.is_err());
+        }
+    }
+
     #[test]
     fn thumbnail_size_fits_landscape() {
         assert_eq!(thumbnail_size(1920, 1080), Some((240, 135)));

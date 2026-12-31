@@ -29,7 +29,7 @@ test('full recording is distinct from replay and explicitly confirmed', async ()
   assert.deepEqual(requests(), [{type:'screen_recording', active:true}]);
   assert.deepEqual(state.config.capture, config);
   assert.match(T.questions.at(-1).detail, /60 minutes/);
-  assert.ok(button('Start Desktop Capture'));
+  assert.equal(button('Start Desktop Capture'), undefined);
 });
 test('stop saves explicitly and never changes saved replay configuration', async () => {
   open({screen_recording:{phase:'recording',elapsed_seconds:83}});
@@ -47,8 +47,6 @@ test('the saving control is disabled and does not start another recording', asyn
 });
 
 for (const [label, type, status] of [
-  ['Start Desktop Capture','desktop_capture',{}],
-  ['Stop Desktop Capture','desktop_capture',{manual_desktop_capture:true}],
   ['Record Screen','screen_recording',{}],
   ['Stop & Save','screen_recording',{screen_recording:{phase:'recording',elapsed_seconds:1}}],
 ]) test(label+' closes the picker before sending the request', async () => {

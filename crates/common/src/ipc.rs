@@ -297,6 +297,9 @@ pub enum Response {
     Ok,
     ScreenPreviewAllowed {
         allowed: bool,
+        /// Empty selects the current Windows primary display. Missing denies preview in the new UI.
+        #[serde(default)]
+        selected_screen: Option<String>,
     },
     Config {
         #[serde(default)]
