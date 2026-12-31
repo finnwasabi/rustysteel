@@ -152,6 +152,7 @@ function draw() {
 onRefresh(draw);
 
 function paint() {
+  if (!state.config) return;
   const now = new Map(playing);
   for (const [id, box] of pads) {
     box.classList.toggle('on', now.has(id));

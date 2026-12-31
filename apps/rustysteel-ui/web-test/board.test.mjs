@@ -131,7 +131,7 @@ const catalog = JSON.parse(await readFile(new URL('../web/locales.json', import.
 const { chooseLanguage, t: tr } = await import('../web/i18n.js');
 chooseLanguage(catalog, 'vi');
 
-const { refresh } = await import('../web/ui.js');
+const { refresh, state } = await import('../web/ui.js');
 const board = await import('../web/board.js');
 await import('../web/share.js');
 
@@ -710,4 +710,71 @@ test('remove waits for a click that is still stopping the sound and does not sta
   assert.equal(mock.config.board.sounds.length, 0);
   assert.ok(lastTimer(), 'polling must continue after the removal');
   assert.equal(steps.length, 0);
+});
+
+const beforeConfig = async (answer) => {
+  const rejections = [];
+  const onReject = reason => rejections.push(reason);
+  process.on('unhandledRejection', onReject);
+  try {
+    mock.askHandler = async () => ({ playing: [], used: false });
+    board.show();
+    await tick();
+    state.config = undefined;
+    state.status = undefined;
+    mock.askHandler = answer;
+    mock.requests.length = 0;
+    timers.length = 0;
+    pageEl().hidden = false;
+    board.show();
+    await tick();
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(rejections, [], 'status before config must not throw');
+    assert.ok(lastTimer(), 'the next poll must still be scheduled');
+    await refresh();
+    await tick();
+    assert.deepEqual(rejections, [], 'loading the config must not throw');
+  } finally {
+    process.off('unhandledRejection', onReject);
+  }
+};
+
+test('status before config with nothing playing still polls and draws after the config arrives', async () => {
+  await beforeConfig(async () => ({ playing: [], used: false }));
+  assert.equal(newsEl().textContent, TEXT_UNUSED);
+  assert.equal(haltEl().hidden, false);
+  assert.equal(haltEl().disabled, true);
+  assert.equal(pad0().classList.contains('on'), false);
+  mock.askHandler = async () => ({ playing: [], used: false });
+  lastTimer().f();
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_UNUSED);
+});
+
+test('status before config with a sound playing still polls and makes Stop usable after the config arrives', async () => {
+  await beforeConfig(async () => ({ playing: [['s1', 0.4]], used: true }));
+  assert.equal(newsEl().textContent, TEXT_USED);
+  assert.equal(haltEl().hidden, false);
+  assert.equal(haltEl().disabled, false);
+  assert.equal(pad0().classList.contains('on'), true);
+  mock.askHandler = async req => {
+    if (req.type === 'stop_sounds') return {};
+    return { playing: [['s1', 0.5]], used: true };
+  };
+  haltEl().onclick();
+  await tick();
+  assert.ok(mock.requests.some(r => r.type === 'stop_sounds'));
+});
+
+test('failed status before config still polls and shows unknown text after the config arrives', async () => {
+  await beforeConfig(async () => { throw 'status failed'; });
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.notEqual(newsEl().textContent, TEXT_USED);
+  assert.notEqual(newsEl().textContent, TEXT_UNUSED);
+  assert.equal(haltEl().hidden, false);
+  assert.equal(haltEl().disabled, true);
+  mock.askHandler = async () => { throw 'status failed'; };
+  lastTimer().f();
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
 });
