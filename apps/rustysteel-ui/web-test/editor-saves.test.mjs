@@ -784,3 +784,35 @@ test('a clip the player can play but whose details cannot be read is shared as a
   assert.equal(mock.dialogs, 1, 'not when the player cannot play it either');
   assert.ok(mock.toasts.some(t => t.title === 'This clip cannot be read'));
 });
+
+// A share is one more line in the list of shares, not a value that takes the place of the older one.
+const sites = c => (c.shared || []).map(s => s.site);
+test('two shares made while a save runs are both written, once each and in order', async () => {
+  const c = fresh('d-share-busy');
+  gate();
+  const busy = moments.edit(c, { starred: true });
+  await tick();
+  const a = moments.edit(c, { shared: 'a' }), b = moments.edit(c, { shared: 'b' });
+  assert.deepEqual(sites(moments.wanted(c)), ['a', 'b'], 'while they wait they are shown as shares');
+  await answerAll();
+  assert.deepEqual([await busy, await a, await b], [true, true, true]);
+  assert.deepEqual(writes.map(w => w.what.shared), [undefined, 'a', 'b']);
+  assert.deepEqual(sites(c), ['a', 'b']);
+});
+
+test('a refused share is written again before the next one, and neither twice', async () => {
+  const c = fresh('d-share-refused');
+  gate();
+  const a = moments.edit(c, { shared: 'a' });
+  await tick();
+  writes[0].no();
+  assert.equal(await a, false);
+  assert.deepEqual(sites(moments.wanted(c)), ['a'], 'the refused share still waits');
+  const b = moments.edit(c, { shared: 'b' });
+  await answerAll();
+  assert.equal(await b, true);
+  assert.deepEqual(writes.map(w => w.what.shared), ['a', 'a', 'b']);
+  assert.deepEqual(sites(c), ['a', 'b']);
+  assert.equal(await moments.settle(c), true, 'nothing is left to write');
+  assert.equal(writes.length, 3);
+});
