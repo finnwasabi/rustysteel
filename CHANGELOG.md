@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- A sound packet that comes late no longer makes every channel drop out. With a headset whose clock runs a little faster than the channels, this happened about twice a minute.
+
 ## [0.13.12] - 2026-12-31
 
 ### Fixed
