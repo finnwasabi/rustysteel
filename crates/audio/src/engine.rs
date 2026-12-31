@@ -630,6 +630,43 @@ pub(crate) fn started<T>(id: &str, raw: bool, start: impl Fn(&IAudioClient) -> R
     Ok((c, done))
 }
 
+/// The quick path reads and writes native f32 frames. A 32-bit PCM container is not float.
+fn float_mix(f: &WAVEFORMATEX, extension: Option<WAVEFORMATEXTENSIBLE>) -> bool {
+    f.nChannels > 0
+        && f.nSamplesPerSec == RATE
+        && f.wBitsPerSample == 32
+        && u32::from(f.nBlockAlign) == u32::from(f.nChannels) * 4
+        && (f.wFormatTag == 3
+            || (f.wFormatTag == 0xFFFE
+                && f.cbSize >= 22
+                && extension.is_some_and(|e| {
+                    let sub = e.SubFormat;
+                    sub == GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71)
+                // SAFETY: this union contains the valid bits in a float WAVEFORMATEXTENSIBLE.
+                && unsafe { e.Samples.wValidBitsPerSample } == 32
+                })))
+}
+
+#[test]
+fn quick_mic_requires_native_float_frames() {
+    let mut f = format(2);
+    let mut header = f.Format;
+    assert!(float_mix(&header, Some(f)));
+    f.SubFormat = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    assert!(!float_mix(&header, Some(f)));
+    assert!(!float_mix(&header, None));
+    header.wFormatTag = 3;
+    header.cbSize = 0;
+    assert!(float_mix(&header, None));
+    header.wFormatTag = 1;
+    assert!(!float_mix(&header, None));
+    header.wFormatTag = 3;
+    header.nBlockAlign = 4;
+    assert!(!float_mix(&header, None));
+    header.nChannels = 0;
+    header.nBlockAlign = 0;
+    assert!(!float_mix(&header, None));
+}
 /// A shared stream with the shortest period the device offers. Returns its channel count. Only for a device that nobody else
 /// uses: see `Stuck` for what it does to the others.
 pub(crate) fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORMATEX) -> bool) -> Result<Option<usize>> {
@@ -638,7 +675,15 @@ pub(crate) fn quick(client: &IAudioClient, flags: u32, usable: impl Fn(&WAVEFORM
     unsafe {
         let f = c.GetMixFormat()?;
         let channels = (*f).nChannels as usize;
-        let result = if usable(&*f) {
+        let result = if float_mix(
+            &*f,
+            if (*f).wFormatTag == 0xFFFE && (*f).cbSize >= 22 {
+                Some(std::ptr::read_unaligned(f.cast::<WAVEFORMATEXTENSIBLE>()))
+            } else {
+                None
+            },
+        ) && usable(&*f)
+        {
             let (mut usual, mut unit, mut least, mut most) = (0, 0, 0, 0);
             c.GetSharedModeEnginePeriod(f, &mut usual, &mut unit, &mut least, &mut most)
                 .and_then(|()| c.InitializeSharedAudioStream(flags, least, f, None))

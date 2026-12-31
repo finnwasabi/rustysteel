@@ -455,11 +455,7 @@ fn supervise(shared: &Arc<Shared>) {
                 if !again {
                     // Nobody listened to what is still in there. A sound that plays goes on when only the settings are new.
                     shared.board.clear();
-                    // Perhaps the PC has more time now.
-                    let pace = shared.pace.load(Relaxed);
-                    if pace < PIECES.len() {
-                        shared.pace.store(pace.saturating_sub(1), Relaxed);
-                    }
+                    // Retain a learned stable period across calls; the compatibility setting can reset it.
                 }
                 *lock(&shared.input) = Some(setup.input.id.clone());
                 let (s, now) = (shared.clone(), setup.clone());
@@ -504,6 +500,7 @@ struct Capture {
     packets: IAudioCaptureClient,
     channels: usize,
     mono: Vec<[f32; 1]>,
+    splice: Splice,
     /// Counts `studio::cut_off` in what comes in, when there is a recording
     cut_off: Option<usize>,
 }
@@ -563,12 +560,13 @@ impl Capture {
             packets,
             channels,
             mono: Vec::with_capacity(4800),
+            splice: Splice::default(),
             cut_off: None,
         })
     }
 
     /// Gives every packet that has arrived to `chain`, and what comes out of that to `out`.
-    fn read(&mut self, chain: &mut Chain, mut out: impl FnMut(&[f32])) -> Result<()> {
+    fn read(&mut self, chain: &mut Chain, health: &mut Health, mut out: impl FnMut(&[f32])) -> Result<()> {
         // SAFETY: the packet has `frames` frames in the format from `new`, and is not used after its release.
         unsafe {
             while self.packets.GetNextPacketSize()? > 0 {
@@ -583,12 +581,17 @@ impl Capture {
                     let x = std::slice::from_raw_parts(data as *const f32, n * self.channels);
                     // Microphones often use only one of two channels, or both for the same. The mean would be too quiet
                     // in the first case, so the first channel counts, as in Sonar.
-                    self.mono.extend(x.chunks_exact(self.channels).map(|x| [x[0]]));
+                    first_channel(&mut self.mono, x, self.channels);
                 }
                 self.packets.ReleaseBuffer(frames)?;
+                health.packet(flags, &self.mono, frames as usize - n);
                 if let Some(n) = &mut self.cut_off {
                     *n += studio::cut_off(self.mono.as_flattened());
                 }
+                self.splice.packet(
+                    &mut self.mono,
+                    flags & windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
+                );
                 chain.process(&self.mono, |y| out(y.as_flattened()));
             }
         }
@@ -663,17 +666,11 @@ impl Player {
             let b = self.buffer.GetBuffer(sound.len() as u32)?;
             if self.alone {
                 let b = std::slice::from_raw_parts_mut(b, sound.len() * 6);
-                for (o, x) in b.as_chunks_mut::<6>().0.iter_mut().zip(sound) {
-                    let [x, y, z, _] = ((x.clamp(-1.0, 1.0) * 8_388_607.0) as i32).to_le_bytes();
-                    *o = [x, y, z, x, y, z];
-                }
+                pcm24(b, sound);
                 return self.buffer.ReleaseBuffer(sound.len() as u32, 0);
             }
             let b = std::slice::from_raw_parts_mut(b as *mut f32, sound.len() * self.channels);
-            for (o, x) in b.chunks_exact_mut(self.channels).zip(sound) {
-                o.fill(0.0);
-                o[..self.channels.min(2)].fill(*x);
-            }
+            spread(b, sound, self.channels);
             self.buffer.ReleaseBuffer(sound.len() as u32, 0)
         }
     }
@@ -683,6 +680,59 @@ impl Player {
         unsafe { self.client.Start() }
     }
 }
+
+/// A capture discontinuity may splice two unrelated samples without ever emptying the queue.
+/// Fade from the last good sample over 2 ms; no samples are held or added, and ordinary packets
+/// remain bit-for-bit unchanged. Very short packets complete the fade in the following packet.
+#[derive(Default)]
+struct Splice {
+    last: Option<f32>,
+    from: f32,
+    left: usize,
+}
+impl Splice {
+    const FRAMES: usize = 96;
+
+    fn packet(&mut self, mono: &mut [[f32; 1]], discontinuity: bool) {
+        if mono.is_empty() {
+            return;
+        }
+        if discontinuity {
+            if let Some(last) = self.last {
+                self.from = last;
+                self.left = Self::FRAMES;
+            }
+        }
+        let count = self.left.min(mono.len());
+        for [v] in &mut mono[..count] {
+            let old = self.left as f32 / Self::FRAMES as f32;
+            *v = self.from * old + *v * (1.0 - old);
+            self.left -= 1;
+        }
+        self.last = mono.last().map(|v| v[0]);
+    }
+}
+fn first_channel(mono: &mut Vec<[f32; 1]>, x: &[f32], channels: usize) {
+    mono.extend(x.chunks_exact(channels).map(|x| [x[0]]));
+}
+
+fn pcm24(b: &mut [u8], sound: &[f32]) {
+    for (o, x) in b.as_chunks_mut::<6>().0.iter_mut().zip(sound) {
+        let [x, y, z, _] = ((x.clamp(-1.0, 1.0) * 8_388_607.0) as i32).to_le_bytes();
+        *o = [x, y, z, x, y, z];
+    }
+}
+
+fn spread(b: &mut [f32], sound: &[f32], channels: usize) {
+    for (o, x) in b.chunks_exact_mut(channels).zip(sound) {
+        o.fill(0.0);
+        o[..channels.min(2)].fill(*x);
+    }
+}
+
+#[cfg(test)]
+#[path = "sonar_lab.rs"]
+mod sonar_lab;
 
 impl Drop for Player {
     fn drop(&mut self) {
@@ -812,12 +862,59 @@ impl Wire {
     }
 }
 
-/// One session, on its own thread. Ends without an error only when asked to.
+/// Counters on the audio thread only. Do not retain samples or log in the packet loop.
+#[derive(Default, Debug)]
+struct Health {
+    packets: u64,
+    first_discontinuity: bool,
+    discontinuities: u64,
+    truncated_frames: u64,
+    near_full_scale: u64,
+    opens: u32,
+    last_exclusive: bool,
+    last_frames: usize,
+    pro_audio: bool,
+    dry: u64,
+    missed: u64,
+    late: u64,
+}
+
+impl Health {
+    fn packet(&mut self, flags: u32, mono: &[[f32; 1]], truncated: usize) {
+        use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY;
+        if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
+            if self.packets == 0 {
+                self.first_discontinuity = true;
+            } else {
+                self.discontinuities += 1;
+            }
+        }
+        self.packets += 1;
+        self.truncated_frames += truncated as u64;
+        self.near_full_scale += mono.iter().map(|v| u32::from(v[0].abs() >= 0.999)).sum::<u32>() as u64;
+    }
+
+    fn opened(&mut self, exclusive: bool, frames: usize) {
+        self.opens += 1;
+        self.last_exclusive = exclusive;
+        self.last_frames = frames;
+    }
+}
+
 fn run(shared: &Shared, setup: &Setup) -> Result<()> {
+    let mut health = Health::default();
+    let result = run_session(shared, setup, &mut health);
+    log!("microphone session: {health:?}");
+    result
+}
+
+/// One session, on its own thread. Ends without an error only when asked to.
+fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()> {
     let _com = Com::new()?;
     let mut task = 0;
     // SAFETY: `task` lives through the call. Without the priority sound still works, just less safely.
     let _priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
+    health.pro_audio = _priority.is_some();
     // In this order, so that a plan that comes in between counts as fresh.
     shared.fresh.store(false, Relaxed);
     let plan = lock(&shared.plan).clone();
@@ -832,6 +929,7 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         mut period,
         mut size,
     } = Wire::open(shared, setup, &event)?;
+    health.opened(wire.alone, size);
     let monitor = match &setup.monitor {
         Some(id) => {
             let p = Player::new(id, 0, true)?;
@@ -874,15 +972,15 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         }
         out.new = 0;
         capture.cut_off = shared.recording.load(Relaxed).then_some(0);
-        capture.read(&mut chain, |x| out.put(x))?;
+        capture.read(&mut chain, health, |x| out.put(x))?;
         // Short pieces go at once: waiting would win half a millisecond, and on a busy PC a sleep ends milliseconds late.
         if !wire.alone {
             let last = (woke + period).checked_sub(margin).unwrap_or(woke);
             std::thread::sleep(last.checked_sub(CLOSE).unwrap_or(woke).saturating_duration_since(Instant::now()));
-            capture.read(&mut chain, |x| out.put(x))?;
+            capture.read(&mut chain, health, |x| out.put(x))?;
             std::thread::sleep(last.saturating_duration_since(Instant::now()));
             out.new = 0;
-            capture.read(&mut chain, |x| out.put(x))?;
+            capture.read(&mut chain, health, |x| out.put(x))?;
         }
         if let Some(n) = capture.cut_off.filter(|n| *n > 0) {
             shared.cut_off.fetch_add(n, Relaxed);
@@ -897,6 +995,8 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         // Two pieces are on the way at any time. So this one was too late when two have gone since the wake-up before.
         let late = wire.alone && std::mem::replace(&mut before, woke).elapsed() > period * 2;
         let missing = out.line.dry - dry;
+        health.dry += u64::from(missing);
+        health.missed += u64::from(late);
         dry = out.line.dry;
         shared.gaps.fetch_add(missing + u32::from(late), Relaxed);
         if wire.alone && (late || missing > 0) {
@@ -912,6 +1012,7 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         if shared.rewire.swap(false, Relaxed) {
             drop(wire); // it can only be there once
             Wire { player: wire, period, size } = Wire::open(shared, setup, &event)?;
+            health.opened(wire.alone, size);
             wire.start()?;
             piece.resize(size.max(LEAD), 0.0);
             before = Instant::now();
@@ -920,6 +1021,7 @@ fn run(shared: &Shared, setup: &Setup) -> Result<()> {
         }
         if woke.elapsed() + Duration::from_micros(300) > period {
             shared.late.fetch_add(1, Relaxed);
+            health.late += 1;
             margin = (margin + MARGIN / 5).min(MOST_MARGIN);
         }
         if let Some((p, line)) = &mut out.monitor {
@@ -962,6 +1064,43 @@ fn play(shared: &Shared) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_discontinuity_fades_without_delaying_or_changing_other_packets() {
+        let mut s = Splice::default();
+        let mut a = [[0.4]; 100];
+        s.packet(&mut a, true);
+        assert_eq!(a, [[0.4]; 100]); // startup flag is not a discontinuity
+        let mut b = [[-0.4]; 48];
+        s.packet(&mut b, true);
+        assert_eq!(b[0], [0.4]);
+        assert_eq!(s.left, 48);
+        let mut c = [[-0.4]; 100];
+        s.packet(&mut c, false);
+        assert_eq!(c[0], [0.0]);
+        assert_eq!(c[48..], [[-0.4]; 52]);
+        assert_eq!(s.left, 0);
+        let mut d = [[0.3]; 100];
+        s.packet(&mut d, false);
+        assert_eq!(d, [[0.3]; 100]);
+    }
+
+    #[test]
+    fn input_discontinuities_are_distinct_from_startup_and_output_gaps() {
+        use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY;
+        let flag = AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32;
+        let mut h = Health::default();
+        h.opened(true, 144);
+        h.packet(flag, &[[0.0]], 0);
+        assert!(h.first_discontinuity);
+        assert_eq!(h.discontinuities, 0);
+        h.packet(0, &[[1.0], [-1.0], [0.98]], 0);
+        h.packet(flag | AUDCLNT_BUFFERFLAGS_SILENT.0 as u32, &[[0.0]], 4);
+        h.opened(false, 480);
+        assert_eq!((h.packets, h.discontinuities, h.near_full_scale, h.truncated_frames), (3, 1, 2, 4));
+        assert_eq!((h.dry, h.missed, h.late), (0, 0, 0));
+        assert_eq!((h.opens, h.last_exclusive, h.last_frames), (2, false, 480));
+    }
 
     #[test]
     fn steam_microphone_stays_shared_at_every_pace() {

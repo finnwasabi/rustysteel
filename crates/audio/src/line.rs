@@ -14,6 +14,8 @@ const MOST: usize = 480;
 const EXCESS: usize = 720;
 const EARLY: usize = 144;
 const FADE: usize = 240;
+/// Taper missing sound to and from silence without adding any queued frames.
+const EDGE: usize = 96;
 const ROOM: usize = 1 << 15;
 
 pub struct Line {
@@ -32,6 +34,10 @@ pub struct Line {
     packet: usize,
     /// Times that sound was missing
     pub dry: u32,
+    last: f32,
+    release: usize,
+    attack: usize,
+    attack_from: f32,
 }
 
 impl Default for Line {
@@ -51,6 +57,10 @@ impl Default for Line {
             live: false,
             packet: 0,
             dry: 0,
+            last: 0.0,
+            release: 0,
+            attack: 0,
+            attack_from: 0.0,
         }
     }
 }
@@ -80,27 +90,36 @@ impl Line {
     pub fn take(&mut self, out: &mut [f32], lucky: usize) {
         out.fill(0.0);
         if !self.live && self.ready() < out.len() + self.spare + self.packet {
+            self.silence_edge(out);
             return;
         }
         if !self.live {
             self.live = true;
+            self.attack_from = self.last * self.release as f32 / EDGE as f32;
+            self.release = 0;
             self.looks = 0;
         }
-        for o in out.iter_mut() {
+        for i in 0..out.len() {
             if self.ready() < 2 {
                 // The silence that follows is the missing time, so the next sound is not late again.
                 self.live = false;
                 self.dry += 1;
                 self.spare = (self.spare + SPARE / 2).min(MOST);
                 (self.least, self.rounds) = (usize::MAX, 0);
+                self.finish_edge(&mut out[..i]);
+                self.release = EDGE;
+                self.attack = EDGE;
+                self.silence_edge(&mut out[i..]);
                 return;
             }
             let x = self.queue[self.at..].as_chunks::<1>().0.first_chunk().expect("a whole window");
-            [*o] = self.table.read(x, self.part);
+            [out[i]] = self.table.read(x, self.part);
+
             self.part += self.speed;
             self.at += self.part as usize;
             self.part = self.part.fract();
         }
+        self.finish_edge(out);
         self.least = self.least.min(self.ready().saturating_sub(lucky));
         self.rounds += 1;
         if self.rounds == ROUNDS {
@@ -116,6 +135,27 @@ impl Line {
         }
     }
 
+    fn finish_edge(&mut self, out: &mut [f32]) {
+        let count = self.attack.min(out.len());
+        for value in &mut out[..count] {
+            self.attack -= 1;
+            let old = self.attack as f32 / EDGE as f32;
+            *value = self.attack_from * old + *value * (1.0 - old);
+        }
+        if let Some(last) = out.last() {
+            self.last = *last;
+        }
+    }
+    fn silence_edge(&mut self, out: &mut [f32]) {
+        let count = self.release.min(out.len());
+        for value in &mut out[..count] {
+            self.release -= 1;
+            *value = self.last * self.release as f32 / EDGE as f32;
+        }
+        if self.release == 0 {
+            self.last = 0.0;
+        }
+    }
     /// Leaves out `n` frames.
     fn skip(&mut self, n: usize) {
         let fade = FADE.min(self.ready() - n);
@@ -202,6 +242,31 @@ mod tests {
         }
         assert!(line.ready() < SPARE + EARLY + 1, "{} still wait", line.ready());
         assert!(step < 0.5 * 0.02 + 1.0 / FADE as f32 * 1.6, "a jump of {step}");
+    }
+
+    #[test]
+    fn underrun_and_recovery_taper_the_edges_without_adding_frames() {
+        let mut l = Line::default();
+        let mut block = [0.0; 144];
+        l.put(&[0.4; 720]);
+        l.put(&[0.4; 720]);
+        let mut prev = 0.0f32;
+        let mut worst = 0.0f32;
+        for round in 0..30 {
+            if round == 20 {
+                l.put(&[0.4; 720]);
+                l.put(&[0.4; 720]);
+            }
+            l.take(&mut block, 0);
+            for x in block {
+                if round > 1 {
+                    worst = worst.max((x - prev).abs());
+                }
+                prev = x;
+            }
+        }
+        assert!(l.dry > 0);
+        assert!(worst < 0.015, "underrun edge {worst}");
     }
 
     #[test]
