@@ -440,9 +440,9 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .capture-current .dot { flex: none; }
 .dot.recording { background: var(--bad); }
 .capture-picker > .capture-video-action { width: 100%; min-height: 42px; height: auto; padding: 9px 12px; justify-content: center; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); font-weight: 600; white-space: normal; }
-.capture-picker > .capture-video-action:hover:not(:disabled):not(.stop-video) { background: var(--strong); border-color: var(--strong); }
-.capture-picker > .capture-video-action.stop-video { background: color-mix(in oklab, var(--bad) 12%, var(--pop)); color: var(--bad); border-color: var(--bad); }
-.capture-picker > .capture-video-action.stop-video:hover:not(:disabled) { background: color-mix(in oklab, var(--bad) 20%, var(--pop)); }
+.capture-picker > .capture-video-action:is(:hover,:focus-visible):not(:disabled):not(.stop-video) { background: var(--strong); border-color: var(--strong); }
+.capture-picker > .capture-video-action.stop-video { background: color-mix(in oklab, var(--bad) 12%, var(--pop)); color: color-mix(in oklab, var(--bad) 75%, var(--ink)); border-color: var(--bad); }
+.capture-picker > .capture-video-action.stop-video:is(:hover,:focus-visible):not(:disabled) { background: color-mix(in oklab, var(--bad) 20%, var(--pop)); }
 .capture-picker > .capture-video-action:disabled { background: var(--raised); border-color: var(--line); color: var(--dim); opacity: 1; }
 .capture-picker > .capture-hint { font-size: 12px; text-align: center; margin-top: -4px; }
 .capture-device-body { min-width: 0; display: grid; gap: 6px; }
