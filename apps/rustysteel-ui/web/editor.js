@@ -46,7 +46,9 @@ export async function play(c) {
 
   // Playing
 
-  const jump = s => { video.currentTime = limit(s, 0, Math.max(0, seconds - 0.5 / fps)); last = video.currentTime; paint(); };
+  // Whether the end of the trim stopped the player, or "Go to end" took it there. Each seek ends that.
+  let atTrimEnd = false;
+  const jump = s => { atTrimEnd = false; video.currentTime = limit(s, 0, Math.max(0, seconds - 0.5 / fps)); last = video.currentTime; paint(); };
   const number = () => Math.floor(video.currentTime * fps + 0.01);
   // The middle of a picture, so that rounding never shows the one beside it
   const frame = n => { video.pause(); jump((number() + n + 0.5) / fps); };
@@ -55,15 +57,18 @@ export async function play(c) {
   const toggle = () => {
     if (video.error) { tries = 0; ran = true; return again(); }
     if (!video.paused) return video.pause();
-    if (video.currentTime >= end() - 1.5 / fps) jump(e.from);
+    // At the end it starts again at the start of the trim. Past the trim it plays on from there.
+    const t = video.currentTime, atClipEnd = seconds > 0 && (video.ended || t >= seconds - 1.5 / fps);
+    if (atClipEnd || e.to && (atTrimEnd || t >= e.to - 0.5 / fps - 1e-4 && t < e.to)) jump(e.from);
     start();
   };
   const swap = (b, name, label) => { b.replaceChildren(icon(name)); b.ariaLabel = b.title = label; };
   const go = square('pause', tr("editor.pause", "Pause"), toggle, 'play main');
-  video.onplay = () => { swap(go, 'pause', tr("editor.pause", "Pause")); wake(); };
+  video.onplay = () => { ran = true; swap(go, 'pause', tr("editor.pause", "Pause")); wake(); };
   video.onpause = () => { swap(go, 'play', tr("editor.play", "Play")); if (!closed) tick(); wake(); };
   video.onended = () => { if (!closed) tick(); wake(); };
-  video.onseeked = () => { if (!closed) { last = video.currentTime; tick(); } };
+  // Draws where the seek really ended, unless a newer one is on its way.
+  video.onseeked = () => { if (!closed && !video.seeking) { last = video.currentTime; paint(); } };
   const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: tr("editor.volume_of_the_player", "Volume of the player"), write: percent, oninput: v => { player.volume = v; player.muted = false; level(); } });
   const mute = square('sound', tr("editor.mute_playback", "Mute playback"), () => { player.muted = !player.muted; level(); });
   const level = () => {
@@ -452,7 +457,7 @@ export async function play(c) {
     make('header', {}, nav('previous', tr("editor.previous_clip", "Previous clip"), -1), nav('next', tr("editor.next_clip", "Next clip"), 1), text('', c.date.toLocaleString(currentLanguage(), { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: tr("editor.open_file_location", "Open file location"), onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', tr("editor.close", "Close"), back)),
     screen, fold, aside,
     make('div', { className: 'controls' }, make('div', { className: 'left' }, loud, loud.out),
-      make('div', {}, snapshot, mute, square('back', tr("editor.go_to_start", "Go to start"), () => jump(e.from)), square('stepback', tr("editor.step_back_one_frame", "Step back one frame (,)"), () => frame(-1)), go, square('step', tr("editor.step_forward_one_frame", "Step forward one frame (.)"), () => frame(1)), square('forward', tr("editor.go_to_end", "Go to end"), () => { video.pause(); jump(end() - 0.5 / fps); }), full),
+      make('div', {}, snapshot, mute, square('back', tr("editor.go_to_start", "Go to start"), () => jump(e.from)), square('stepback', tr("editor.step_back_one_frame", "Step back one frame (,)"), () => frame(-1)), go, square('step', tr("editor.step_forward_one_frame", "Step forward one frame (.)"), () => frame(1)), square('forward', tr("editor.go_to_end", "Go to end"), () => { video.pause(); jump(end() - 0.5 / fps); atTrimEnd = true; }), full),
       make('div', { className: 'right' }, saveButton, make('button', { className: 'main', icon: 'share', onclick: shareIt }, tr("editor.share_clip", "Share clip")), more)),
     timeline);
   box.leave = leave;
@@ -479,7 +484,7 @@ export async function play(c) {
   const tick = () => {
     if (!video.error) ran = !video.paused;
     // The end of the trim stops the player, unless the user went past it.
-    if (!video.paused && e.to && last < e.to && video.currentTime >= e.to - 0.5 / fps && last >= 0) { video.pause(); jump(e.to - 0.5 / fps); }
+    if (!video.paused && e.to && last < e.to && video.currentTime >= e.to - 0.5 / fps && last >= 0) { video.pause(); jump(e.to - 0.5 / fps); atTrimEnd = true; }
     if (video.currentTime !== last) { last = video.currentTime; paint(); }
   };
   const smooth = () => {

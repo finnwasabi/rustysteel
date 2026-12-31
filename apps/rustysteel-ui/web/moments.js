@@ -25,20 +25,23 @@ let listed, loadRun = 0, loadApplied = 0, activeLoad; // what the last look has 
 export async function load(quiet = false) {
   const mine = ++loadRun;
   const work = (async () => {
-    let next, before;
-    // A note that was saved meanwhile may be missing in the answer.
-    do { before = edits; next = await invoke('clips'); } while (before !== edits);
-    // An overtaken load waits for the newest one so callers see the fresh list,
-    // while a failed newer load does not throw away an older good answer.
-    while (activeLoad && activeLoad !== work && loadApplied < mine) {
-      const other = activeLoad;
-      try { await other; } catch {}
-      if (activeLoad === other) break;
-    }
-    if (loadApplied >= mine) {
-      if (!quiet) fill();
-      return;
-    }
+    let next, before, tries = 0;
+    // A save or delete meanwhile, also while it waits, may be missing in the answer. Then it asks again, but not for ever.
+    do {
+      before = edits; next = await invoke('clips');
+      // An overtaken load waits for the newest one so callers see the fresh list,
+      // while a failed newer load does not throw away an older good answer.
+      while (activeLoad && activeLoad !== work && loadApplied < mine) {
+        const other = activeLoad;
+        try { await other; } catch {}
+        if (activeLoad === other) break;
+      }
+      if (loadApplied >= mine) {
+        if (!quiet) fill();
+        return;
+      }
+    } while (before !== edits && ++tries < 10);
+    if (before !== edits) return;
     loadApplied = mine;
     const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
     listed = now;
@@ -201,7 +204,7 @@ const saving = new Set();
 export const saved = async () => { while (saving.size) await Promise.allSettled([...saving]); };
 export const edit = (c, what) => {
   edits++;
-  const work = durable(invoke('edit_clip', { id: c.id, what }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail(tr("moments.not_saved", "Not saved"))).finally(() => { edits++; }));
+  const work = durable(invoke('edit_clip', { id: c.id, what }).finally(() => { edits++; listed = undefined; }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail(tr("moments.not_saved", "Not saved"))));
   // An older one may take longer than the last.
   saving.add(work);
   const done = () => saving.delete(work);
@@ -220,6 +223,8 @@ export async function discard(c) {
     toast(tr("moments.this_clip_was_gone_already", "This clip was gone already"), tr("moments.its_file_was_deleted_or_moved", "Its file was deleted or moved."));
     return true;
   }
+  edits++;
+  known.delete(c.id);
   library.clips = library.clips.filter(x => x !== c);
   listed = undefined;
   toast(tr("moments.clip_deleted", "Clip deleted"), tr("moments.you_can_still_get_it_back_from_the_recycle_bin", "You can still get it back from the recycle bin."));
@@ -260,7 +265,7 @@ function tools() {
     make('button', { icon: 'bin', disabled: !n, onclick: async () => {
       if (!await question({ title: trCount("moments.delete_value_value", n === 1 ? "Delete {n} clip?" : "Delete {n} clips?", n), detail: tr("moments.they_go_to_the_recycle_binvalue", "They go to the recycle bin{detail}.", { detail: all.some(c => c.gg) ? tr("moments.and_steelseries_moments_loses_its_own_too", ", and SteelSeries Moments loses its own too") : '' }), action: tr("moments.delete", "Delete"), bad: true })) return;
       let gone = 0;
-      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; library.clips = library.clips.filter(x => x !== c); picked.delete(c.id); } catch (e) { if (await lost(c)) gone++; else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
+      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; edits++; known.delete(c.id); library.clips = library.clips.filter(x => x !== c); picked.delete(c.id); } catch (e) { if (await lost(c)) gone++; else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
       if (gone) { listed = undefined; toast(trCount("moments.value_value_deleted", gone === 1 ? "{n} clip deleted" : "{n} clips deleted", gone), tr("moments.you_can_still_get_them_back_from_the_recycle_bin", "You can still get them back from the recycle bin.")); }
       picking = false; picked.clear(); fill();
     } }, tr("moments.delete", "Delete")), join, square('close', tr("moments.stop_selecting", "Stop selecting"), stop));

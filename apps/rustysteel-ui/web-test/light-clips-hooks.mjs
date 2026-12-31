@@ -29,7 +29,7 @@ const STUBS = {
     export const shutPopup = () => {};
     export const menu = () => {};
     export const dialog = () => Promise.resolve();
-    export const question = async () => true;
+    export const question = async o => M.questionHandler ? M.questionHandler(o) : true;
     export const once = f => f;
     export const onRefresh = () => {};
     export const change = async () => true;
@@ -44,8 +44,9 @@ const STUBS = {
     export const invoke = async (cmd, args) => {
       if (cmd === 'clips') return M.clipsHandler ? M.clipsHandler() : { folder: 'C:/clips', clips: [], free: 1e10, total: 1e11, memory: 2e9 };
       if (cmd === 'clip_tracks') return { width: 1920, height: 1080, seconds: 30, sounds: ['Game'] };
-      if (cmd === 'clip_details') return { seconds: 30, height: 1080, fps: 60 };
-      if (cmd === 'delete_clip') return undefined;
+      if (cmd === 'clip_details') return M.detailsHandler ? M.detailsHandler(args) : { seconds: 30, height: 1080, fps: 60 };
+      if (cmd === 'edit_clip') return M.editHandler ? M.editHandler(args) : undefined;
+      if (cmd === 'delete_clip') return M.deleteHandler ? M.deleteHandler(args) : undefined;
       return {};
     };
   `,
