@@ -117,6 +117,79 @@ impl Plan {
     }
 }
 
+/// At most one millisecond of amplitude smoothing when a block-based voice
+/// cleaner changes delay. No extra buffered frames or heap storage.
+const VOICE_EDGE: usize = 48;
+
+#[derive(Default)]
+struct VoiceBridge {
+    last: [f32; 2],
+    edge_from: [f32; 2],
+    edge_left: usize,
+    handoff_total: usize,
+    handoff_left: usize,
+    handoff_old: [f32; 2],
+}
+
+impl VoiceBridge {
+    fn idle(&self) -> bool {
+        self.edge_left == 0 && self.handoff_left == 0
+    }
+
+    fn edge(&mut self, from: [f32; 2]) {
+        self.edge_from = from;
+        self.edge_left = VOICE_EDGE;
+    }
+
+    // Keep the boundary continuous, even if an irregular packet leaves only
+    // one missing frame. A small gap holds the last sample until the fade-in;
+    // a longer gap fades it to zero rather than jumping into silence.
+    fn gap(&mut self, missing: &mut [[f32; 2]]) {
+        if missing.is_empty() {
+            return;
+        }
+        let start = self.last;
+        if missing.len() >= VOICE_EDGE {
+            for (i, x) in missing.iter_mut().enumerate() {
+                let gain = 1.0 - ((i + 1).min(VOICE_EDGE) as f32 / VOICE_EDGE as f32);
+                *x = start.map(|v| v * gain);
+            }
+        } else {
+            missing.fill(start);
+        }
+        self.edge(*missing.last().expect("nonempty"));
+    }
+
+    fn smooth(&mut self, frames: &mut [[f32; 2]]) {
+        let n = frames.len().min(self.edge_left);
+        for x in &mut frames[..n] {
+            let t = (VOICE_EDGE - self.edge_left + 1) as f32 / VOICE_EDGE as f32;
+            *x = std::array::from_fn(|i| self.edge_from[i] + (x[i] - self.edge_from[i]) * t);
+            self.edge_left -= 1;
+        }
+    }
+
+    // The remaining delayed frames cannot be played in series with live
+    // samples without adding delay. Fade them into the live stream instead of
+    // dropping them at full level. Maintain progress across short buffers.
+    fn handoff(&mut self, queued: &mut VecDeque<[f32; 2]>, frames: &mut [[f32; 2]]) {
+        if self.handoff_left == 0 && !queued.is_empty() {
+            self.handoff_total = queued.len().max(VOICE_EDGE);
+            self.handoff_left = self.handoff_total;
+            self.handoff_old = self.last;
+        }
+        let n = frames.len().min(self.handoff_left);
+        for x in &mut frames[..n] {
+            if let Some(old) = queued.pop_front() {
+                self.handoff_old = old;
+            }
+            let t = (self.handoff_total - self.handoff_left + 1) as f32 / self.handoff_total as f32;
+            *x = std::array::from_fn(|i| self.handoff_old[i] + (x[i] - self.handoff_old[i]) * t);
+            self.handoff_left -= 1;
+        }
+    }
+}
+
 pub struct Chain {
     surround: Option<Surround>,
     /// 0 is the downmix, 1 is surround
@@ -128,6 +201,7 @@ pub struct Chain {
     voice: Voice<2>,
     /// Sound that came out of `voice` and was not passed on yet
     spoken: VecDeque<[f32; 2]>,
+    voice_bridge: VoiceBridge,
     /// Volume in dB that Windows applied before the sound came here
     pub slider: f64,
     gain: f64,
@@ -148,6 +222,7 @@ impl Chain {
             loudness: plan.loudness,
             voice: Voice::new(&plan.voice),
             spoken: VecDeque::with_capacity(2 * frames + 2048),
+            voice_bridge: VoiceBridge::default(),
             slider: 0.0,
             gain: plan.gain,
             target: plan.gain,
@@ -185,6 +260,7 @@ impl Chain {
             && self.wet == self.wanted
             && self.voice.idle()
             && self.spoken.is_empty()
+            && self.voice_bridge.idle()
             && self.leveler.at_rest(self.loudness)
             && self.eq.at_rest()
     }
@@ -196,6 +272,7 @@ impl Chain {
                 s.wait(input.len());
             }
             self.gain = self.target;
+            self.voice_bridge.last = [0.0; 2];
             return output.fill([0.0; 2]);
         }
         let wet = match &mut self.surround {
@@ -218,9 +295,24 @@ impl Chain {
             }
         }
         if !self.voice.idle() {
-            self.speak(output);
-        } else if !self.spoken.is_empty() {
-            self.spoken.clear();
+            // If effects return mid-handoff, first finish the short blend to
+            // live input. Starting another cleaner with an old partial queue
+            // would splice delayed and current sound at an arbitrary phase.
+            let prefix = output.len().min(self.voice_bridge.handoff_left);
+            if prefix != 0 {
+                self.voice_bridge.handoff(&mut self.spoken, &mut output[..prefix]);
+                self.voice_bridge.smooth(&mut output[..prefix]);
+                self.voice_bridge.last = output[prefix - 1];
+            }
+            if prefix < output.len() {
+                self.speak(&mut output[prefix..]);
+            }
+        } else if !self.spoken.is_empty() || !self.voice_bridge.idle() {
+            self.voice_bridge.handoff(&mut self.spoken, output);
+            self.voice_bridge.smooth(output);
+        }
+        if let Some(last) = output.last() {
+            self.voice_bridge.last = *last;
         }
         self.eq.process(output);
         if !self.leveler.idle(self.loudness) {
@@ -250,10 +342,11 @@ impl Chain {
         self.voice.process(sound, |x| spoken.extend(x));
         let ready = spoken.len().min(sound.len());
         let missing = sound.len() - ready;
-        sound[..missing].fill([0.0; 2]);
+        self.voice_bridge.gap(&mut sound[..missing]);
         for (s, x) in sound[missing..].iter_mut().zip(spoken.drain(..ready)) {
             *s = x;
         }
+        self.voice_bridge.smooth(&mut sound[missing..]);
     }
 }
 
@@ -382,5 +475,117 @@ mod tests {
         c.set(&on);
         let y = run(&mut c, &vec![[0.0; CHANNELS]; 9600]);
         assert!(y.iter().flatten().all(|v| *v == 0.0));
+    }
+
+    fn synthetic_tones(hz: &[f64], frames: usize) -> Vec<[f32; CHANNELS]> {
+        (0..frames)
+            .map(|i| {
+                let v = hz.iter().map(|f| (std::f64::consts::TAU * f * i as f64 / RATE).cos() * 0.2).sum::<f64>() as f32;
+                [v, v, 0., 0., 0., 0., 0., 0.]
+            })
+            .collect()
+    }
+
+    fn voice_plan(settings: voice::Settings) -> Plan {
+        Plan {
+            voice: settings,
+            ..Plan::default()
+        }
+    }
+
+    #[test]
+    fn switching_chat_cleaners_has_no_hard_edge() {
+        let plain = voice_plan(voice::Settings {
+            knock: 0.01,
+            ..voice::Settings::OFF
+        });
+        let ai = voice_plan(voice::Settings {
+            clean: Some(1.0),
+            ..voice::Settings::OFF
+        });
+        let flat = Plan::default();
+        // Vary the alignment of the old cleaner's 128-frame hop and new one's 480-frame hop.
+        for packet in [127, 333, 480, 511, 960] {
+            let x = synthetic_tones(&[250.], packet * 60);
+            for to in [&flat, &ai] {
+                for at in 12..16 {
+                    let mut c = Chain::new(&plain, packet);
+                    let mut y = vec![[0.; 2]; x.len()];
+                    for (i, (a, b)) in x.chunks(packet).zip(y.chunks_mut(packet)).enumerate() {
+                        if i == at {
+                            c.set(to);
+                        }
+                        c.process(a, b);
+                    }
+                    let start = (at - 1) * packet;
+                    let end = ((at + 8) * packet).min(y.len());
+                    let step = y[start..end].windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0f32, f32::max);
+                    assert!(step < 0.035, "packet={packet} at={at} ai={} jump={step}", to.voice.clean.is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_cleaner_toggles_return_to_undelayed_flat() {
+        let off = Plan::default();
+        let plain = voice_plan(voice::Settings {
+            knock: 0.01,
+            ..voice::Settings::OFF
+        });
+        let ai = voice_plan(voice::Settings {
+            clean: Some(1.),
+            ..voice::Settings::OFF
+        });
+        let order = [&off, &plain, &ai, &off, &ai, &plain];
+        let x = synthetic_tones(&[250.], 28_800);
+        for blocks in [&[480][..], &[127][..], &[333][..], &[1, 479, 64, 200, 480, 17][..]] {
+            for every in [4800, 1300, 700, 250] {
+                let mut c = Chain::new(&off, 480);
+                let mut y = vec![[0.; 2]; x.len()];
+                let (mut at, mut n, mut now) = (0, 0, 0);
+                while at < x.len() {
+                    let plan = if at < 24_000 { at / every % order.len() } else { 0 };
+                    if plan != now {
+                        c.set(order[plan]);
+                        now = plan;
+                    }
+                    let end = (at + blocks[n % blocks.len()]).min(x.len());
+                    c.process(&x[at..end], &mut y[at..end]);
+                    at = end;
+                    n += 1;
+                }
+                let step = y.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0f32, f32::max);
+                assert!(step < 0.035, "blocks {blocks:?}, every {every}, step {step}");
+                assert!(x[26_400..].iter().zip(&y[26_400..]).all(|(x, y)| x[..2] == y[..]));
+            }
+        }
+    }
+
+    #[test]
+    fn impact_immediately_after_switch_from_quiet_is_still_suppressed() {
+        // Quiet real history before enabling the reducer, then a deterministic broadband impact.
+        let mut x = vec![[0.; CHANNELS]; 480 * 40];
+        let start = 480 * 20;
+        let mut noise = 1u32;
+        for i in 0..800 {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = ((noise >> 8) as f32 / 8_388_608. - 1.) * 0.3 * (-(i as f32) / 180.).exp();
+            x[start + 480 + i][0] = v;
+            x[start + 480 + i][1] = v;
+        }
+        let power = |knock| {
+            let mut c = Chain::new(&Plan::default(), 480);
+            run(&mut c, &x[..start]);
+            c.set(&voice_plan(voice::Settings {
+                steady: 0.0001,
+                knock,
+                ..voice::Settings::OFF
+            }));
+            let y = run(&mut c, &x[start..]);
+            y[..2400].iter().map(|v| v[0] * v[0]).sum::<f32>()
+        };
+        let down = 10. * (power(0.) / power(1.)).log10();
+        assert!(down > 6., "early genuine impact reduced by only {down} dB");
     }
 }
