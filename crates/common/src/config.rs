@@ -72,6 +72,8 @@ pub struct Capture {
     /// Empty means `Videos\RustySteel`.
     pub clip_dir: String,
     pub microphone: bool,
+    /// Empty follows the Windows default input; otherwise use only this capture endpoint.
+    pub microphone_device: String,
     /// Record what plays on the Media and Aux channels, each on a track of its own
     pub media: bool,
     /// Sound and message when a clip is saved
@@ -443,6 +445,7 @@ impl Default for Capture {
             save_hotkey: "Alt+S".into(),
             clip_dir: String::new(),
             microphone: true,
+            microphone_device: String::new(),
             media: true,
             notify: true,
             show_gg_clips: true,

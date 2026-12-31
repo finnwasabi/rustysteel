@@ -1,4 +1,4 @@
-//! Audio tracks: one app (with its child processes), one virtual channel or the default microphone. The samples are kept as they are, only packed, and encoded
+//! Audio tracks: one app (with its child processes), one virtual channel or the selected microphone. The samples are kept as they are, only packed, and encoded
 //! for a clip, because most of them never get into one, and the encoder would cost more than the rest of the recording.
 //! Every track is continuous. Time without sound, or without the app, is filled with silence.
 use crate::{
@@ -12,7 +12,7 @@ use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
         mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -20,6 +20,7 @@ use std::{
 use windows::{
     core::{implement, Interface, Ref, Result, HRESULT, HSTRING},
     Win32::{
+        Foundation::E_INVALIDARG,
         Media::Audio::{Endpoints::IAudioEndpointVolume, *},
         System::{
             Com::{StructuredStorage::*, *},
@@ -57,7 +58,8 @@ pub enum Source {
     Process(u32),
     /// The running process with one of these names, of several the one that is named first
     Named(Vec<String>),
-    Microphone,
+    /// Empty means the Windows default, otherwise a stable capture endpoint ID.
+    Microphone(String),
     /// Everything that is heard, without the first running process with one of these names
     Rest(Vec<String>),
     /// Everything on the virtual channel with this name
@@ -81,6 +83,22 @@ const SETTLED: Duration = Duration::from_millis(300);
 
 /// Records silence instead of the microphone.
 pub static MIC_OFF: AtomicBool = AtomicBool::new(false);
+
+/// 0 = not checked yet, 1 = unavailable, 2 = opened. The recorder reports
+/// changes through its existing control loop; audio has no IPC or new timer.
+static MIC_AVAILABLE: AtomicU8 = AtomicU8::new(0);
+
+pub fn mic_available() -> Option<bool> {
+    match MIC_AVAILABLE.load(Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+fn mark_mic_available(available: bool) {
+    MIC_AVAILABLE.store(u8::from(available) + 1, Relaxed);
+}
 
 /// Lines samples up with the clock: `Fill` adds silence, `Skip` drops samples that overlap.
 #[derive(Debug, PartialEq)]
@@ -143,7 +161,7 @@ fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool
             (input, retry) = (None, Instant::now());
         }
         drop(wanted);
-        let mic = source == Source::Microphone;
+        let mic = matches!(source, Source::Microphone(_));
         // After a sleep of the PC, what was missed is not made up for.
         let now = frames_at(clock::now());
         if now - written - pcm.len() as i64 > ASLEEP {
@@ -163,14 +181,21 @@ fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool
                         log!("{name} track has sound input");
                         said.clear();
                     }
+                    if mic {
+                        mark_mic_available(i.is_some());
+                    }
                     input = i;
                 }
                 // Report each problem once, not every two seconds.
-                Err(e) if e.to_string() != said => {
-                    said = e.to_string();
-                    log!("{name} track is silent: {said}");
+                Err(e) => {
+                    if mic {
+                        mark_mic_available(false);
+                    }
+                    if e.to_string() != said {
+                        said = e.to_string();
+                        log!("{name} track is silent: {said}");
+                    }
                 }
-                Err(_) => {}
             }
         }
         let mut lost = input.as_mut().is_some_and(Input::gone);
@@ -199,6 +224,9 @@ fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool
             }
         }
         if lost {
+            if mic {
+                mark_mic_available(false);
+            }
             input = None;
         }
         let behind = frames_at(clock::now()) - LATENESS - written - pcm.len() as i64;
@@ -228,7 +256,7 @@ struct Input {
     capture: IAudioCaptureClient,
     process: Option<u32>,
     /// The microphone, when it is one
-    device: Option<String>,
+    device: Option<MicInput>,
     channel: Option<Slider>,
     /// Programs that are to be left out as soon as one of them runs
     left_out: Vec<String>,
@@ -247,7 +275,7 @@ impl Input {
                 None => return Ok(None),
             },
             Source::Rest(names) => Some(processes::root(names).unwrap_or_else(std::process::id)),
-            Source::Microphone | Source::Channel(_) => None,
+            Source::Microphone(_) | Source::Channel(_) => None,
             Source::Nothing => return Ok(None),
         };
         let left_out = match source {
@@ -282,8 +310,16 @@ impl Input {
                 (Some(p), _) => (process_client(p, mode)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, None),
                 (_, Some(d)) => (d.Activate(CLSCTX_ALL, None)?, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, None),
                 _ => {
-                    let d = microphone()?;
-                    (d.Activate(CLSCTX_ALL, None)?, convert, Some(name(&d)?))
+                    let Source::Microphone(id) = source else {
+                        return Ok(None);
+                    };
+                    let d = microphone(id)?;
+                    let mic = if id.is_empty() {
+                        MicInput::Default(name(&d)?)
+                    } else {
+                        MicInput::Selected(d.clone())
+                    };
+                    (d.Activate(CLSCTX_ALL, None)?, convert, Some(mic))
                 }
             };
             let mut slider = channel.map(|d| Slider::new(&d)).transpose()?;
@@ -321,7 +357,7 @@ impl Input {
         }
         self.asked = Instant::now();
         self.process.is_some_and(|p| crate::game::process_path(p).is_none())
-            || self.device.is_some() && microphone().and_then(|d| name(&d)).is_ok_and(|now| Some(now) != self.device)
+            || self.device.as_ref().is_some_and(MicInput::gone)
             || !self.left_out.is_empty() && processes::root(&self.left_out).is_some()
     }
 
@@ -462,12 +498,57 @@ fn find_channel(part: &str) -> Result<Option<IMMDevice>> {
     }
 }
 
-/// The microphone that Windows gives to programs
-fn microphone() -> Result<IMMDevice> {
-    // SAFETY: COM is up on this thread.
+/// Default inputs follow Windows; selected inputs keep their own endpoint handle.
+/// If an explicit endpoint is disconnected, the same ID is retried rather than a default input.
+enum MicInput {
+    Default(String),
+    Selected(IMMDevice),
+}
+
+impl MicInput {
+    fn gone(&self) -> bool {
+        match self {
+            Self::Default(id) => microphone("").and_then(|d| name(&d)).is_ok_and(|now| now != *id),
+            // SAFETY: plain COM call on the endpoint opened by this thread.
+            Self::Selected(d) => !unsafe { d.GetState() }.is_ok_and(|state| state == DEVICE_STATE_ACTIVE),
+        }
+    }
+}
+
+fn choose_mic<T>(id: &str, default: impl FnOnce() -> Result<T>, selected: impl FnOnce(&str) -> Result<T>) -> Result<T> {
+    if id.is_empty() {
+        default()
+    } else if id.contains('\0') {
+        // GetDevice consumes a PCWSTR. Reject a malformed ID before Windows
+        // could interpret the portion before an embedded NUL as another endpoint.
+        Err(windows::core::Error::new(E_INVALIDARG, "Invalid clip microphone endpoint ID"))
+    } else {
+        selected(id)
+    }
+}
+
+fn active_capture(flow: EDataFlow, state: DEVICE_STATE) -> bool {
+    flow == eCapture && state == DEVICE_STATE_ACTIVE
+}
+
+fn microphone(id: &str) -> Result<IMMDevice> {
+    // SAFETY: COM is up on this thread, and the endpoint ID lives through GetDevice.
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        all.GetDefaultAudioEndpoint(eCapture, eConsole)
+        choose_mic(
+            id,
+            || all.GetDefaultAudioEndpoint(eCapture, eConsole),
+            |id| {
+                let d = all.GetDevice(&HSTRING::from(id))?;
+                if name(&d)? != id || !active_capture(d.cast::<IMMEndpoint>()?.GetDataFlow()?, d.GetState()?) {
+                    return Err(windows::core::Error::new(
+                        E_INVALIDARG,
+                        "The selected clip microphone is not an active input",
+                    ));
+                }
+                Ok(d)
+            },
+        )
     }
 }
 
@@ -526,6 +607,28 @@ fn process_client(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_clip_microphone_never_falls_back_to_default() {
+        assert_eq!(choose_mic("", || Ok("default"), |_| panic!("no explicit selection")).unwrap(), "default");
+        assert_eq!(
+            choose_mic(
+                "selected",
+                || panic!("must not open the default"),
+                |id| {
+                    assert_eq!(id, "selected");
+                    Ok("explicit")
+                }
+            )
+            .unwrap(),
+            "explicit"
+        );
+        assert!(choose_mic::<()>("disconnected", || panic!("must not fall back"), |_| { Err(E_INVALIDARG.into()) }).is_err());
+        assert!(choose_mic::<()>("a\0b", || panic!("must not fall back"), |_| panic!("invalid ID cannot be opened")).is_err());
+        assert!(active_capture(eCapture, DEVICE_STATE_ACTIVE));
+        assert!(!active_capture(eRender, DEVICE_STATE_ACTIVE));
+        assert!(!active_capture(eCapture, DEVICE_STATE_DISABLED));
+    }
 
     #[test]
     fn small_clock_steps_are_ignored_and_large_ones_corrected() {

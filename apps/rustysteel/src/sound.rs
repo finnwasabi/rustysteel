@@ -552,10 +552,19 @@ pub fn test_speakers(channel: u32, stop: Arc<AtomicBool>) -> io::Result<()> {
 }
 
 pub fn inputs() -> io::Result<Response> {
+    input_list(true)
+}
+
+/// Clip sources include virtual processed microphones as well as physical ones.
+pub fn clip_inputs() -> io::Result<Response> {
+    input_list(false)
+}
+
+fn input_list(real_only: bool) -> io::Result<Response> {
     let _com = Com::new()?;
-    let real = device::inputs()?.into_iter().filter(|d| d.is_real());
+    let devices = device::inputs()?.into_iter().filter(|d| !real_only || d.is_real());
     Ok(Response::Inputs {
-        inputs: real.map(|d| (d.id, format!("{} ({})", d.name, d.adapter))).collect(),
+        inputs: devices.map(|d| (d.id, format!("{} ({})", d.name, d.adapter))).collect(),
     })
 }
 

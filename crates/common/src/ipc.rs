@@ -109,6 +109,10 @@ pub enum Request {
     },
     /// Atomically toggle the shared clip mute state (the capture hotkey).
     ToggleMicrophone,
+    /// The active recorder reports an opened or unavailable clip microphone; video continues either way.
+    ClipMicrophoneAvailability {
+        available: bool,
+    },
     /// Volumes and meters for the mixer
     Mixer,
     /// Slider position from 0 to 1. `channel` is a number as in Sonar, 0 is Master.
@@ -201,6 +205,8 @@ pub enum Request {
     Stay,
     /// Microphones to choose from
     Inputs,
+    /// Snapshot of all active capture endpoints, including virtual microphones.
+    ClipInputs,
     /// Microphone test
     Mic {
         action: MicAction,
@@ -369,6 +375,9 @@ pub struct Status {
     /// Muting samples leaves the microphone track and the existing buffer intact.
     #[serde(default)]
     pub clip_mic_muted: bool,
+    /// None while no clip microphone is open or being checked, false if unavailable.
+    #[serde(default)]
+    pub clip_mic_available: Option<bool>,
     pub game: Option<String>,
     pub last_clip: Option<Result<String, String>>,
     /// Clips of the match that has just ended, until they were looked at

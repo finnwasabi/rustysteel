@@ -27,7 +27,7 @@ export function restart() {
     config: { general: {}, sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
-    requests: [], commands: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
+    requests: [], commands: [], questions: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
     responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
   globalThis.localStorage = {};
@@ -80,7 +80,7 @@ export const square = (name, label, onclick) => make('button', { onclick });
 export const decibels = v => `${v} dB`;
 export const readable = e => String(e?.message ?? e);
 export const unseen = () => false;
-export const question = async () => T.confirm;
+export const question = async options => { T.questions.push(options); return T.confirm; };
 export const invoke = async (name, args) => {
   T.commands.push([name, args]);
   if (name === 'screens') {

@@ -435,7 +435,11 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .pop.wide.capture-picker { width: 400px; min-width: 0; max-width: calc(100vw - 24px); max-height: calc(100vh - 126px); overflow: auto; gap: 8px; padding: 16px; position-area: block-end span-inline-end; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; }
 .capture-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
 .capture-picker .capture-screen { padding: 10px 12px; gap: 10px; }
-.capture-picker .capture-screen > .icon { width: 32px; height: 32px; }
+.capture-picker .capture-screen > .icon { width: 28px; height: 28px; }
+.capture-device-body { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.capture-device-options { min-width: 0; display: grid; gap: 4px; }
+.capture-device-options select { width: 100%; min-width: 0; height: 34px; padding-left: 9px; text-overflow: ellipsis; }
+.capture-picker .capture-device { align-items: center; padding: 8px 10px; }
 .capture-picker .row { min-height: 28px; gap: 8px; padding: 0; }
 .capture-picker > hr { margin: 4px 0; }
 .capture-picker > .capture-action.main { width: 100%; min-height: 42px; height: auto; padding: 10px 12px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); font-weight: 600; justify-content: center; white-space: normal; }

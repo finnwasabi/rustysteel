@@ -1,8 +1,9 @@
 import { t as tr } from './i18n.js';
 // The Moments capture status expands to the temporary desktop controls.
 import { icon } from './icons.js';
-import { ask, change, fail, invoke, make, once, popover, refresh, state, text, toast, toggle } from './ui.js';
+import { ask, change, choose, fail, make, once, popover, redraw, refresh, state, text, toast, toggle } from './ui.js';
 import { automaticCaptureAfterStop, captureLabel, masterRecordingEnabled, recordingActive, setRecordingSource } from './recording.js';
+import { clipMicValue, micOptions, readCaptureScreens, readClipInputs, screenOptions, setCaptureDevice } from './capture-devices.js';
 
 export async function setRecordingEnabled(enabled) {
   try {
@@ -34,16 +35,26 @@ function capturePicker(anchor) {
   const statusDot = make('i', { className: bufferActive(c, s) ? 'dot on' : 'dot' });
   const statusText = make('span', { textContent: captureLabel(c, s) });
   const close = () => pop?.hidePopover();
-  const screenName = c.screen ? c.screen.replace(/^\W+DISPLAY/i, tr("capture-controls.screen", "Screen ")) : tr("capture-controls.main_screen", "Main screen");
-  const screen = make('b', { textContent: screenName });
-  const display = make('p', { textContent: tr("capture-controls.selected_screen", "Selected screen") });
-  // This is a static indicator, not another capture or a preview encoder.
-  invoke('screens').then(screens => {
-    if (!Array.isArray(screens)) return;
-    const found = screens.find(([name, , , primary]) => c.screen ? name === c.screen : primary);
-    if (found) display.textContent = tr("capture-controls.selected_screen_value_value", "Selected screen · {width} × {height}", { width: found[1], height: found[2] });
-    else display.textContent = tr("capture-controls.selected_screen_not_connected_waiting_no_fallback", "Selected screen not connected · waiting, no fallback");
-  }).catch(() => {});
+  const screenLabel = tr("capture-devices.screen_label", "Screen for desktop");
+  const micLabel = tr("capture-devices.mic_label", "Microphone input for clips");
+  // Snapshot only on opening the picker. Enumeration failure is not a
+  // disconnection and does not imply permission to select another device.
+  const sourcePicker = (kind, label, get, options, value, iconName) => {
+    const slot = make('div', { className: 'capture-device-options' }, make('p', { role: 'status', textContent: tr("capture-devices.loading", "Loading devices…") }));
+    const render = (list, error) => {
+      const choices = options(list);
+      const select = choose(label, choices, value, next => setCaptureDevice(kind, next, close));
+      select.title = choices.find(([id]) => id === value)?.[1] || label;
+      redraw(slot, select, error && make('p', { role: 'status', className: 'dim', textContent: kind === 'screen' ? tr("capture-devices.screens_failed", "Screens could not be loaded.") : tr("capture-devices.inputs_failed", "Microphone inputs could not be loaded.") }));
+    };
+    get().then(list => render(list, false), () => render(undefined, true));
+    return make('div', { className: 'capture-screen capture-device' }, icon(iconName),
+      make('div', { className: 'capture-device-body' }, make('b', { textContent: label }), slot));
+  };
+  const screenPicker = sourcePicker('screen', screenLabel, readCaptureScreens, list => screenOptions(list, c.screen), c.screen || '', 'screen');
+  const micPicker = sourcePicker('mic', micLabel, readClipInputs, list => micOptions(list, c), clipMicValue(c), 'mic');
+  const micProblem = make('p', { role: 'status', className: 'dim', hidden: !c.microphone || s.clip_mic_available !== false,
+    textContent: tr("capture-devices.mic_unavailable", "Microphone unavailable. Its track is silent until the selected input returns.") });
   const action = make('button', {
     className: 'main capture-action', icon: manual ? 'stop' : 'screen',
     textContent: manual ? tr("capture-controls.stop_desktop_capture", "Stop Desktop Capture") : tr("capture-controls.start_desktop_capture", "Start Desktop Capture"),
@@ -77,7 +88,7 @@ function capturePicker(anchor) {
   const source = key => v => { close(); return change(x => setRecordingSource(x.capture, key, v)); };
   pop = popover(anchor, 'wide capture-picker',
     make('div', { className: 'capture-heading' }, make('h2', { textContent: manual ? tr("capture-controls.desktop_capture", "Desktop Capture") : tr("capture-controls.capture", "Capture") }), make('p', { className: 'capture-current', role: 'status' }, statusDot, statusText)),
-    make('div', { className: 'capture-screen' }, icon('screen'), make('div', {}, screen, display)),
+    screenPicker,
     action,
     make('p', { textContent: tr("capture-controls.keep_the_selected_screen_in_a_rolling_buffer_until_stop_starting_or_st", "Captures visible windows on this screen. Start/Stop does not save a clip.") }),
     make('p', { className: 'dim', textContent: tr("capture-controls.save_the_last_value_seconds_with_value_value", "Save the last {seconds} seconds with {key}. {detail}", { seconds: c.clip_seconds, key: c.save_hotkey || tr("capture-controls.save_clip", "Save clip"), detail: automaticCaptureAfterStop(c) }) }),
@@ -85,8 +96,8 @@ function capturePicker(anchor) {
     row(tr("capture-controls.enable_recording", "Enable recording"), masterRecordingEnabled(c, manual), v => { close(); return setRecordingEnabled(v); }),
     row(tr("capture-controls.automatic_game_capture", "Automatic game capture"), c.games, source('games')),
     row(tr("capture-controls.automatic_desktop_capture", "Automatic desktop capture"), c.desktop, source('desktop')),
-    row(tr("capture-controls.clip_mic_track", "Include microphone track"), c.microphone, v => { close(); return change(x => { x.capture.microphone = v; }); }),
-    make('p', { className: 'dim', textContent: tr("capture-controls.mic_track_restart", "Changing the microphone track restarts the buffer.") }),
+    micPicker,
+    micProblem,
     mute && make('label', { className: 'row' }, make('div', {}, text('', muteLabel)), mute),
     c.microphone && make('p', { className: 'dim', textContent: tr("capture-controls.mic_mute_detail", "Mute takes effect on the next capture update; previous buffered audio is kept.") }),
     make('button', { className: 'capture-settings-link', icon: 'settings', textContent: tr("capture-controls.capture_settings", "Capture settings"), onclick: () => { close(); dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'capture' } })); } }),
@@ -103,6 +114,8 @@ function capturePicker(anchor) {
     if (statusDot.className !== dot) statusDot.className = dot;
     if (statusText.textContent !== label) statusText.textContent = label;
     if (mute && mute.checked !== !!status.clip_mic_muted) mute.checked = !!status.clip_mic_muted;
+    const micHidden = !config.microphone || status.clip_mic_available !== false;
+    if (micProblem.hidden !== micHidden) micProblem.hidden = micHidden;
   };
 
 }
