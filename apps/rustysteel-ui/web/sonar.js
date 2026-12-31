@@ -268,6 +268,27 @@ async function labels() {
 let shown, dragging = false;
 /** Not a channel: straight to the device of the Game channel, as loud as its slider says */
 const DIRECT = 9;
+/// The Master strip always explains both shortcut actions, even when neither
+/// has been configured. Editing stays in the existing Shortcuts settings.
+export function masterVolumeKeys(sound) {
+  const row = (label, keys) => make('div', { className: 'master-key-row' },
+    make('span', { textContent: label }),
+    keys ? keycaps(keys) : make('span', { className: 'dim unset-key', textContent: tr("sonar.key_not_set", "Not set") }));
+  const edit = tr("sonar.edit_volume_keys", "Edit volume keys");
+  return make('section', { className: 'master-keys' },
+    make('div', { className: 'master-keys-head' }, make('h3', { textContent: tr("sonar.volume_keys", "Volume keys") }),
+      make('button', { className: 'plain', textContent: tr("sonar.edit_keys", "Edit"), ariaLabel: edit, title: edit,
+        onclick: () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'shortcuts' } })) })),
+    row(tr("sonar.volume_increase", "Increase"), sound.master_up),
+    row(tr("sonar.volume_decrease", "Decrease"), sound.master_down));
+}
+export function mixerAppSection(number, mine) {
+  return [
+    ...number || mine.length ? [make('h3', { className: 'apps-heading', textContent: number ? tr("sonar.apps", "Apps") : tr("sonar.not_on_a_channel", "Not on a channel") })] : [],
+    mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, number === 2 ? recorder(a) : chip(a)))) :
+      number ? make('p', { className: 'apps-empty', textContent: number === 2 ? tr("sonar.nothing_records", "Nothing records") : tr("sonar.nothing_plays_here", "Nothing plays here") }) : ''
+  ];
+}
 function chips(apps) {
   const now = JSON.stringify([apps, state.config.sound.master_up, state.config.sound.master_down, [...strips.keys()]]);
   // The menu of a chip would lose its place.
@@ -276,9 +297,7 @@ function chips(apps) {
   const s = state.config.sound, held = document.activeElement?.dataset.exe;
   for (const [n, x] of strips) {
     const mine = apps.filter(a => a.channel === n || n === 1 && a.channel === DIRECT);
-    x.apps.replaceChildren(...!n && (s.master_up || s.master_down) ? [make('h3', { textContent: tr("sonar.volume_keys", "Volume keys") }), make('div', { className: 'knob' }, keycaps(s.master_up), keycaps(s.master_down))] : [],
-      ...n || mine.length ? [make('h3', { textContent: n ? tr("sonar.apps", "Apps") : tr("sonar.not_on_a_channel", "Not on a channel") })] : [],
-      mine.length ? make('ul', {}, ...mine.map(a => make('li', {}, n === 2 ? recorder(a) : chip(a)))) : n ? make('p', { className: 'dim', textContent: n === 2 ? tr("sonar.nothing_records", "Nothing records") : tr("sonar.nothing_plays_here", "Nothing plays here") }) : '');
+    x.apps.replaceChildren(...!n ? [masterVolumeKeys(s)] : [], ...mixerAppSection(n, mine));
   }
   if (held) [...$('mixer').querySelectorAll('.chip')].find(b => b.dataset.exe === held)?.focus({ preventScroll: true });
 }

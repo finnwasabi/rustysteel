@@ -97,7 +97,8 @@ export const choose = (label, options, value, edit) => { T.choices.push({ label,
 export const hotkey = (label, get, edit) => { T.hotkeys.push({ label, get, edit }); return fake(); };
 export const segments = (label, options, value, edit) => { T.segments.push({ label, options, value, edit }); return fake(); };
 export const popover = (anchor, kind, ...children) => { T.popovers.push({ anchor, kind, children }); return fake(); };
-export const boost = fake, empty = fake, keycaps = fake, search = fake, text = fake;
+export const keycaps = keys => make('span', { className: 'keycaps', keys });
+export const boost = fake, empty = fake, search = fake, text = fake;
 export const toggle = (label, on, edit) => { T.toggles.push({ label, on, edit }); return fake(); };
 
 // presets.js

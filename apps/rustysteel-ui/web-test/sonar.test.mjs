@@ -235,6 +235,44 @@ test('a pending Master drag holds ratios beyond 600ms and a failed write drops d
   assert.deepEqual(T.requests.filter(r => r.type === 'set_volume').at(-1), { type: 'set_volume', channel: 3, volume: 0.65 });
 });
 
+test('Master volume shortcuts label increase and decrease, including unset bindings, and open Shortcuts', async () => {
+  const ui = await page();
+  const routes = [];
+  addEventListener('go', e => routes.push(e.detail));
+  const inspect = (up, down) => {
+    const panel = ui.masterVolumeKeys({ master_up: up, master_down: down });
+    const [header, increase, decrease] = panel.children;
+    assert.equal(header.children[0].textContent, 'Volume keys');
+    assert.equal(increase.children[0].textContent, 'Increase');
+    assert.equal(decrease.children[0].textContent, 'Decrease');
+    assert.equal(increase.children[1][up ? 'keys' : 'textContent'], up || 'Not set');
+    assert.equal(decrease.children[1][down ? 'keys' : 'textContent'], down || 'Not set');
+    return header.children[1];
+  };
+  inspect('Ctrl+F13', 'Ctrl+F14');
+  inspect('Ctrl+F13', '');
+  inspect('', 'Ctrl+F14');
+  const edit = inspect('', '');
+  assert.equal(edit.ariaLabel, 'Edit volume keys');
+  edit.onclick();
+  assert.deepEqual(routes, [{ page: 'settings', section: 'shortcuts' }]);
+  assert.equal(T.requests.filter(r => r.type === 'set_config').length, 0, 'display must never assign a binding');
+});
+
+test('the mixer gives Apps and empty playback/recording states distinct semantic styles', async () => {
+  const ui = await page();
+  for (const [number, empty] of [[1, 'Nothing plays here'], [2, 'Nothing records']]) {
+    const [title, placeholder] = ui.mixerAppSection(number, []);
+    assert.equal(title.tag, 'h3');
+    assert.equal(title.className, 'apps-heading');
+    assert.equal(title.textContent, 'Apps');
+    assert.equal(placeholder.tag, 'p');
+    assert.equal(placeholder.className, 'apps-empty');
+    assert.equal(placeholder.textContent, empty);
+  }
+  assert.deepEqual(ui.mixerAppSection(0, []), ['']);
+});
+
 const answer = id => { const data = settings(id); last(id).resolve({ data, curve: [0, 0], changed: false, original: structuredClone(data) }); };
 const asked = id => T.gets.filter(g => g.id === id).length;
 /// Moves the Gain slider that is on the page now, and answers where the change went

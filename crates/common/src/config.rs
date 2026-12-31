@@ -598,6 +598,20 @@ mod tests {
     }
 
     #[test]
+    fn master_keyboard_bindings_are_opt_in() {
+        let sound = Sound::default();
+        assert!([
+            sound.master_up,
+            sound.master_down,
+            sound.master_mute,
+            sound.next_output,
+            sound.previous_output
+        ]
+        .iter()
+        .all(String::is_empty));
+    }
+
+    #[test]
     fn legacy_linked_playback_is_ignored_without_losing_other_settings() {
         let d = dir("legacy-link");
         let mut c = Config::default();
