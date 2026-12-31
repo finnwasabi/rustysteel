@@ -364,7 +364,10 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         // send an update if the existing microphone reader's availability changed.
         let mic_available = if cfg.microphone && !stopped { audio::mic_available() } else { None };
         if let Some(available) = mic_available.filter(|a| Some(*a) != known_mic_available) {
-            let response = main.ask(&Request::ClipMicrophoneAvailability { available })?;
+            let response = match main.ask(&Request::ClipMicrophoneAvailability { available }) {
+                Ok(response) => response,
+                Err(e) => break Err(e),
+            };
             // A retiring child cannot publish stale availability. Retry on
             // the existing control loop if the new process is not registered yet.
             if response != Response::Old {
