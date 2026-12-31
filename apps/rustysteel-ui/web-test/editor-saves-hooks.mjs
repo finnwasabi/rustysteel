@@ -39,7 +39,7 @@ const STUBS = {
     export const unseen = () => false;
     export const durable = w => w;
     export const state = { config: { capture: { clip_seconds: 60, height: 1080, fps: 60, bitrate_kbps: 20000, codec: 'h264', save_hotkey: '', auto: { enabled: false } } }, status: {} };
-    export const toast = (title, detail, bad) => { M.toasts.push({ title, detail, bad: !!bad }); };
+    export const toast = (title, detail, bad, action) => { M.toasts.push({ title, detail, bad: !!bad, action }); };
     export const fail = what => e => { M.toasts.push({ title: what, detail: String(e), bad: true }); };
     export const invoke = async (cmd, args) => {
       M.invokes.push([cmd, args]);
@@ -47,7 +47,7 @@ const STUBS = {
       if (cmd === 'clip_tracks') return M.tracksHandler ? M.tracksHandler(args) : { width: 1920, height: 1080, seconds: 30, sounds: ['Game'] };
       if (cmd === 'clip_details') return { seconds: 30, height: 1080, fps: 60 };
       if (cmd === 'export_clip') return M.exportHandler ? M.exportHandler(args) : { id: 'made1', name: 'out.mp4', seconds: 10, bytes: 1000 };
-      if (cmd === 'clips') return { folder: 'C:/clips', clips: [], free: 1e10, total: 1e11, memory: 2e9 };
+      if (cmd === 'clips') return M.clipsHandler ? M.clipsHandler() : { folder: 'C:/clips', clips: [], free: 1e10, total: 1e11, memory: 2e9 };
       return {};
     };
   `,

@@ -6,7 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
-- Saving a trim, sharing and exporting wait for the last changes of the clip and stop when they could not be saved, and clip titles, tags and descriptions are no longer lost after a failed save.
+- Clip changes that could not be saved are kept and tried again, also after leaving the clip. Saving a trim, sharing and exporting wait for them, a trim whose texts could not be written says so, and a clip whose details cannot be read can still be shared as a file.
 
 ## [0.13.16] - 2026-12-31
 

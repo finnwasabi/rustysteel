@@ -1,7 +1,7 @@
 import { t as tr } from './i18n.js';
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
 import { ask, choose, dialog, fail, invoke, make, menu, once, readable, segments, square, text, toast, toggle } from './ui.js';
-import { address, clock, details, edit, library, megabytes, renew, show } from './moments.js';
+import { address, clock, details, edit, library, lost, megabytes, renew, show } from './moments.js';
 
 // Texts and pictures on a video
 
@@ -116,6 +116,7 @@ const evenChoice = onchange => make('label', { className: 'even', title: tr("sha
 const guess = (c, seconds) => { const e = c.edit || {}, long = (e.to || seconds) - (e.from || 0); return seconds ? c.size * long / seconds : c.size; };
 
 /// A new clip with only the trimmed part. The texts and the sound settings move along, so they can still be changed.
+/// Gives the new clip, also when only its texts and settings could not be written.
 export async function saveTrim(c) {
   const e = structuredClone(c.edit || {});
   const made = await run(tr("share.saving_the_trim", "Saving the trim"), async () => ({ parts: [await part(c, e, true)], separate: true }), 'trim', `${c.name} trim`);
@@ -123,21 +124,28 @@ export async function saveTrim(c) {
   const from = e.from || 0, items = (e.items || []).map(i => ({ ...i, from: Math.max(0, i.from - from), to: Math.min(i.to - from, made.seconds) })).filter(i => i.to > i.from);
   const next = { ...e, items, from: 0, to: 0 };
   const marks = c.marks?.map(m => ({ ...m, time: m.time - from })).filter(m => m.time >= 0 && m.time < made.seconds);
-  await invoke('edit_clip', { id: made.id, what: { title: c.title ? `${c.title}, trimmed` : undefined, marks, edit: isEdited(next) ? next : undefined } }).catch(fail(tr("moments.not_saved", "Not saved")));
-  toast(tr("share.trim_saved", "Trim saved"), tr("share.value_as_a_new_clip_the_original_stays_as_it_is", "{duration} as a new clip. The original stays as it is.", { duration: clock(made.seconds) }));
+  const what = { title: c.title ? `${c.title}, trimmed` : undefined, marks, edit: isEdited(next) ? next : undefined };
+  // The new file is there. When its texts and settings cannot be written, only that write is tried again.
+  const note = () => invoke('edit_clip', { id: made.id, what }).then(
+    () => toast(tr("share.trim_saved", "Trim saved"), tr("share.value_as_a_new_clip_the_original_stays_as_it_is", "{duration} as a new clip. The original stays as it is.", { duration: clock(made.seconds) })),
+    e => toast(tr("share.the_trim_is_saved_but_not_its_texts_and_settings", "The trim is saved, but not its texts and settings"), readable(e), true, [tr("share.try_again", "Try again"), () => note().then(show)]));
+  await note();
   await show();
   return made;
 }
 
-/// Says so when nothing can be made of a clip.
-async function unusable(c) {
+/// Says so when nothing can be made of a clip. Without its details only the `file` itself can be shared, when the player can play it.
+async function unusable(c, seconds, file = false) {
   if (await soundsOf(c) !== undefined) return false;
-  toast(tr("share.this_clip_cannot_be_read", "This clip cannot be read"), tr("share.the_file_is_broken_or_not_finished", "The file is broken or not finished."), true);
+  if (await lost(c)) toast(tr("share.this_clip_is_gone", "This clip is gone"), tr("share.its_file_was_deleted_or_moved", "Its file was deleted or moved."), true);
+  else if (seconds && file) return false;
+  else if (seconds) toast(tr("share.this_clip_cannot_be_exported", "This clip cannot be exported"), tr("share.its_details_cannot_be_read_you_can_still_share_the_file_itself", "Its details cannot be read. You can still share the file itself."), true);
+  else toast(tr("share.this_clip_cannot_be_read", "This clip cannot be read"), tr("share.the_file_is_broken_or_not_finished", "The file is broken or not finished."), true);
   return true;
 }
 
 export const exportClip = once(async (c, seconds) => {
-  if (await unusable(c)) return;
+  if (await unusable(c, seconds)) return;
   return dialog('', close => {
     let size = '0';
     const about = make('div', { className: 'dim' }), format = make('div', {}, formatChoice('export', () => paint())), words = text('dim');
@@ -255,7 +263,7 @@ function leaning(card) {
 }
 
 export const share = once(async (c, seconds) => {
-  if (await unusable(c)) return;
+  if (await unusable(c, seconds, true)) return;
   const sounds = await soundsOf(c), whole = !(sounds > 1);
   let site = localStorage.site in SITES ? localStorage.site : 'discord';
   const ready = {}, sizes = {}, failed = {};

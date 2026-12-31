@@ -1,7 +1,7 @@
 import { count as trCount, t as tr } from './i18n.js';
 // After a game: the new clips of the match, to keep, look at, share or delete.
 import { ask, dialog, fail, invoke, make, square, state, text, toast, toggle } from './ui.js';
-import { address, ago, clock, details, library, load, megabytes, star } from './moments.js';
+import { address, ago, clock, details, forget, library, load, megabytes, star } from './moments.js';
 import { play } from './editor.js';
 import { share } from './share.js';
 
@@ -58,7 +58,7 @@ async function show(clips, drop = new Set()) {
   }
   if (!answer || !drop.size) return;
   let gone = 0;
-  for (const c of drop) try { await invoke('delete_clip', { id: c.id }); gone++; } catch (e) { fail(tr("review.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
+  for (const c of drop) try { await invoke('delete_clip', { id: c.id }); gone++; forget(c); } catch (e) { fail(tr("review.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
   if (gone) toast(trCount("review.value_value_deleted", gone === 1 ? "{n} clip deleted" : "{n} clips deleted", gone), tr("review.you_can_still_get_them_back_from_the_recycle_bin", "You can still get them back from the recycle bin."));
   await load();
 }

@@ -146,6 +146,7 @@ const mock = {
   editHandler: null,
   tracksHandler: null,
   exportHandler: null,
+  clipsHandler: null,
 };
 globalThis.window = { __TAURI__: { core: { Channel: function () {}, invoke: async (cmd, args) => mock.invokes.push([cmd, args]) } } };
 
@@ -169,6 +170,7 @@ beforeEach(() => {
   mock.editHandler = null;
   mock.tracksHandler = null;
   mock.exportHandler = null;
+  mock.clipsHandler = null;
   timers.clear();
   main.replaceChildren();
   document.getElementById('moments').inert = false;
@@ -185,18 +187,12 @@ test('concurrent clip edits run in order so an older save never overwrites a new
   const p2 = moments.edit(c, { edit: { from: 8 } });
   await tick();
 
-  // Only the first edit should be in flight; the second waits so it cannot race or be overwritten.
+  // One write at a time, and it takes what is wanted last, so an older value is never written after a newer one.
   assert.equal(gates.length, 1);
-  assert.equal(gates[0].args.what.edit.from, 2);
+  assert.equal(gates[0].args.what.edit.from, 8);
   gates[0].resolve();
-  await p1;
-  await tick();
-
-  assert.equal(gates.length, 2);
-  assert.equal(gates[1].args.what.edit.from, 8);
-  gates[1].resolve();
-  await p2;
-
+  assert.deepEqual([await p1, await p2], [true, true]);
+  assert.equal(gates.length, 1, 'nothing is left to write');
   assert.equal(c.edit.from, 8);
 });
 
@@ -295,13 +291,8 @@ test('refused flush stops Save trim, Share and Export; late text answers do not 
   // Late title / tags / description save answers must not overwrite what the user typed since then
   const inputs = viewer.querySelectorAll('input').filter(i => i.type === 'text');
   const titleInput = inputs[0], tagsInput = inputs[1], aboutInput = viewer.querySelector('textarea');
-  let resolveTitle, resolveTags, resolveAbout;
-  mock.editHandler = args => new Promise(r => {
-    if ('title' in args.what) resolveTitle = r;
-    else if ('tags' in args.what) resolveTags = r;
-    else if ('description' in args.what) resolveAbout = r;
-    else r();
-  });
+  const gates = [];
+  mock.editHandler = () => new Promise(r => gates.push(r));
 
   titleInput.value = 'First title';
   const pTitle = titleInput.onchange();
@@ -316,12 +307,8 @@ test('refused flush stops Save trim, Share and Export; late text answers do not 
   tagsInput.value = 'ace, clutch';
   aboutInput.value = 'Second desc';
 
-  resolveTitle();
-  await pTitle;
-  resolveTags();
-  await pTags;
-  resolveAbout();
-  await pAbout;
+  for (let i = 0; i < 10; i++) { gates.shift()?.(); await tick(); }
+  await Promise.all([pTitle, pTags, pAbout]);
 
   assert.equal(titleInput.value, 'Second title', 'late title answer must not overwrite newer typing');
   assert.equal(tagsInput.value, 'ace, clutch', 'late tags answer must not overwrite newer typing');
@@ -462,11 +449,11 @@ test('leaving right after refused title, tags, description and edit queues all f
 
   // Now allow saves (async IPC), leave immediately (synchronous), and await moments.saved()
   const sent = [];
-  mock.editHandler = args => new Promise(r => setImmediate(() => { sent.push(Object.keys(args.what)[0]); r(); }));
+  mock.editHandler = args => new Promise(r => setImmediate(() => { sent.push(Object.keys(args.what).sort()); r(); }));
   viewer.leave();
   await moments.saved();
 
-  assert.deepEqual(sent.sort(), ['description', 'edit', 'tags', 'title'], 'all four refused fields must be handed over on leave');
+  assert.deepEqual(sent, [['description', 'edit', 'tags', 'title']], 'all four refused fields must be handed over on leave, in one write');
   assert.equal(c.edit.from, 5);
   assert.equal(c.title, 'New title');
   assert.deepEqual(c.tags, ['clutch']);
@@ -546,4 +533,254 @@ test('leaving while Save trim waits for a succeeding save still makes the trim o
 
   assert.equal(exports, 1, 'trim must still be made once when the in-flight save succeeds after leave');
   assert.equal(exportedFrom, 6);
+});
+
+// Each write waits until the test answers it, in the order the test wants.
+const writes = [];
+const gate = () => {
+  writes.length = 0;
+  mock.editHandler = args => new Promise((ok, no) => {
+    const w = { ...args, done: false };
+    w.ok = () => { w.done = true; ok(); };
+    w.no = () => { w.done = true; no(new Error('disk full')); };
+    writes.push(w);
+  });
+};
+const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+const answerAll = async () => { for (let i = 0; i < 30; i++) { writes.find(w => !w.done)?.ok(); await tick(); } };
+const fresh = id => ({ id, name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', title: '', tags: [], description: '', edit: {} });
+const open = async c => {
+  await editor.play(c);
+  const v = document.getElementById('viewer'), video = v.querySelector('video'), button = label => v.querySelectorAll('button').find(b => b.ariaLabel === label || b.children.includes(label));
+  return {
+    v, button,
+    trim: (side, t) => { video.currentTime = t; v.onkeydown({ key: side === 'from' ? 'i' : 'o', target: v, preventDefault() {}, stopPropagation() {} }); },
+    // Where the trim starts, as this editor has it
+    start: () => { button('Go to start').onclick(); return video.currentTime; },
+    menu: item => { mock.menus.length = 0; button('More').onclick(); return mock.menus.at(-1).find(x => x && x[0] === item)[2](); },
+  };
+};
+const near = (a, b) => Math.abs(a - b) < 1e-3;
+
+test('trim start 5, leave while its save runs, reopen and set the end: the second write keeps the start', async () => {
+  const c = fresh('d-reopen');
+  moments.library.clips = [c];
+  gate();
+  let o = await open(c);
+  o.trim('from', 5);
+  o.v.leave();
+  await tick();
+  assert.equal(writes.length, 1);
+  o = await open(c);
+  assert.equal(o.start(), 5, 'it shows the start that is still being saved');
+  o.trim('to', 12);
+  flushTimers();
+  writes[0].ok();
+  await settle();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].what.edit.from, 5);
+  assert.ok(near(writes[1].what.edit.to, 12 + 1 / 60));
+  await answerAll();
+  o.v.leave();
+  await answerAll();
+  assert.equal(writes.length, 2);
+});
+
+test('an older write is refused and the Undo after it saved: leaving does not write the old trim again', async () => {
+  const c = fresh('d-undo');
+  moments.library.clips = [c];
+  gate();
+  const o = await open(c);
+  o.trim('from', 6);
+  flushTimers();
+  await tick();
+  const undone = o.menu('Undo all edits');
+  await tick();
+  writes[0].no();
+  await settle();
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1].what.edit, {});
+  writes[1].ok();
+  await undone;
+  await settle();
+  document.getElementById('viewer').leave();
+  await answerAll();
+  await moments.saved();
+  assert.equal(writes.length, 2, 'no third write');
+  assert.deepEqual(c.edit, {});
+});
+
+test('leave and reopen after a refused save: the trim is shown again and saved when the clip is left', async () => {
+  const c = fresh('d-refused');
+  moments.library.clips = [c];
+  gate();
+  let o = await open(c);
+  o.trim('from', 5);
+  o.v.leave();
+  await tick();
+  writes[0].no();
+  await settle();
+  o = await open(c);
+  assert.equal(o.start(), 5);
+  o.v.leave();
+  await settle();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].what.edit.from, 5);
+  await answerAll();
+  assert.equal(c.edit.from, 5);
+});
+
+test('two clips edited in turn each keep their own change when the first save is refused', async () => {
+  const a = fresh('d-turn-a'), b = fresh('d-turn-b');
+  moments.library.clips = [a, b];
+  gate();
+  let o = await open(a);
+  o.trim('from', 5);
+  o.v.leave();
+  o = await open(b);
+  o.trim('from', 3);
+  o.v.leave();
+  await tick();
+  writes[0].no();
+  await settle();
+  assert.deepEqual([writes[1].id, writes[1].what.edit.from, Object.keys(writes[1].what)], ['d-turn-b', 3, ['edit']]);
+  await answerAll();
+  o = await open(a);
+  assert.equal(o.start(), 5);
+  o.v.leave();
+  await answerAll();
+  assert.deepEqual([a.edit.from, b.edit.from], [5, 3]);
+});
+
+test('a refused title is saved with the next trim, and a refused trim with the next title', async () => {
+  const c = fresh('d-order');
+  moments.library.clips = [c];
+  gate();
+  const o = await open(c), title = o.v.querySelectorAll('input').find(i => i.ariaLabel === 'Title');
+  title.value = 'Ace';
+  title.onchange();
+  o.trim('from', 4);
+  flushTimers();
+  await tick();
+  writes[0].no();
+  await settle();
+  assert.deepEqual(Object.keys(writes[1].what).sort(), ['edit', 'title']);
+  writes[1].ok();
+  await settle();
+  assert.deepEqual([c.title, c.edit.from], ['Ace', 4]);
+
+  o.trim('from', 6);
+  flushTimers();
+  title.value = 'Clutch';
+  title.onchange();
+  await tick();
+  writes[2].no();
+  await settle();
+  assert.deepEqual(Object.keys(writes[3].what).sort(), ['edit', 'title']);
+  writes[3].ok();
+  await settle();
+  assert.deepEqual([c.title, c.edit.from], ['Clutch', 6]);
+  o.v.leave();
+  await answerAll();
+  assert.equal(writes.length, 4);
+});
+
+test('a refused Undo keeps the edits, also in an editor opened meanwhile, and saves them later', async () => {
+  const c = fresh('d-undo-refused');
+  moments.library.clips = [c];
+  gate();
+  let o = await open(c);
+  o.trim('from', 6);
+  const undone = o.menu('Undo all edits');
+  await tick();
+  o.v.leave();
+  o = await open(c);
+  assert.equal(o.start(), 0, 'while the Undo runs, it is what is wanted');
+  writes[0].no();
+  await undone;
+  await settle();
+  const now = document.getElementById('viewer');
+  assert.equal(now.clip, c);
+  now.querySelectorAll('button').find(b => b.ariaLabel === 'Go to start').onclick();
+  assert.equal(now.querySelector('video').currentTime, 6, 'the edits are shown again');
+  now.leave();
+  await answerAll();
+  assert.equal(c.edit.from, 6);
+});
+
+test('a clip deleted with a waiting change and a save on its way is not written again', async () => {
+  const c = fresh('d-deleted');
+  moments.library.clips = [c];
+  gate();
+  const o = await open(c);
+  o.trim('from', 5);
+  flushTimers();
+  await tick();
+  o.trim('from', 7);
+  await o.menu('Delete');
+  writes[0].no();
+  await settle();
+  assert.equal(writes.length, 1, 'the waiting change is not written for a deleted clip');
+  await moments.saved();
+  assert.equal(writes.length, 1, 'and the refused one is not tried again');
+  document.getElementById('viewer')?.leave();
+});
+
+test('closing the window saves a waiting change and tries a refused one once more', async () => {
+  const a = fresh('d-close-a'), b = fresh('d-close-b');
+  moments.library.clips = [a, b];
+  gate();
+  let o = await open(a);
+  o.trim('from', 5);
+  o.v.leave();
+  await tick();
+  writes[0].no();
+  await settle();
+  o = await open(b);
+  o.trim('from', 3);
+  // As the window does when it closes
+  document.getElementById('viewer').leave();
+  const done = moments.saved();
+  await answerAll();
+  await done;
+  assert.deepEqual([a.edit.from, b.edit.from], [5, 3]);
+});
+
+test('Save trim makes the file once when its texts and settings cannot be written, and offers to write only them again', async () => {
+  const c = fresh('d-trim');
+  c.edit = { from: 2 };
+  c.title = 'Ace';
+  moments.library.clips = [c];
+  const notes = [];
+  mock.editHandler = args => { if (args.id === 'trim-made') { notes.push(args.what); if (notes.length === 1) return Promise.reject(new Error('disk full')); } };
+  let files = 0;
+  mock.exportHandler = () => { files++; return { id: 'trim-made', name: 'trim.mp4', seconds: 20, bytes: 500 }; };
+  const o = await open(c);
+  mock.invokes.length = 0;
+  await o.button('Save trim').onclick();
+  const partly = mock.toasts.find(t => t.title === 'The trim is saved, but not its texts and settings');
+  assert.ok(partly?.bad && partly.action, 'it says what was not written, and offers to try again');
+  assert.ok(!mock.toasts.some(t => t.title === 'Trim saved'));
+  assert.ok(mock.invokes.some(([cmd]) => cmd === 'clips'), 'the list is asked again, so the new clip appears');
+  await partly.action[1]();
+  assert.equal(files, 1, 'no second file');
+  assert.equal(notes.length, 2);
+  assert.equal(notes[1].title, 'Ace, trimmed');
+  assert.ok(mock.toasts.some(t => t.title === 'Trim saved'));
+  o.v.leave();
+});
+
+test('a clip the player can play but whose details cannot be read is shared as a file, and export says why not', async () => {
+  const c = fresh('d-imported');
+  moments.library.clips = [c];
+  mock.clipsHandler = () => ({ folder: 'C:/clips', clips: [{ id: c.id, name: c.name, path: c.path, time: c.time, size: 1 }], free: 1e10, total: 1e11, memory: 2e9 });
+  mock.tracksHandler = () => Promise.reject('unknown format');
+  await share.share(c, 12);
+  assert.equal(mock.dialogs, 1, 'the file itself can be shared');
+  await share.exportClip(c, 12);
+  assert.equal(mock.dialogs, 1);
+  assert.ok(mock.toasts.some(t => t.title === 'This clip cannot be exported'));
+  await share.share(c, 0);
+  assert.equal(mock.dialogs, 1, 'not when the player cannot play it either');
+  assert.ok(mock.toasts.some(t => t.title === 'This clip cannot be read'));
 });
