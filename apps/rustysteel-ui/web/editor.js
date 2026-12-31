@@ -33,7 +33,7 @@ export async function play(c) {
   e.gains ||= [];
   e.muted ||= [];
   e.items ||= [];
-  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, unsaved = false, closed = false, broken = false;
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, unsaved = false, titleUnsaved = false, aboutUnsaved = false, tagsUnsaved = false, closed = false, broken = false;
 
   const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
@@ -47,7 +47,14 @@ export async function play(c) {
     return edit(c, { edit: isEdited(e) ? structuredClone(e) : {} }).then(ok => { if (ok === false) unsaved = true; return ok; });
   };
   const changed = () => { clearTimeout(dirty); unsaved = true; dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
-  const flush = async () => { if (dirty !== undefined || unsaved) await save(); await saved(); };
+  const flush = async () => {
+    if (dirty !== undefined || unsaved) await save();
+    if (titleUnsaved) await saveTitle();
+    if (aboutUnsaved) await saveAbout();
+    if (tagsUnsaved) await saveTags();
+    await saved();
+    return !(dirty !== undefined || unsaved || titleUnsaved || aboutUnsaved || tagsUnsaved);
+  };
 
   // Playing
 
@@ -370,13 +377,17 @@ export async function play(c) {
   });
   /// Without a question, because it can be taken back for as long as the message is there.
   const wipe = async () => {
-    const before = structuredClone(e);
+    const before = structuredClone(e), hadPending = dirty !== undefined || unsaved;
     clearTimeout(dirty);
     dirty = undefined;
     unsaved = false;
-    await edit(c, { edit: {} });
-    if (closed || isEdited(c.edit)) return; // left or not saved, and that was said
-    await play(c);
+    const ok = await edit(c, { edit: {} });
+    if (ok === false || isEdited(c.edit)) {
+      if (hadPending) unsaved = true;
+      return; // not saved, and that was said
+    }
+    if (!closed) await play(c);
+    else fill();
     toast(tr("editor.edits_undone", "Edits undone"), tr("editor.the_clip_is_as_it_was_recorded", "The clip is as it was recorded."), false, [tr("editor.bring_them_back", "Bring them back"), async () => {
       const viewer = document.getElementById('viewer'), here = viewer?.clip === c;
       // What was changed since then must not be saved after this.
@@ -385,16 +396,43 @@ export async function play(c) {
       here ? play(c) : fill();
     }]);
   };
-  const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: tr("editor.trim_the_clip_first", "Trim the clip first"), onclick: async () => { await flush(); await saveTrim(c); } }, tr("editor.save_trim", "Save trim"));
-  const shareIt = async () => { video.pause(); await flush(); await share(c, seconds); };
-  const more = square('more', tr("editor.more", "More"), () => menu(more, [[tr("editor.share_to", "Share to..."), 'share', shareIt, { off: broken }], [tr("editor.export", "Export"), 'bring', async () => { await flush(); exportClip(c, seconds); }, { off: broken }], [tr("editor.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("editor.not_opened", "Not opened")))], [tr("editor.rename", "Rename"), 'rename', async () => { await retitle(c); title.value = c.label; }], [tr("editor.open_file_location", "Open file location"), 'folder', () => reveal(c)], null,
+  const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: tr("editor.trim_the_clip_first", "Trim the clip first"), onclick: async () => { if (await flush()) await saveTrim(c); } }, tr("editor.save_trim", "Save trim"));
+  const shareIt = async () => { video.pause(); if (await flush()) await share(c, seconds); };
+  const more = square('more', tr("editor.more", "More"), () => menu(more, [[tr("editor.share_to", "Share to..."), 'share', shareIt, { off: broken }], [tr("editor.export", "Export"), 'bring', async () => { if (await flush()) exportClip(c, seconds); }, { off: broken }], [tr("editor.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("editor.not_opened", "Not opened")))], [tr("editor.rename", "Rename"), 'rename', async () => { await retitle(c); title.value = c.label; }], [tr("editor.open_file_location", "Open file location"), 'folder', () => reveal(c)], null,
     [tr("editor.undo_all_edits", "Undo all edits"), 'reset', wipe, { off: !isEdited(e) }], [tr("editor.delete", "Delete"), 'bin', async () => { if (await discard(c)) { leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
   const title = make('input', { type: 'text', value: c.label, ariaLabel: tr("editor.title", "Title"), maxLength: 80 });
-  title.onchange = () => edit(c, { title: title.value.trim() }).then(() => { title.value = c.label; });
+  const saveTitle = () => {
+    const sent = title.value;
+    titleUnsaved = false;
+    return edit(c, { title: sent.trim() }).then(ok => {
+      if (ok === false) { titleUnsaved = true; return false; }
+      if (title.value === sent) title.value = c.label;
+      return true;
+    });
+  };
+  title.onchange = saveTitle;
   const about = make('textarea', { value: c.description || '', rows: 3, placeholder: tr("editor.type_description_here", "Type description here"), ariaLabel: tr("editor.description", "Description"), maxLength: 2000 });
-  about.onchange = () => edit(c, { description: about.value.trim() }).then(() => { about.value = c.description || ''; });
+  const saveAbout = () => {
+    const sent = about.value;
+    aboutUnsaved = false;
+    return edit(c, { description: sent.trim() }).then(ok => {
+      if (ok === false) { aboutUnsaved = true; return false; }
+      if (about.value === sent) about.value = c.description || '';
+      return true;
+    });
+  };
+  about.onchange = saveAbout;
   const tags = make('input', { type: 'text', value: (c.tags || []).join(', '), placeholder: 'ace, clutch', ariaLabel: tr("editor.tags_with_commas_between_them", "Tags, with commas between them"), maxLength: 200 });
-  tags.onchange = () => edit(c, { tags: [...new Set(tags.value.split(',').map(t => t.trim()).filter(Boolean))] }).then(() => { tags.value = (c.tags || []).join(', '); });
+  const saveTags = () => {
+    const sent = tags.value;
+    tagsUnsaved = false;
+    return edit(c, { tags: [...new Set(sent.split(',').map(t => t.trim()).filter(Boolean))] }).then(ok => {
+      if (ok === false) { tagsUnsaved = true; return false; }
+      if (tags.value === sent) tags.value = (c.tags || []).join(', ');
+      return true;
+    });
+  };
+  tags.onchange = saveTags;
   const section = (name, open, ...body) => make('details', { open }, make('summary', {}, make('h3', { textContent: name }), icon('down')), make('div', {}, ...body));
   const shares = make('div', { className: 'shares' });
   const drawShares = () => shares.replaceChildren(...c.shared?.length ? c.shared.toReversed().slice(0, 20).map(s => make('div', {}, text('', siteName(s.site)), text('dim', new Date(s.time).toLocaleString(currentLanguage(), { dateStyle: 'medium', timeStyle: 'short' })))) : [text('dim', tr("editor.where_you_share_this_clip_is_kept_here", "Where you share this clip is kept here."))]);

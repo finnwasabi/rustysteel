@@ -308,39 +308,133 @@ test('saving a trim waits for an in-flight edit and retries after a failed save;
   assert.equal(attempts, 2, 'flush must retry the failed save');
   assert.equal(exportedFrom, 7);
 
-  // Failed description save must revert the textarea to c.description
+  // Failed description save must keep the user's text and retry when leaving
   const about = viewer.querySelector('textarea');
-  about.value = 'unsaved draft';
-  mock.editHandler = () => Promise.reject('disk full');
+  about.value = 'long unsaved draft';
+  let descAttempts = 0;
+  mock.editHandler = args => {
+    if ('description' in args.what) {
+      descAttempts++;
+      if (descAttempts === 1) return Promise.reject('disk full');
+    }
+  };
   await about.onchange();
-  assert.equal(about.value, 'old note');
+  assert.equal(about.value, 'long unsaved draft', 'refused description save must keep the user text');
+  viewer.leave();
+  await tick();
+  assert.equal(descAttempts, 2, 'leaving must retry the refused description save');
+  assert.equal(c.description, 'long unsaved draft');
+});
 
+test('refused flush stops Save trim, Share and Export; late text answers do not overwrite newer typing', async () => {
+  const c = { id: 'clip-refuse', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', title: '', tags: [], description: '', edit: {} };
+  moments.library.clips = [c];
+  await editor.play(c);
+  const viewer = document.getElementById('viewer');
+  const video = viewer.querySelector('video');
+
+  // Make a trim, refuse all edit_clip saves -> Save trim, Share, Export must all stop without running
+  video.currentTime = 4;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
+  mock.editHandler = () => Promise.reject('read-only');
+  let exported = 0;
+  mock.exportHandler = () => { exported++; return { id: 'x', name: 'x.mp4', seconds: 10, bytes: 100 }; };
+
+  const saveTrimBtn = viewer.querySelectorAll('button').find(b => b.children.includes('Save trim'));
+  const shareBtn = viewer.querySelectorAll('button').find(b => b.children.includes('Share clip'));
+  const moreBtn = viewer.querySelectorAll('button').find(b => b.ariaLabel === 'More');
+
+  await saveTrimBtn.onclick();
+  assert.equal(exported, 0, 'Save trim must stop when flush is refused');
+  await shareBtn.onclick();
+  assert.equal(mock.dialogs, 0, 'Share must stop when flush is refused');
+  moreBtn.onclick();
+  const exportItem = mock.menus.at(-1).find(item => item && item[0] === 'Export');
+  await exportItem[2]();
+  assert.equal(mock.dialogs, 0, 'Export must stop when flush is refused');
+
+  // Late title / tags / description save answers must not overwrite what the user typed since then
+  const inputs = viewer.querySelectorAll('input').filter(i => i.type === 'text');
+  const titleInput = inputs[0], tagsInput = inputs[1], aboutInput = viewer.querySelector('textarea');
+  let resolveTitle, resolveTags, resolveAbout;
+  mock.editHandler = args => new Promise(r => {
+    if ('title' in args.what) resolveTitle = r;
+    else if ('tags' in args.what) resolveTags = r;
+    else if ('description' in args.what) resolveAbout = r;
+    else r();
+  });
+
+  titleInput.value = 'First title';
+  const pTitle = titleInput.onchange();
+  tagsInput.value = 'ace';
+  const pTags = tagsInput.onchange();
+  aboutInput.value = 'First desc';
+  const pAbout = aboutInput.onchange();
+  await tick();
+
+  // User types newer text before the older saves return
+  titleInput.value = 'Second title';
+  tagsInput.value = 'ace, clutch';
+  aboutInput.value = 'Second desc';
+
+  resolveTitle();
+  await pTitle;
+  resolveTags();
+  await pTags;
+  resolveAbout();
+  await pAbout;
+
+  assert.equal(titleInput.value, 'Second title', 'late title answer must not overwrite newer typing');
+  assert.equal(tagsInput.value, 'ace, clutch', 'late tags answer must not overwrite newer typing');
+  assert.equal(aboutInput.value, 'Second desc', 'late description answer must not overwrite newer typing');
+
+  mock.editHandler = null;
   viewer.leave();
 });
 
-test('leaving editor while disconnected keeps moments inert and undo-all does not reopen after leaving', async () => {
+test('leaving editor while disconnected keeps moments inert, undo-all after leaving still offers Bring them back, and refused undo keeps pending edits', async () => {
   const c = { id: 'clip3', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', edit: { from: 4 } };
   moments.library.clips = [c];
   await editor.play(c);
   const viewer = document.getElementById('viewer');
+  const video = viewer.querySelector('video');
 
-  // Open More menu and invoke Undo all edits while edit_clip stays pending
+  // Make a pending edit, then try Undo all edits when edit_clip is refused -> pending edit must still be saved on leave
+  video.currentTime = 6;
+  viewer.onkeydown({ key: 'i', target: viewer, preventDefault() {} });
   const moreBtn = viewer.querySelectorAll('button').find(b => b.ariaLabel === 'More');
   moreBtn.onclick();
-  const undoItem = mock.menus.at(-1).find(item => item && item[0] === 'Undo all edits');
+  const undoRefused = mock.menus.at(-1).find(item => item && item[0] === 'Undo all edits');
+  mock.editHandler = () => Promise.reject('busy');
+  await undoRefused[2]();
+
+  // Leaving now must still save the pending trim (from: 6)
+  mock.editHandler = null;
+  viewer.leave();
+  await moments.saved();
+  assert.equal(c.edit.from, 6, 'refused undo must not drop pending edits waiting to be saved');
+
+  // Reopen clip, run Undo all edits, and leave while it is in flight
+  await editor.play(c);
+  const viewer2 = document.getElementById('viewer');
+  const moreBtn2 = viewer2.querySelectorAll('button').find(b => b.ariaLabel === 'More');
   let resolveUndo;
   mock.editHandler = () => new Promise(r => { resolveUndo = r; });
+  moreBtn2.onclick();
+  const undoItem = mock.menus.at(-1).find(item => item && item[0] === 'Undo all edits');
   const undoDone = undoItem[2]();
   await tick();
 
   // Simulate lost connection and user leaving the editor before undo finishes
   document.getElementById('gone').hidden = false;
-  viewer.leave();
+  viewer2.leave();
   assert.equal(document.getElementById('moments').inert, true, 'moments must stay inert while #gone is visible');
 
+  mock.toasts.length = 0;
   resolveUndo();
   await undoDone;
   assert.equal(document.getElementById('viewer'), null, 'undo finishing after leave must not reopen the editor');
+  assert.ok(mock.toasts.some(t => t.title === 'Edits undone'), 'undo finishing after leave must still offer Bring them back toast');
 });
 
 test('share and export refuse a deleted clip even when its duration was cached', async () => {
