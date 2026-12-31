@@ -92,7 +92,10 @@ export function check() {
   const news = text('dim'), listen = toggle(tr("voice.hear_yourself", "Hear yourself"), false, v => monitor(v).then(tell));
   const record = make('button', { icon: 'clip', onclick: () => act(record.ariaPressed === 'true' ? 'stop' : 'record').then(tell) });
   const play = make('button', { icon: 'play', onclick: () => act(play.ariaPressed === 'true' ? 'stop' : 'play').then(tell) });
-  const box = make('div', { className: 'box check' }, icon('mic'), device, record, play, news, make('label', { title: tr("voice.use_headphones_or_it_will_howl", "Use headphones, or it will howl") }, tr("voice.hear_yourself", "Hear yourself"), listen));
+  const problemText = make('p', { role: 'alert' });
+  const problemSettings = make('button', { textContent: tr("voice.open_audio_settings", "Audio settings"), onclick: () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'audio' } })) });
+  const problemRow = make('div', { className: 'check-problem', hidden: true }, icon('alert'), problemText, problemSettings);
+  const box = make('div', { className: 'box check' }, icon('mic'), device, record, play, news, make('label', { title: tr("voice.use_headphones_or_it_will_howl", "Use headphones, or it will howl") }, tr("voice.hear_yourself", "Hear yourself"), listen), problemRow);
 
   const label = (b, on, name, words) => { b.ariaPressed = on; b.replaceChildren(icon(on ? 'stop' : name), words); };
   async function tell() {
@@ -111,8 +114,14 @@ export function check() {
       listen.checked = hearing = !!m?.listening;
       if (!visible()) hush();
     }
-    news.textContent = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : m.problem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : tuning ? tr("voice.finish_tuning_first", "Finish voice tuning to record another test.") : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
-    news.title = news.textContent;
+    const hasProblem = !off && !!m.problem;
+    problemRow.hidden = !hasProblem;
+    problemSettings.hidden = !!status.source?.own;
+    const nextProblem = hasProblem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : '';
+    if (problemText.textContent !== nextProblem) problemText.textContent = nextProblem;
+    news.hidden = hasProblem;
+    const nextNews = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : hasProblem ? '' : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : tuning ? tr("voice.finish_tuning_first", "Finish voice tuning to record another test.") : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
+    if (news.textContent !== nextNews) news.textContent = news.title = nextNews;
   }
   let timer, run = 0, wasVisible = true;
   async function loop() {

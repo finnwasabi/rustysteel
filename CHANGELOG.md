@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- Microphone errors on the Mic page are now shown in full with a button to open Audio settings, instead of being cut off.
+
 ## [0.13.12] - 2026-12-31
 
 ### Fixed
