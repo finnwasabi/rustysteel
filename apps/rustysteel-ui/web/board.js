@@ -7,10 +7,9 @@ const board = () => state.config.board, sound = id => board().sounds.find(n => n
 const seconds = s => { const r = Math.round(s); return s < 9.95 ? `${s.toFixed(1)} s` : r < 60 ? `${r} s` : `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; };
 const edit = (id, what) => change(c => { const n = c.board.sounds.find(n => n.id === id); if (n) what(n); });
 
-let filled, pads = new Map(), playing = [], used;
+let filled, pads = new Map(), playing = [], used, stoppable = false;
 
 export function show() { filled = undefined; draw(); look(); }
-onRefresh(draw);
 
 async function bring(what) {
   let r;
@@ -45,7 +44,7 @@ addEventListener('dragover', e => { if (!ours(e)) return; e.preventDefault(); e.
 addEventListener('dragleave', e => { if (!e.relatedTarget) page.classList.remove('over'); });
 addEventListener('drop', e => { page.classList.remove('over'); if (!ours(e)) return; e.preventDefault(); e.stopImmediatePropagation(); drop([...e.dataTransfer.files]); }, true);
 
-const play = (id, quiet = false) => ask({ type: 'play_sound', id, quiet }).then(look, fail(tr("board.sound_not_played", "Sound not played")));
+const play = (id, quiet = false) => ask({ type: 'play_sound', id, quiet }).then(() => { stoppable = true; if (!page.hidden) paint(); return look(); }, fail(tr("board.sound_not_played", "Sound not played")));
 
 function options(anchor, id) {
   const n = sound(id);
@@ -117,15 +116,16 @@ function draw() {
   const now = JSON.stringify(board().sounds);
   for (const [s, key] of [[mic, 'mic'], [own, 'own']]) if (s && Date.now() - (s.held || 0) > 600 && s.valueAsNumber !== board()[key]) s.set(board()[key]);
   // A sound that is being dragged, or a popup with its settings, must not lose its place.
-  if (now === filled || held || page.querySelector('[aria-expanded=true]') || document.querySelector('.pop.noise')) return;
+  if (now === filled || held || page.querySelector('[aria-expanded=true]') || document.querySelector('.pop.noise')) return paint();
   filled = now;
   const focus = document.activeElement, was = [...pads].find(p => p[1].contains(focus)), at = was && [...was[1].children].indexOf(focus);
   const all = board().sounds, extra = square('menu', tr("board.soundboard_menu", "Soundboard menu"), () => menu(extra, [[tr("board.settings", "Settings"), 'settings', setup]]));
   const head = make('div', { className: 'head' }, make('h1', { textContent: tr("board.soundboard", "Soundboard") }), news, all.length > 0 && halt, make('button', { icon: 'plus', className: 'main', onclick: pick }, tr("board.add_sounds", "Add sounds")), extra);
   if (!all.length) {
     pads.clear();
-    return redraw(page, head, empty('board', tr("board.put_your_sounds_here", "Put your sounds here"), tr("board.drop_files_on_this_page_or_choose_them_a_click_or_a_key_then_plays_the", "Drop files on this page, or choose them. A click or a key then plays them into your microphone, and your friends hear them."),
+    redraw(page, head, empty('board', tr("board.put_your_sounds_here", "Put your sounds here"), tr("board.drop_files_on_this_page_or_choose_them_a_click_or_a_key_then_plays_the", "Drop files on this page, or choose them. A click or a key then plays them into your microphone, and your friends hear them."),
       make('button', { icon: 'folder', className: 'main', onclick: pick }, tr("board.choose_files", "Choose files"))));
+    return paint();
   }
   let a, b;
   [mic, a] = level(tr("board.for_others", "For others"), tr("board.through_your_microphone", "through your microphone"), 'mic', 'mic');
@@ -136,6 +136,7 @@ function draw() {
   if (was) pads.get(was[0])?.children[at]?.focus({ preventScroll: true });
   paint();
 }
+onRefresh(draw);
 
 function paint() {
   const now = new Map(playing);
@@ -143,8 +144,11 @@ function paint() {
     box.classList.toggle('on', now.has(id));
     box.style.setProperty('--at', now.get(id) ?? 0);
   }
-  halt.disabled = !playing.length;
-  news.textContent = !state.status?.sound ? tr("board.switch_the_channels_on_in_audio_so_that_others_hear_this", "Switch the channels on in Audio, so that others hear this") : used ? tr("board.your_microphone_is_in_use_others_hear_this", "Your microphone is in use, others hear this") : tr("board.no_program_records_your_microphone_now_so_only_you_hear_this", "No program records your microphone now, so only you hear this");
+  halt.disabled = !stoppable;
+  news.textContent = !state.status?.sound ? tr("board.switch_the_channels_on_in_audio_so_that_others_hear_this", "Switch the channels on in Audio, so that others hear this")
+    : used === true ? tr("board.your_microphone_is_in_use_others_hear_this", "Your microphone is in use, others hear this")
+    : used === false ? tr("board.no_program_records_your_microphone_now_so_only_you_hear_this", "No program records your microphone now, so only you hear this")
+    : used === null ? tr("board.could_not_check_microphone_status", "Could not check microphone status") : '';
 }
 let timer, run = 0;
 /// Follows what plays: often while something does, and now and then for the keys.
@@ -155,11 +159,15 @@ async function look() {
   try {
     const r = await ask({ type: 'board' });
     if (mine !== run) return;
-    ({ playing, used } = r);
+    ({ playing } = r);
+    used = !!r.used;
+    stoppable = playing.length > 0;
     if (!page.hidden) paint();
   } catch {
     if (mine !== run) return;
-    if (playing.length || used) { playing = []; used = false; if (!page.hidden) paint(); }
+    playing = [];
+    used = null;
+    if (!page.hidden) paint();
   }
   if (mine !== run || page.hidden || unseen()) return;
   timer = setTimeout(look, playing.length ? 50 : 500);

@@ -6,7 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - Hear yourself stops immediately when leaving the Mic tab or Audio page, reverts if switching on fails, and no longer polls while hidden.
-- Dropping files onto the Soundboard and blocking file drops on other pages now work in every language, and Soundboard clears stale playback state after a failed status check.
+- Dropping files onto the Soundboard and blocking file drops on other pages now work in every language, and Soundboard clears stale pad lights while showing neutral status and keeping Stop available after a failed status check.
 
 ## [0.13.14] - 2026-12-31
 
