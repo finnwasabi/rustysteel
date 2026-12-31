@@ -11,6 +11,7 @@ import { changer, studio, tuningSummary } from './changer.js';
 import { meter } from './meter.js';
 
 let page = 0; // 0 is the mixer
+const micActive = () => page === 2 && !$('sonar').hidden;
 const key = number => channel(number)[2];
 const named = number => number ? channel(number)[1] : 'Master';
 const symbol = number => number ? key(number) : 'master';
@@ -31,11 +32,13 @@ $('tabs').onkeydown = e => {
 };
 export function open(n) {
   page = n;
+  if (n !== held) reload = 0;
   silence();
   for (const t of $('tabs').children) { t.ariaSelected = t.id === `tab${n}`; t.tabIndex = t.id === `tab${n}` ? 0 : -1; }
   $('mixer').hidden = n !== 0;
   $('channel').hidden = n === 0;
   if (n !== 2) own?.resumeTuning?.();
+  mic?.sync?.();
   listen();
   $('sonar').scrollTop = 0;
   browsing = false;
@@ -102,7 +105,10 @@ onRefresh(() => {
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels().catch(mixerFailed);
   // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
-  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
+  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) {
+    const same = s[key(page)].preset === id && held === page;
+    load(same && reload === 3, true, same && reload === 1 ? edits : 0).catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
+  }
 });
 
 // Mixer
@@ -354,7 +360,7 @@ const chatmix = make('div', { id: 'chatmix' });
 const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: tr("sonar.chatmix_from_game_to_chat", "ChatMix, from game to chat"),
   write: v => { const side = Math.abs(v) < 0.01 ? '' : v < 0 ? 'game' : 'chat'; if (side) chatmix.dataset.channel = side; else delete chatmix.dataset.channel; return side ? tr("sonar.value_to_value", "{percent}% to {channel}", { percent: Math.round(Math.abs(v) * 100), channel: named(side === 'game' ? 1 : 3) }) : tr("sonar.even", "Even"); },
   oninput: latest(v => change(c => { c.sound.chat_mix = v; })) });
-addEventListener('unsaved', () => state.config && mix.set(state.config.sound.chat_mix));
+addEventListener('unsaved', () => { mix.held = 0; if (state.config) mix.set(state.config.sound.chat_mix); });
 chatmix.append(make('h3', {}, 'ChatMix', mix.out), icon('game'), mix, icon('chat'));
 
 /// Shows what the window has to tell about the strips.
@@ -372,14 +378,14 @@ function mixer(all) {
     for (const [n] of CHANNELS) $(`tab${n}`).hidden = !strips.has(n);
     labels().catch(mixerFailed);
   }
-  if (document.activeElement !== mix && mix.valueAsNumber !== state.config.sound.chat_mix) mix.set(state.config.sound.chat_mix);
+  if (Date.now() - (mix.held || 0) > 600 && mix.matches?.(':active') !== true && (mix.typing === true || mix.valueAsNumber !== state.config.sound.chat_mix)) mix.set(state.config.sound.chat_mix);
   for (const a of all) {
     const s = strips.get(a.channel);
     // Do not move the slider under the hand.
     s.confirmed = a.volume * 100;
     // An IPC request can take longer than the normal 600 ms pointer hold.
     // Preserve the optimistic ratios until the ordered queue has settled.
-    if (!(sendingVolume && touchedVolumes.has(s)) && Date.now() - s.held > 600) s.show(s.confirmed);
+    if (!(sendingVolume && touchedVolumes.has(s)) && s.slider.matches?.(':active') !== true && Date.now() - s.held > 600) s.show(s.confirmed);
     if (s.mute.ariaPressed !== String(a.muted)) {
       s.mute.ariaPressed = a.muted;
       s.mute.replaceChildren(icon(a.muted ? 'muted' : 'sound'));
@@ -393,6 +399,8 @@ function mixer(all) {
 let listening = false;
 /// The levels come by themselves, but only while the mixer is in sight.
 export function listen() {
+  if ($('sonar').hidden || unseen()) silence();
+  mic?.sync?.();
   const want = !!state.config && !page && !$('sonar').hidden && !unseen();
   if (want === listening) return;
   listening = want;
@@ -439,10 +447,30 @@ let coming; // the preset of the newest load
 let trying = false; // the newest load is on its way, so a refresh does not start it again
 let failed = 0; // how often the load of `coming` has failed in a row
 let held; // the page whose settings are in `data`
+let edits = 0; // counts edits to the shown preset so an older load cannot overwrite them
+let settledEdit = 0; // newest finished edit generation (or edits at last load)
+let saving = 0; // save_preset requests currently in flight
+let reload = 0; // 0 none, 1 failed save, 2 skipped reload, 3 skipped fresh reload
+const editing = () => saving > 0 || edits !== settledEdit;
+const samePreset = () => held === page && state.config?.sound[key(page)]?.preset === id;
+const catchUp = () => {
+  if (!reload || editing() || !samePreset() || $('sonar').hidden) return;
+  load(reload === 3, false, reload === 1 ? edits : 0).catch(reload === 1 ? () => {} : fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
+};
 /// `again` is a refresh that tries once more, and only it keeps the count of failures.
-async function load(fresh = false, again = false) {
+/// `recover` is the failed edit generation being reloaded; it is ignored if a newer edit supersedes it.
+async function load(fresh = false, again = false, recover = 0) {
   const number = page, mine = ++loads;
+  const startEdit = edits, startBusy = !recover && editing();
   const gone = () => page !== number || mine !== loads;
+  const staleSame = want => held === number && id === want && (
+    recover ? edits !== recover || editing() || reload !== 1
+      : startBusy || edits !== startEdit || editing()
+  );
+  const defer = () => {
+    trying = false;
+    if (!recover) { reload = Math.max(reload, fresh ? 3 : 2); catchUp(); }
+  };
   if (fresh) forget();
   if (!again) failed = 0;
   trying = true;
@@ -454,20 +482,28 @@ async function load(fresh = false, again = false) {
     want = state.config.sound[key(number)].preset;
     if (want !== coming) failed = 0;
     coming = want;
+    if (want !== id || number !== held) reload = 0;
+    if (staleSame(want)) return defer();
     all = await presets(number, fresh);
     if (gone()) return;
+    if (staleSame(want)) { list = all; return defer(); }
     // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
     if (all.some(p => p.id === want)) r = await ask({ type: 'get_preset', id: want });
   } catch (e) {
     // The error of an older load is not about what is shown now, and the same error is told once.
     if (gone()) return;
+    if (staleSame(want)) return defer();
     trying = false;
+    if (!recover && held === number && id === want) reload = Math.max(reload, fresh ? 3 : 2);
     if (!failed++) throw e;
     return;
   }
   if (gone()) return;
+  if (staleSame(want)) { list = all; return defer(); }
   trying = false;
   failed = 0;
+  reload = 0;
+  settledEdit = edits;
   list = all;
   id = want;
   held = number;
@@ -513,14 +549,14 @@ function draw() {
   const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, state.status.source.presets ? empty('bring', tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.bring_yours_over_from_steelseries_sonar_sonar_keeps_its_own_copy", "Bring yours over from SteelSeries Sonar. Sonar keeps its own copy."), make('button', { className: 'main', textContent: tr("sonar.import_from_sonar", "Import from Sonar"), onclick: importSonar })) : empty(symbol(page), tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.import_one_from_a_file_with_the_button_above", "Import one from a file with the button above.")))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), tr("sonar.no_preset_on_this_channel", "No preset on this channel"), tr("sonar.the_sound_goes_through_as_it_is_pick_a_preset_to_shape_it", "The sound goes through as it is. Pick a preset to shape it."), make('button', { className: 'main', textContent: tr("sonar.browse_presets", "Browse presets"), onclick: () => { browsing = true; draw(); } })))]
       : editor();
-  if (page !== 2) { redraw($('channel'), top, ...rest); own?.resumeTuning?.(); }
+  if (page !== 2) { redraw($('channel'), top, ...rest); mic?.sync?.(); own?.resumeTuning?.(); }
   else {
     // Browsing is about presets, so the other parts have to wait.
     const shown = browsing ? 'preset' : part;
     const parts = segments(tr("sonar.part_of_the_microphone_page", "Part of the microphone page"), [['preset', 'Preset'], ['studio', tr("sonar.studio_voice", "Studio voice")], ['changer', tr("sonar.voice_changer", "Voice changer")]], shown, v => { part = localStorage.micPart = v; browsing = false; draw(); });
     parts.classList.add('parts');
     const openStudio = () => { part = localStorage.micPart = 'studio'; browsing = false; draw(); };
-    redraw($('channel'), top, mic = mic?.isConnected ? mic : check(), parts,
+    redraw($('channel'), top, mic = mic?.isConnected ? mic : check(micActive), parts,
       ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : [correction ??= tuningSummary(openStudio), ...rest]);
     own?.resumeTuning?.();
   }
@@ -559,23 +595,45 @@ function sheet() {
 const X = f => Math.log(f / 20) / Math.log(1000);
 const Y = g => 0.5 - Math.max(-SCALE, Math.min(SCALE, g)) / SCALE / 2;
 const within = (v, least, most) => Math.max(least, Math.min(most, v));
-const save = latest(async ([to, value]) => {
-  const r = await ask({ type: 'save_preset', id: to, data: value });
-  if (to !== id) return;
+const save = latest(async ([to, value, gen]) => {
+  saving++;
+  let r;
+  try { r = await ask({ type: 'save_preset', id: to, data: value }); }
+  catch (e) {
+    saving--;
+    if (gen === edits) settledEdit = gen;
+    fail(tr("sonar.not_changed", "Not changed"))(e);
+    if (to === id && held === page && gen === edits) reload = Math.max(reload, 1);
+    catchUp();
+    return;
+  }
+  saving--;
+  if (gen === edits) settledEdit = gen;
+  if (to !== id || held !== page || gen !== edits) { catchUp(); return; }
+  if (reload === 1) reload = 0;
+  if (coming === id) failed = 0;
   ({ curve, changed, original } = r);
   for (const f of resets) f();
   eq.line?.();
   status();
   const p = list.find(p => p.id === to);
-  if (!p) return;
-  p.changed = changed;
-  p.curve = Array.from({ length: 40 }, (_, i) => curve[Math.round(i / 39 * (curve.length - 1))]);
-  const fresh = tile(p);
-  current.tile.replaceWith(fresh);
-  current.tile = fresh;
+  if (p) {
+    p.changed = changed;
+    p.curve = Array.from({ length: 40 }, (_, i) => curve[Math.round(i / 39 * (curve.length - 1))]);
+    const fresh = tile(p);
+    current.tile.replaceWith(fresh);
+    current.tile = fresh;
+  }
+  catchUp();
 });
 // After a switch of the page, the controls of the channel before can stay for a moment. A change there is not saved.
-const edited = () => held === page && save([id, structuredClone(data)]);
+const edited = () => {
+  if (held !== page) return false;
+  const gen = ++edits;
+  if (reload === 1) reload = 0;
+  if (coming === id) failed = 0;
+  return save([id, structuredClone(data), gen]);
+};
 
 let eq = {};
 const TONES = [[tr("sonar.bass", "Bass"), 'bassBoostState'], [tr("sonar.voice", "Voice"), 'voiceClarityState'], [tr("sonar.treble", "Treble"), 'trebleBoostState']];
@@ -640,7 +698,7 @@ function equaliser() {
   const number = (k, label, unit, least, most, step) => {
     const i = fields[k] = make('input', { type: 'number', min: least, max: most, step, ariaLabel: label });
     // The field of whoever types is left alone, so what was made of the number is shown here.
-    i.onchange = () => { set(k, i.value === '' ? undefined : within(i.valueAsNumber, least, most)); i.value = shown(k); };
+    i.onchange = () => { if (i.value !== '' && Number.isFinite(i.valueAsNumber)) set(k, within(i.valueAsNumber, least, most)); i.value = shown(k); };
     i.onblur = () => { i.value = shown(k); };
     return make('label', {}, label, i, unit);
   };
