@@ -5,7 +5,13 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
 - Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available.
+
+## [0.13.16] - 2026-12-31
+
+### Fixed
+- Smooth incoming Chat voice cleaner transitions without delaying the audio or changing impact detection. This addresses abrupt changes when the cleaner switches state, not sustained muffled voice.
 
 ## [0.13.15] - 2026-12-31
 
