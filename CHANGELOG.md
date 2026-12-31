@@ -8,7 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Hear yourself stops immediately when leaving the Mic tab or Audio page, reverts if switching on fails, and no longer polls while hidden.
 - Sliders and pickers revert at once when a save fails, stay steady while dragging or typing, and refuse non-numeric typed values.
 - Failed preset saves reload the real preset, invalid EQ numbers are ignored, and the voice changer updates its shortcut and lets you retry a failed voice list.
-- Saving a trim, sharing or exporting a clip waits for pending edits, retries a failed edit save, keeps clip edits in order, and checks that a clip file is still readable before opening Share or Export.
+- Saving a trim, sharing and exporting wait for the last changes of the clip and stop when they could not be saved, and clip titles, tags and descriptions are no longer lost after a failed save.
 
 ## [0.13.14] - 2026-12-31
 

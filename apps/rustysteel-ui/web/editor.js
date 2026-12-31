@@ -33,13 +33,14 @@ export async function play(c) {
   e.gains ||= [];
   e.muted ||= [];
   e.items ||= [];
-  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, unsaved = false, titleUnsaved = false, aboutUnsaved = false, tagsUnsaved = false, refused = 0, closed = false, broken = false;
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false, broken = false;
 
   const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
   const end = () => e.to || seconds;
 
   // Saved a moment after the last change, and when the clip is left
+  let unsaved = false, titleUnsaved = false, aboutUnsaved = false, tagsUnsaved = false, refused = 0;
   const save = () => {
     clearTimeout(dirty);
     dirty = undefined;
