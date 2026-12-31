@@ -90,7 +90,7 @@ export const invoke = async (name, args) => {
 export const dialog = (name, build) => T.dialogHandler ? new Promise(resolve => T.dialogHandler(name, build(resolve))) : build(() => {});
 export const once = f => f;
 export const redraw = (box, ...children) => { box.children = children; };
-export const menu = (_, items) => { T.menus.push(items); }, toast = () => {};
+export const menu = (_, items) => { T.menus.push(items); }, toast = (title, detail) => { T.toasts.push(title + ': ' + detail); };
 export const inUse = () => T.editing;
 export const thrift = c => c === 'hevc' ? 0.75 : c === 'av1' ? 0.6 : 1;
 export const choose = (label, options, value, edit) => { T.choices.push({ label, options, value, edit }); return fake(); };

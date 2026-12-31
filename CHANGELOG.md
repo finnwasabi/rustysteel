@@ -4,6 +4,18 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.8] - 2026-12-31
+
+### Changed
+- The Capture picker has a clearly visible Start/Stop button in both themes, shows whether the rolling buffer is ready, waiting or unavailable, and explains what resumes after temporary desktop capture. No extra preview or encoder is running.
+- The microphone track and mute in clips are separate controls. Muting affects new microphone audio without discarding the earlier buffer; changing the track restarts the buffer. The clip hotkey and picker now share the same mute state.
+
+### Fixed
+- Smooth microphone input discontinuities and the edges of underruns without adding buffered samples. Keep a learned stable audio period for the same device route instead of retrying an unstable short period on each call. Native audio formats are validated before reading them as floats.
+- The rolling clip buffer reports readiness only after a keyframe is stored; source changes, exclusions and restarts clear stale readiness. The save button no longer implies a clip can already be saved while the encoder is starting.
+- Microphone session diagnostics distinguish input discontinuities, truncated packets, late writes, and output underruns without storing audio.
+
+
 ## [0.13.7] - 2026-12-31
 
 ### Changed

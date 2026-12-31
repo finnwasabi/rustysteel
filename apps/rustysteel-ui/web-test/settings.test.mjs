@@ -151,7 +151,7 @@ test('recording, audio, shortcut, and storage controls retain their actions', as
   assert.ok(find('Restore Sonar'));
   await settings.show('shortcuts');
   assert.deepEqual(rows(), ['Master up', 'Master down', 'Mute master', 'Next output device', 'Previous output device',
-    'Key that saves a clip', 'Key for recording on or off', 'Key for the desktop on or off', 'Key for the microphone in clips']);
+    'Key that saves a clip', 'Key for recording on or off', 'Key for automatic desktop capture on or off', 'Key to mute/unmute the microphone in clips']);
   const save = T.hotkeys.findLast(h => h.label === 'Key that saves a clip');
   await save.edit(state.config, 'F9');
   assert.equal(state.config.capture.save_hotkey, 'F9');

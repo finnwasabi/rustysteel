@@ -1,7 +1,7 @@
 import { count as trCount, currentLanguage, t as tr } from './i18n.js';
 // Clips: what is being recorded, and the library. The editor is in `editor.js`.
 import { masterRecordingEnabled, recordingActive } from './recording.js';
-import { captureStatusButton, setRecordingEnabled } from './capture-controls.js';
+import { captureStatusButton, refreshCapturePicker, setRecordingEnabled } from './capture-controls.js';
 import { icon } from './icons.js';
 import { rules } from './auto.js';
 import { play } from './editor.js';
@@ -83,6 +83,7 @@ grid.before(choosing);
 let shown;
 function bar() {
   if (!state.config) return;
+  refreshCapturePicker();
   const c = state.config.capture, manual = state.status.manual_desktop_capture, active = recordingActive(c, manual);
   const game = active && state.status.game, problem = active && state.status.capture_problem;
   const now = JSON.stringify([c, manual, game, state.status.capture_pid, problem]);

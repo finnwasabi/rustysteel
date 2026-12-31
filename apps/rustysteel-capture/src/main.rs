@@ -175,6 +175,13 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let length = |auto: bool, extra: i64| keep + longer(auto) + extra * clock::SECOND;
     let new_ring = |extra, size| Arc::new(Mutex::new(Ring::new(length(cfg.auto.enabled, extra), size)));
 
+    // Restore mute before starting the audio threads, including after a source change.
+    if cfg.microphone {
+        let Response::Microphone { off } = main.ask(&Request::Microphone { off: None })? else {
+            return Err(io::Error::other("could not read clip microphone state"));
+        };
+        audio::MIC_OFF.store(off, Relaxed);
+    }
     let mut sources = places::follow(cfg, game.as_ref().map(|g| g.pid), &stop);
     if cfg.microphone {
         sources.push(("Mic", audio::shared(audio::Source::Microphone)));
@@ -249,10 +256,6 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         video::record(&job)
     });
 
-    // The user may have switched the microphone off in the recording before this one.
-    if let Response::Microphone { off } = main.ask(&Request::Microphone { off: None })? {
-        audio::MIC_OFF.store(off, Relaxed);
-    }
     // Another program may hold a key, and may let go of it later.
     let all_keys = || vec![(SAVE, cfg.save_hotkey.clone()), (MIC, cfg.mic_hotkey.clone())];
     let mut keys_left = all_keys();
@@ -262,7 +265,6 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut keys_free = false;
     save_key.registered(!keys_left.iter().any(|(id, _)| *id == SAVE));
     let mut warned = !keys_left.is_empty();
-    main.ask(&Request::Recording { game: Some(name.clone()) })?;
     for (id, text) in &keys_left {
         log!("hotkey {text} is taken");
         main.ask(&Request::TellLocalized {
@@ -304,6 +306,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut seen_games = Vec::<(u32, source::Target)>::new();
     let mut announced = 0;
     let mut foreground_excluded = false;
+    let mut reported_source = false;
+    let mut source_dirty = true;
     let ended = loop {
         let window = game.as_ref().or(screen_game.as_ref()).filter(|_| over.is_none()).map(|g| g.window);
         let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK }, &mut save_key, window);
@@ -313,24 +317,31 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             plans.push(None);
         }
         if keys.contains(&MIC) && cfg.microphone {
-            let off = !audio::MIC_OFF.fetch_xor(true, Relaxed);
-            main.ask(&Request::Microphone { off: Some(off) })?;
+            let Response::Microphone { off } = main.ask(&Request::ToggleMicrophone)? else {
+                return Err(io::Error::other("could not toggle clip microphone state"));
+            };
+            audio::MIC_OFF.store(off, Relaxed);
             main.ask(&Request::TellLocalized {
                 title: if off {
-                    Message::new("native.capture.mic_off", "Microphone not recorded", &[])
+                    Message::new("native.capture.mic_off", "Clip microphone muted", &[])
                 } else {
-                    Message::new("native.capture.mic_on", "Microphone recorded", &[])
+                    Message::new("native.capture.mic_on", "Clip microphone unmuted", &[])
                 },
                 detail: if off {
-                    Message::new("native.capture.mic_off_detail", "Clips go on without your voice", &[])
+                    Message::new(
+                        "native.capture.mic_off_detail",
+                        "Mute applies on the next audio update; earlier buffered audio is kept.",
+                        &[],
+                    )
                 } else {
-                    Message::new("native.capture.mic_on_detail", "Your voice is in the clips again", &[])
+                    Message::new("native.capture.mic_on_detail", "Microphone audio resumes on the next audio update.", &[])
                 },
             })?;
         }
         match main.ask(&Request::Poll) {
             Ok(Response::Stop) => stopped = true, // after what is still to be saved
             Ok(Response::SaveClip) => plans.push(None),
+            Ok(Response::Microphone { off }) => audio::MIC_OFF.store(off, Relaxed),
             Ok(Response::Rules { auto: a, review: r }) => {
                 log!("auto-clipping is {}", if a.enabled { "on" } else { "off" });
                 (auto, review) = (a, r);
@@ -363,8 +374,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 foreground_excluded = blocked;
                 let identity = |g: &game::Game| (g.pid, g.window);
                 if next.as_ref().map(identity) != screen_game.as_ref().map(identity) {
-                    let status = next.as_ref().map_or_else(|| name.clone(), |g| format!("Screen ({})", g.name));
-                    main.ask(&Request::Recording { game: Some(status) })?;
+                    source_dirty = true;
                     if let Some(g) = &next {
                         if !seen_games.iter().any(|(pid, _)| *pid == g.pid) {
                             seen_games.push((g.pid, source::Target::Window(g.window)));
@@ -436,6 +446,16 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             } else {
                 focus_has_settled(&mut focus_loss, Instant::now(), game.is_some(), false);
             }
+        }
+        if over.is_some() && reported_source {
+            main.ask(&Request::Recording { game: None })?;
+            reported_source = false;
+        }
+        if source_dirty && picture_type.is_some() && over.is_none() && focus_loss.is_none() && !excluded.load(Relaxed) {
+            let status = screen_game.as_ref().map_or_else(|| name.clone(), |g| format!("Screen ({})", g.name));
+            main.ask(&Request::Recording { game: Some(status) })?;
+            reported_source = true;
+            source_dirty = false;
         }
         if (switching || focus_loss.is_some()) && !plans.is_empty() {
             plans.clear();

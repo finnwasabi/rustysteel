@@ -102,12 +102,13 @@ pub enum Request {
         title: crate::locale::Message,
         detail: crate::locale::Message,
     },
-    /// Sent by the capture process: whether the user has switched the microphone off in clips. Without a value it only asks, because
-    /// a new recording has to go on like the one before.
+    /// Clip mute shared by the picker and the capture hotkey. None reads it before the first sample.
     Microphone {
         #[serde(default)]
         off: Option<bool>,
     },
+    /// Atomically toggle the shared clip mute state (the capture hotkey).
+    ToggleMicrophone,
     /// Volumes and meters for the mixer
     Mixer,
     /// Slider position from 0 to 1. `channel` is a number as in Sonar, 0 is Master.
@@ -341,6 +342,9 @@ pub struct Status {
     /// A temporary capture is active independently of the saved source settings.
     #[serde(default)]
     pub manual_desktop_capture: bool,
+    /// Muting samples leaves the microphone track and the existing buffer intact.
+    #[serde(default)]
+    pub clip_mic_muted: bool,
     pub game: Option<String>,
     pub last_clip: Option<Result<String, String>>,
     /// Clips of the match that has just ended, until they were looked at
@@ -624,10 +628,13 @@ mod tests {
         let mut status = Status::default();
         assert!(!status.manual_desktop_capture);
         status.manual_desktop_capture = true;
+        status.clip_mic_muted = true;
         let mut old = serde_json::to_value(&status).unwrap();
         assert_eq!(old["manual_desktop_capture"], true);
+        assert_eq!(old.as_object_mut().unwrap().remove("clip_mic_muted"), Some(true.into()));
         old.as_object_mut().unwrap().remove("manual_desktop_capture");
-        assert!(!serde_json::from_value::<Status>(old).unwrap().manual_desktop_capture);
+        let previous = serde_json::from_value::<Status>(old).unwrap();
+        assert!(!previous.manual_desktop_capture && !previous.clip_mic_muted);
     }
 
     #[test]
