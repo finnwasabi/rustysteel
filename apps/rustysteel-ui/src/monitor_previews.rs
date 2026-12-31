@@ -180,14 +180,12 @@ fn permitted(window: &WebviewWindow, link: &State<super::Link>) -> bool {
     if !focused() || !normal_desktop() {
         return false;
     }
-    // Query authoritative config and ephemeral manual mode, not a stale browser cache.
-    let enabled = match super::ask(link.clone(), Request::GetConfig) {
-        Ok(Response::Config { config, .. }) if config.capture.enabled => true,
-        Ok(Response::Config { .. }) => {
-            matches!(super::ask(link.clone(), Request::Status), Ok(Response::Status { status }) if status.manual_desktop_capture)
-        }
-        _ => false,
-    };
+    // The main process checks config, manual recording phase and privacy
+    // atomically under its state locks; this never starts a recording.
+    let enabled = matches!(
+        super::ask(link.clone(), Request::ScreenPreviewAllowed),
+        Ok(Response::ScreenPreviewAllowed { allowed: true })
+    );
     enabled && focused() && normal_desktop()
 }
 

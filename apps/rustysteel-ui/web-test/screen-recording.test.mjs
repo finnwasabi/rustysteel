@@ -45,3 +45,17 @@ test('the saving control is disabled and does not start another recording', asyn
   await b.onclick();
   assert.deepEqual(requests(), []);
 });
+
+for (const [label, type, status] of [
+  ['Start Desktop Capture','desktop_capture',{}],
+  ['Stop Desktop Capture','desktop_capture',{manual_desktop_capture:true}],
+  ['Record Screen','screen_recording',{}],
+  ['Stop & Save','screen_recording',{screen_recording:{phase:'recording',elapsed_seconds:1}}],
+]) test(label+' closes the picker before sending the request', async () => {
+  open(status);
+  T.confirm = true;
+  await button(label).onclick();
+  assert.ok(T.popovers.at(-1).requestsAtClose);
+  assert.ok(!T.popovers.at(-1).requestsAtClose.some(r=>r.type===type));
+  assert.ok(T.requests.some(r=>r.type===type));
+});

@@ -34,10 +34,10 @@ export function captureStatusButton() {
 function capturePicker(anchor) {
   const c = state.config.capture, s = state.status, manual = !!s.manual_desktop_capture;
   const full = s.screen_recording, fullPhase = full?.phase;
-  let pop;
+  let pop, clearPreview;
   const statusDot = make('i', { className: full ? 'dot recording' : bufferActive(c, s) ? 'dot on' : 'dot' });
   const statusText = make('span', { textContent: captureLabel(c, s) });
-  const close = () => pop?.hidePopover();
+  const close = () => { clearPreview?.(); pop?.hidePopover(); };
   const screenLabel = tr("capture-devices.screen_label", "Screen for desktop");
   const micLabel = tr("capture-devices.mic_label", "Microphone input for clips");
   // Snapshot only on opening the picker. Enumeration failure is not a
@@ -48,7 +48,7 @@ function capturePicker(anchor) {
       const choices = options(list);
       const select = choose(label, choices, value, next => setCaptureDevice(kind, next, close));
       select.title = choices.find(([id]) => id === value)?.[1] || label;
-      redraw(slot, select, ...kind === 'screen' && list?.length ? [monitorPreview(list, value, close)] : [], ...error ? [make('p', { role: 'status', className: 'dim', textContent: kind === 'screen' ? tr("capture-devices.screens_failed", "Screens could not be loaded.") : tr("capture-devices.inputs_failed", "Microphone inputs could not be loaded.") })] : []);
+      redraw(slot, select, ...kind === 'screen' && list?.length ? [monitorPreview(list, value, close, dispose => { clearPreview = dispose; })] : [], ...error ? [make('p', { role: 'status', className: 'dim', textContent: kind === 'screen' ? tr("capture-devices.screens_failed", "Screens could not be loaded.") : tr("capture-devices.inputs_failed", "Microphone inputs could not be loaded.") })] : []);
     };
     get().then(list => render(list, false), () => render(undefined, true));
     return make('div', { className: 'capture-screen capture-device' }, icon(iconName),
@@ -63,9 +63,9 @@ function capturePicker(anchor) {
     textContent: manual ? tr("capture-controls.stop_desktop_capture", "Stop Desktop Capture") : tr("capture-controls.start_desktop_capture", "Start Desktop Capture"),
     onclick: once(async () => {
       action.disabled = true;
+      close();
       try {
         await ask({ type: 'desktop_capture', active: !manual });
-        close();
         await refresh();
         toast(manual ? tr("capture-controls.temporary_capture_ended", "Temporary capture ended") : tr("capture-controls.temporary_capture_enabled", "Temporary capture enabled"),
           manual ? automaticCaptureAfterStop(state.config.capture) : captureLabel(state.config.capture, state.status));
@@ -92,9 +92,11 @@ function capturePicker(anchor) {
         if (!accepted) return;
       }
       fullAction.disabled = true;
+      // Close immediately: transient previews must not remain visible or
+      // pending during the Start/Stop IPC round trip.
+      close();
       try {
         await ask({ type: 'screen_recording', active: !full });
-        close();
         await refresh();
         toast(full ? tr("screen-recording.saving", "Saving screen recording") : tr("screen-recording.starting", "Starting screen recording"),
           full ? tr("screen-recording.wait_save", "Wait for the final video to be saved.") : tr("screen-recording.record_detail", "Record continuously until Stop & Save. The save-clip shortcut still saves recent moments."));
@@ -125,17 +127,18 @@ function capturePicker(anchor) {
   const source = key => v => { close(); return change(x => setRecordingSource(x.capture, key, v)); };
   pop = popover(anchor, 'wide capture-picker',
     make('div', { className: 'capture-heading' }, make('h2', { textContent: manual ? tr("capture-controls.desktop_capture", "Desktop Capture") : tr("capture-controls.capture", "Capture") }), make('p', { className: 'capture-current', role: 'status' }, statusDot, statusText)),
+    make('div', { className: full ? 'capture-video-section recording-controls' : 'capture-video-section' },
+      make('b', { textContent: tr("screen-recording.title", "Full screen recording") }),
+      fullAction,
+      make('p', { className: 'dim', textContent: tr("screen-recording.record_detail", "Record continuously until Stop & Save. The save-clip shortcut still saves recent moments.") }),
+      ...(lastVideo ? [lastVideo] : [])),
+    make('hr'),
     screenPicker,
     micPicker,
     micProblem,
     action,
     make('p', { textContent: tr("capture-controls.keep_the_selected_screen_in_a_rolling_buffer_until_stop_starting_or_st", "Captures visible windows on this screen. Start/Stop does not save a clip.") }),
     make('p', { className: 'dim', textContent: tr("capture-controls.save_the_last_value_seconds_with_value_value", "Save the last {seconds} seconds with {key}. {detail}", { seconds: c.clip_seconds, key: c.save_hotkey || tr("capture-controls.save_clip", "Save clip"), detail: automaticCaptureAfterStop(c) }) }),
-    make('hr'),
-    make('div', { className: 'capture-video-section' },
-      make('b', { textContent: tr("screen-recording.title", "Full screen recording") }),
-      make('p', { className: 'dim', textContent: tr("screen-recording.record_detail", "Record continuously until Stop & Save. The save-clip shortcut still saves recent moments.") }),
-      fullAction, ...(lastVideo ? [lastVideo] : [])),
     make('hr'),
     row(tr("capture-controls.enable_recording", "Enable recording"), masterRecordingEnabled(c, manual || !!full), v => { close(); return setRecordingEnabled(v); }),
     row(tr("capture-controls.automatic_game_capture", "Automatic game capture"), c.games, source('games')),

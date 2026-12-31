@@ -29,12 +29,16 @@ export function decodeMonitorPreviews(raw, count) {
 }
 
 // The normal device dropdown never snapshots anything. Only this explicit, local request does.
-export function monitorPreview(screens, selected, close) {
+export function monitorPreview(screens, selected, close, registerDispose = () => {}) {
   const list = screens?.filter(([id]) => !!id).filter(([id], i, all) => all.findIndex(([other]) => other === id) === i).slice(0, MAX_MONITORS) ?? [];
-  const allowed = () => !!state.config && masterRecordingEnabled(state.config.capture, state.status?.manual_desktop_capture);
+  const allowed = () => {
+    const phase = state.status?.screen_recording?.phase;
+    return !!state.config && phase !== 'saving' &&
+      masterRecordingEnabled(state.config.capture, state.status?.manual_desktop_capture || phase === 'recording');
+  };
   const label = tr('monitor-preview.show', 'Preview screens');
   const hideLabel = tr('monitor-preview.hide', 'Hide previews');
-  const privacy = make('p', { className: 'dim', textContent: tr('monitor-preview.privacy', 'One still of the visible content on each screen, only when requested. Never saved.') });
+  const privacy = make('p', { className: 'dim', textContent: tr('monitor-preview.privacy', 'One still of the visible content on each screen, only when requested. These stills are not saved separately. Visible previews may appear in an ongoing screen recording.') });
   const message = make('p', { role: 'status', className: 'dim', hidden: true });
   const cards = make('div', { className: 'monitor-preview-grid', hidden: true });
   let epoch = 0, pending = 0, showing = false, urls = [], owner, lifetime;
@@ -62,6 +66,8 @@ export function monitorPreview(screens, selected, close) {
       const options = { signal: lifetime.signal };
       owner.addEventListener('toggle', e => { if (e.newState === 'closed') clear(); }, options);
       addEventListener('away', e => { if (e.detail) clear(); }, options);
+      addEventListener('blur', clear, options);
+      addEventListener('monitor-preview-clear', clear, options);
       document.addEventListener('visibilitychange', () => { if (document.hidden) clear(); }, options);
       const request = ++epoch, token = ++nextToken;
       pending = token; inFlight = true;
@@ -88,6 +94,7 @@ export function monitorPreview(screens, selected, close) {
         message.textContent = tr('monitor-preview.failed', 'Screen previews are unavailable. You can still choose a screen above.');
       } finally { inFlight = false; if (pending === token) pending = 0; }
     } });
+  registerDispose(clear);
   return make('div', { className: 'monitor-previews' }, button,
     privacy, message, cards);
 }

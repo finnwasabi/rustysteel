@@ -162,8 +162,9 @@ test('decodeMonitorPreviews rejects oversized BMP dimensions even with a small c
 const { monitorPreview } = await import('../web/monitor-previews.js');
 const { T, restart, state } = await import('./host.mjs');
 const screens = [['DISPLAY1', 1920, 1080, true], ['DISPLAY2', 1080, 1920, false]];
-function mounted(enabled = true, selected = '') {
+function mounted(enabled = true, selected = '', phase = undefined) {
   restart(); state.config.capture = { enabled, screen: selected }; state.status.manual_desktop_capture = false;
+  if (phase) state.status.screen_recording = { phase, generation: 1 };
   const wrapper = monitorPreview(screens, selected, () => {});
   const btn = wrapper.children[0];
   let open = true, onToggle;
@@ -243,4 +244,46 @@ test('document hidden cancels the batch and ignores the late reply even if the p
     assert.equal(cards.hidden,true);
     assert.equal(T.nodes.filter(n => n.tag === 'img').length,0);
   } finally { document.hidden=false; document.addEventListener=previous; }
+});
+
+test('full recording enables previews only while actually recording, not while saving', async () => {
+  for (const [enabled, phase, permitted] of [
+    [false,'starting',false], [false,'recording',true], [false,'saving',false],
+    [true,'starting',true], [true,'recording',true], [true,'saving',false],
+  ]) {
+    const {btn, cards, close} = mounted(enabled, '', phase);
+    assert.equal(btn.disabled, !permitted);
+    T.previewResult = () => encodePreviews([makeBmp(1,1,0), null]);
+    await btn.onclick();
+    assert.equal(T.commands.filter(([name]) => name === 'monitor_previews').length, Number(permitted));
+    assert.equal(cards.hidden, !permitted);
+    close();
+  }
+});
+test('a late preview is discarded when full recording reaches saving', async () => {
+  const {btn, cards, close} = mounted(false, '', 'recording');
+  let finish;
+  T.previewResult = () => new Promise(resolve => finish=resolve);
+  const task = btn.onclick();
+  state.status.screen_recording.phase = 'saving';
+  finish(encodePreviews([makeBmp(1,1,0), null]));
+  await task;
+  assert.equal(cards.hidden, true);
+  assert.equal(T.nodes.filter(n => n.tag === 'img').length, 0);
+  close();
+});
+
+test('losing window focus clears thumbnails without requesting new ones', async () => {
+  for (const event of ['blur', 'monitor-preview-clear']) {
+    const {btn,cards,close} = mounted(true);
+    T.previewResult = () => encodePreviews([makeBmp(1,1,0),null]);
+    await btn.onclick();
+    assert.equal(cards.hidden,false);
+    dispatchEvent(new Event(event));
+    assert.equal(cards.hidden,true);
+    assert.equal(btn.textContent,'Preview screens');
+    dispatchEvent(new Event('focus'));
+    assert.equal(T.commands.filter(([name])=>name==='monitor_previews').length,1);
+    close();
+  }
 });

@@ -47,6 +47,8 @@ pub enum Request {
     Poll,
     Status,
     GetConfig,
+    /// Read-only authoritative permission for one explicitly requested monitor preview.
+    ScreenPreviewAllowed,
     /// Lets go of all hotkeys for two seconds, or takes them back, while the user presses a new one.
     FreeKeys {
         on: bool,
@@ -293,6 +295,9 @@ pub struct TuneCandidate {
 #[allow(clippy::large_enum_variant)] // as above
 pub enum Response {
     Ok,
+    ScreenPreviewAllowed {
+        allowed: bool,
+    },
     Config {
         #[serde(default)]
         revision: u64,

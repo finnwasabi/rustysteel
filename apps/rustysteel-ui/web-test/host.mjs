@@ -98,7 +98,13 @@ export const thrift = c => c === 'hevc' ? 0.75 : c === 'av1' ? 0.6 : 1;
 export const choose = (label, options, value, edit) => { T.choices.push({ label, options, value, edit }); return fake(); };
 export const hotkey = (label, get, edit) => { T.hotkeys.push({ label, get, edit }); return fake(); };
 export const segments = (label, options, value, edit) => { T.segments.push({ label, options, value, edit }); return fake(); };
-export const popover = (anchor, kind, ...children) => { T.popovers.push({ anchor, kind, children }); return fake(); };
+export const popover = (anchor, kind, ...children) => {
+  const pop = { anchor, kind, children };
+  T.popovers.push(pop);
+  const node = fake();
+  node.hidePopover = () => { pop.requestsAtClose = [...T.requests]; };
+  return node;
+};
 export const keycaps = keys => make('span', { className: 'keycaps', keys });
 export const boost = fake, empty = fake, search = fake, text = fake;
 export const toggle = (label, on, edit) => { T.toggles.push({ label, on, edit }); return fake(); };

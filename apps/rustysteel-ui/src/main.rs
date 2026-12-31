@@ -467,6 +467,13 @@ fn main() {
         .manage(Exports::default())
         .manage(levels::Turn::default())
         .on_window_event(|window, event| {
+            // Native focus loss (Alt+Tab, lock, hide) disposes thumbnails;
+            // no polling, and focusing again never requests another snapshot.
+            if matches!(event, tauri::WindowEvent::Focused(false)) {
+                if let Some(page) = window.get_webview_window(window.label()) {
+                    let _ = page.eval("dispatchEvent(new Event('monitor-preview-clear'))");
+                }
+            }
             if let tauri::WindowEvent::Resized(_) = event {
                 // Minimising is a change of size, too. The page has nothing to draw then.
                 static AWAY: AtomicBool = AtomicBool::new(false);

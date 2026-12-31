@@ -19,7 +19,7 @@ use rustysteel_audio::{
 use rustysteel_common::{
     clips,
     config::{self, Config},
-    ipc::{Conn, MicAction, Request, Response, Role, ScreenRecordingResult, Server, Source, Status, TuneReviewAction, Update},
+    ipc::{Conn, MicAction, Request, Response, Role, ScreenRecordingPhase, ScreenRecordingResult, Server, Source, Status, TuneReviewAction, Update},
     locale, log, named, processes,
 };
 use std::{
@@ -1243,6 +1243,20 @@ impl App {
         lock(&self.screen_record).status()
     }
 
+    /// A single authoritative, read-only permission check instead of racing
+    /// separate config/status snapshots. It does not start a recorder.
+    fn screen_preview_allowed(&self, role: Option<Role>) -> bool {
+        if role != Some(Role::Ui) || self.away.load(SeqCst) || self.stopping.load(SeqCst) {
+            return false;
+        }
+        let cfg = lock(&self.config);
+        let full = lock(&self.screen_record).status().map(|s| s.phase);
+        if full == Some(ScreenRecordingPhase::Saving) {
+            return false;
+        }
+        cfg.capture.enabled || self.manual_desktop.load(SeqCst) || full == Some(ScreenRecordingPhase::Recording)
+    }
+
     fn screen_command(&self, role: Option<Role>, pid: u32, known: &mut Option<(u64, bool)>) -> Option<Response> {
         if role != Some(Role::Capture) || pid == 0 || pid != self.capture_pid.load(SeqCst) {
             return None;
@@ -1814,6 +1828,9 @@ impl App {
                     self.restart_capture();
                     Response::Ok
                 }
+                Request::ScreenPreviewAllowed => Response::ScreenPreviewAllowed {
+                    allowed: self.screen_preview_allowed(role),
+                },
                 Request::DesktopCapture { active } => done(self.desktop_capture(active)),
                 Request::ScreenRecording { active } => done(self.set_screen_recording(active)),
                 Request::ScreenRecordingStarted { generation } => {
@@ -2232,6 +2249,35 @@ mod tests {
                 if round == 5 { GameCheck::Search } else { GameCheck::Poll }
             );
         }
+    }
+
+    #[test]
+    fn monitor_preview_permission_matches_capture_privacy_and_full_recording_state() {
+        let mut config = Config::default();
+        config.capture.enabled = false;
+        let dir = std::env::temp_dir().join(format!("rustysteel-preview-permission-{}", std::process::id()));
+        let app = App::new(dir, config, None);
+        assert!(!app.screen_preview_allowed(Some(Role::Ui)));
+        assert!(!app.screen_preview_allowed(Some(Role::Capture)));
+        let generation = {
+            let mut session = lock(&app.screen_record);
+            session.start(None).unwrap();
+            let (generation, active) = session.command(123, true, None).unwrap();
+            assert!(active);
+            assert!(session.started(123, generation));
+            generation
+        };
+        assert!(!app.screen_preview_allowed(Some(Role::Ui))); // no encoded picture yet
+        assert!(lock(&app.screen_record).progress(123, generation, 0));
+        assert!(app.screen_preview_allowed(Some(Role::Ui)));
+        assert!(!app.screen_preview_allowed(Some(Role::Capture)));
+        lock(&app.config).capture.enabled = true;
+        lock(&app.screen_record).stop();
+        assert!(!app.screen_preview_allowed(Some(Role::Ui)));
+        lock(&app.screen_record).child_ended(123);
+        assert!(app.screen_preview_allowed(Some(Role::Ui)));
+        app.away.store(true, SeqCst);
+        assert!(!app.screen_preview_allowed(Some(Role::Ui)));
     }
 
     #[test]
