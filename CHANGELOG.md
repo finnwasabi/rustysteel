@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- AI noise cancelling no longer brings back a trace of the previous voice after silence.
+- Switching microphone noise filters no longer drops the end of a packet.
 - Microphone errors on the Mic page are now shown in full with a button to open Audio settings, instead of being cut off.
 - The microphone boost readout in the mixer stays on one line at the smallest window size.
 
