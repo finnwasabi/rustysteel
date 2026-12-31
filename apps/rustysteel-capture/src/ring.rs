@@ -12,6 +12,74 @@ const GAP: i64 = 5 * crate::clock::SECOND;
 pub const PICTURE: usize = 1 << 20;
 pub const SOUND: usize = 1 << 17;
 
+/// Nominal seconds of pictures without a key packet that are put up with. One is asked for every second, but a driver may take
+/// its time.
+const KEYLESS: u64 = 10;
+
+/// Bytes a second on top of the bitrate. Key pictures of a large screen do not get smaller than the codec can make them.
+const FLOOR: u64 = 256 << 10;
+
+/// Why a picture was not taken
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureError {
+    /// A time or duration that cannot be
+    Malformed,
+    /// No key packet for far too long
+    NoKey,
+    /// Far more packets or bytes than the settings can explain
+    OverBudget,
+}
+
+impl fmt::Display for PictureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Malformed => "the encoder gave a picture with an impossible time",
+            Self::NoKey => "the encoder gave no key picture for too long",
+            Self::OverBudget => "the encoder gave far more than its bitrate and frame rate allow",
+        })
+    }
+}
+
+impl std::error::Error for PictureError {}
+
+/// What the pictures may take, from the settings of the encoder. Twice the nominal rate, so that no ordinary peak is refused.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    bytes: u64,
+    fps: u64,
+    hard_bytes: u64,
+}
+
+impl Budget {
+    pub fn new(kbps: u32, fps: u32) -> Self {
+        Self {
+            bytes: 2 * 125 * kbps as u64 + FLOOR,
+            fps: fps.max(1) as u64,
+            hard_bytes: rustysteel_common::config::memory_for_clips(),
+        }
+    }
+
+    /// Counted in packets and not in time, as key packets are: a busy PC records fewer pictures a second.
+    fn keyless(&self) -> u64 {
+        KEYLESS * self.fps
+    }
+
+    /// Most packets and bytes in a ring that keeps this much, with room for the long group in front
+    fn most(&self, keep: i64) -> (usize, usize) {
+        let seconds = (keep.max(0) as u64).div_ceil(crate::clock::SECOND as u64) + KEYLESS;
+        let size = |rate: u64| usize::try_from(rate.saturating_mul(seconds)).unwrap_or(usize::MAX);
+        (
+            size(2 * self.fps),
+            size(self.bytes).min(usize::try_from(self.hard_bytes).unwrap_or(usize::MAX)),
+        )
+    }
+
+    /// Most packets and bytes on their way to the ring at once
+    pub fn batch(&self) -> (usize, usize) {
+        self.most(0)
+    }
+}
+
 /// Where a packet is, and what is known of it
 #[derive(Clone, Copy)]
 struct Spot {
@@ -153,6 +221,13 @@ pub struct Ring {
     first_sequence: u64,
     /// Sequence number the next packet gets
     next_sequence: u64,
+    /// Sum of the lengths of `packets`
+    bytes: usize,
+    /// Packets since the last key packet, those that are gone among them
+    keyless: u64,
+    keyless_since: Option<i64>,
+    /// Actual allocated capacities of pieces still owned by this ring.
+    allocated: usize,
 }
 
 impl Ring {
@@ -165,6 +240,10 @@ impl Ring {
             keep,
             first_sequence: 0,
             next_sequence: 0,
+            bytes: 0,
+            keyless: 0,
+            keyless_since: None,
+            allocated: 0,
         }
     }
 
@@ -176,24 +255,96 @@ impl Ring {
     /// Adds a packet and drops what no clip can need any more, always leaving a key packet in front.
     pub fn push(&mut self, p: &Packet) {
         // The PC was asleep. A clip across that would stand still for hours.
-        if self.end().is_some_and(|end| p.time - end > GAP) {
+        if self.gap(p) {
             self.packets.clear();
+            self.bytes = 0;
             self.first_sequence = self.next_sequence;
         }
         let oldest = p.end() - self.keep;
         let spot = self.store(p);
         self.packets.push_back(spot);
+        self.bytes += spot.len;
+        self.keyless = if spot.key { 0 } else { self.keyless.saturating_add(1) };
+        if spot.key || self.keyless_since.is_none() {
+            self.keyless_since = Some(spot.time);
+        }
         self.next_sequence += 1;
+        self.trim(oldest);
+    }
+
+    /// Like `push`, for pictures from a driver that may do anything. A packet that is refused is not added, and what can be
+    /// decoded stays: at most, groups that are older than the ring has to keep are gone.
+    pub fn push_picture(&mut self, p: &Packet, budget: &Budget) -> Result<(), PictureError> {
+        if p.time < 0 || (p.key && p.data.is_empty()) || !(0..=GAP).contains(&p.duration) || p.time.checked_add(p.duration).is_none() {
+            return Err(PictureError::Malformed);
+        }
+        if !p.key
+            && (self.keyless >= budget.keyless()
+                || self
+                    .keyless_since
+                    .is_some_and(|start| p.time.saturating_sub(start) > KEYLESS as i64 * crate::clock::SECOND))
+        {
+            return Err(PictureError::NoKey);
+        }
+        // Asked for each time, because `keep` changes with the rules for automatic clips.
+        let (most, most_bytes) = budget.most(self.keep);
+        let len = p.data.len();
+        if self.gap(p) {
+            // Nothing of the old will be left, so only the packet itself counts.
+            if self.size.max(len) > most_bytes {
+                return Err(PictureError::OverBudget);
+            }
+            self.packets.clear();
+            self.first_sequence = self.next_sequence;
+            self.bytes = 0;
+            self.gone += self.pieces.len();
+            self.pieces.clear();
+            self.allocated = 0;
+        } else {
+            let over = |r: &Self| {
+                r.packets.len() >= most || r.bytes.saturating_add(len) > most_bytes || r.allocated.saturating_add(r.new_piece(len)) > most_bytes
+            };
+            if over(self) {
+                // `keep` may just have become shorter.
+                self.trim(p.time + p.duration - self.keep);
+                if over(self) {
+                    return Err(PictureError::OverBudget);
+                }
+            }
+        }
+        self.push(p);
+        Ok(())
+    }
+
+    /// Whether too much is missing before this packet
+    fn gap(&self, p: &Packet) -> bool {
+        self.end().is_some_and(|end| p.time - end > GAP)
+    }
+
+    /// Drops the groups in front that are not needed for anything from `oldest` on, and their pieces.
+    fn trim(&mut self, oldest: i64) {
         while let Some(k) = self.packets.iter().skip(1).position(|p| p.key).map(|i| i + 1) {
             if self.packets[k].time > oldest {
                 break;
             }
-            self.packets.drain(..k);
+            self.bytes -= self.packets.drain(..k).map(|p| p.len).sum::<usize>();
             self.first_sequence += k as u64;
         }
-        while self.gone < self.packets[0].piece {
-            self.pieces.pop_front();
+        let Some(first) = self.packets.front().map(|p| p.piece) else { return };
+        while self.gone < first {
+            if let Some(piece) = self.pieces.pop_front() {
+                self.allocated -= piece.capacity();
+            }
             self.gone += 1;
+        }
+    }
+
+    /// The extra allocation needed to keep this packet. Shared pieces cannot be
+    /// appended to, even if they have unused capacity.
+    fn new_piece(&self, len: usize) -> usize {
+        match self.pieces.back() {
+            Some(piece) if len == 0 || (Arc::strong_count(piece) == 1 && Arc::weak_count(piece) == 0 && piece.capacity() - piece.len() >= len) => 0,
+            _ => self.size.max(len),
         }
     }
 
@@ -210,6 +361,7 @@ impl Ring {
             None => {
                 let mut b = Vec::with_capacity(self.size.max(len));
                 b.extend_from_slice(&p.data);
+                self.allocated += b.capacity();
                 self.pieces.push_back(Arc::new(b));
                 0
             }
@@ -333,6 +485,154 @@ mod tests {
 
     fn times(packets: &[Kept]) -> Vec<i64> {
         packets.iter().map(Kept::time).collect()
+    }
+
+    const SECOND: i64 = crate::clock::SECOND;
+
+    fn picture(time: i64, duration: i64, len: usize, key: bool) -> Packet {
+        Packet {
+            data: vec![7; len].into(),
+            time,
+            duration,
+            key,
+        }
+    }
+
+    #[test]
+    fn ordinary_pictures_are_kept_as_by_push() {
+        let (fps, kbps) = (30, 4_000);
+        let budget = Budget::new(kbps, fps as u32);
+        let frame = SECOND / fps;
+        let mut checked = Ring::new(10 * SECOND, PICTURE);
+        let mut plain = Ring::new(10 * SECOND, PICTURE);
+        let mut c = checked.cursor(0, true).unwrap();
+        for i in 0..40 * fps {
+            if i == 20 * fps {
+                checked.keep(5 * SECOND);
+                plain.keep(5 * SECOND);
+            }
+            let key = i % fps == 0;
+            // As much as the bitrate says, and a large key picture on top
+            let len = kbps as usize * 125 / fps as usize * if key { 8 } else { 1 };
+            let p = picture(i * frame, frame, len, key);
+            assert_eq!(checked.push_picture(&p, &budget), Ok(()));
+            plain.push(&p);
+            assert_eq!(times(&checked.after(&mut c, 10, PICTURE).unwrap()), [i * frame]);
+            assert_eq!(checked.times(), plain.times());
+            assert_eq!(checked.first_sequence, plain.first_sequence);
+            assert_eq!(checked.bytes, checked.packets.iter().map(|p| p.len).sum::<usize>());
+        }
+    }
+
+    #[test]
+    fn a_storm_without_key_pictures_ends_and_leaves_the_clip() {
+        let budget = Budget::new(1_000, 15);
+        let frame = SECOND / 15;
+        for first in [true, false] {
+            let mut r = Ring::new(5 * SECOND, 64);
+            let mut taken = 0;
+            let error = loop {
+                match r.push_picture(&picture(taken * frame, frame, 4, first && taken == 0), &budget) {
+                    Ok(()) => taken += 1,
+                    Err(e) => break e,
+                }
+                assert!(taken < 1000);
+            };
+            assert_eq!(error, PictureError::NoKey);
+            assert_eq!(taken, 150 + first as i64);
+            assert_eq!(r.since(0).len(), if first { 151 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn long_gaps_do_not_hide_missing_key_pictures() {
+        let budget = Budget::new(1_000, 15);
+        let mut r = Ring::new(5 * SECOND, 64);
+        assert_eq!(r.push_picture(&picture(0, 1, 4, false), &budget), Ok(()));
+        assert_eq!(r.push_picture(&picture(2 * GAP, 1, 4, false), &budget), Ok(()));
+        assert_eq!(r.push_picture(&picture(3 * GAP, 1, 4, false), &budget), Err(PictureError::NoKey));
+        // A real keyframe after a sleep gap establishes a valid new timeline.
+        assert_eq!(r.push_picture(&picture(3 * GAP, 1, 4, true), &budget), Ok(()));
+        assert_eq!(r.since(0).len(), 1);
+    }
+
+    #[test]
+    fn actual_piece_capacity_is_bounded_even_when_a_reader_pins_each_piece() {
+        let budget = Budget {
+            bytes: 100,
+            fps: 15,
+            hard_bytes: 200,
+        };
+        let mut ring = Ring::new(5 * SECOND, 64);
+        let mut snapshots = Vec::new();
+        for t in 0..3 {
+            ring.push_picture(&picture(t, 1, 4, true), &budget).unwrap();
+            snapshots.push(ring.since(t));
+        }
+        assert_eq!(ring.allocated, 192);
+        assert_eq!(ring.push_picture(&picture(3, 1, 4, true), &budget), Err(PictureError::OverBudget));
+        assert_eq!(ring.since(0).len(), 3);
+    }
+
+    #[test]
+    fn too_many_bytes_are_refused_and_the_rest_can_be_read() {
+        let budget = Budget::new(1, 15);
+        let mut r = Ring::new(5 * SECOND, 64);
+        let mut c = r.cursor(0, true).unwrap();
+        let most = budget.most(5 * SECOND).1;
+        for t in 0..4 {
+            assert_eq!(r.push_picture(&picture(t, 1, most / 4, true), &budget), Ok(()));
+        }
+        let next = picture(4, 1, most / 4, true);
+        assert_eq!(r.push_picture(&next, &budget), Err(PictureError::OverBudget));
+        // Not even after a gap, and that costs nothing either.
+        let huge = picture(3 * GAP, 1, most + 1, true);
+        assert_eq!(r.push_picture(&huge, &budget), Err(PictureError::OverBudget));
+        assert_eq!(times(&r.since(0)), [0, 1, 2, 3]);
+        assert_eq!(times(&r.after(&mut c, 10, most).unwrap()), [0, 1, 2, 3]);
+        // A rule that needs more makes room.
+        r.keep(20 * SECOND);
+        assert_eq!(r.push_picture(&next, &budget), Ok(()));
+        assert_eq!(times(&r.after(&mut c, 10, most).unwrap()), [4]);
+    }
+
+    #[test]
+    fn too_many_packets_are_refused() {
+        let budget = Budget::new(1_000, 15);
+        let mut r = Ring::new(5 * SECOND, 64);
+        let most = budget.most(5 * SECOND).0;
+        for _ in 0..most {
+            assert_eq!(r.push_picture(&picture(0, 0, 1, true), &budget), Ok(()));
+        }
+        assert_eq!(r.push_picture(&picture(0, 0, 1, true), &budget), Err(PictureError::OverBudget));
+        assert_eq!(r.packets.len(), most);
+    }
+
+    #[test]
+    fn a_shorter_ring_drops_the_old_before_it_refuses() {
+        let budget = Budget::new(1, 15);
+        let len = budget.bytes as usize;
+        let mut r = Ring::new(60 * SECOND, len);
+        let mut c = r.cursor(0, true).unwrap();
+        for t in 0..60 {
+            r.push_picture(&picture(t * SECOND, SECOND, len, true), &budget).unwrap();
+        }
+        r.keep(5 * SECOND);
+        assert_eq!(r.push_picture(&picture(60 * SECOND, SECOND, len, true), &budget), Ok(()));
+        assert_eq!(r.times(), (56..61).map(|t| t * SECOND).collect::<Vec<_>>());
+        assert_eq!(r.after(&mut c, 10, len).err(), Some(ReadError::Overrun));
+    }
+
+    #[test]
+    fn impossible_times_are_refused() {
+        let budget = Budget::new(1_000, 15);
+        let mut r = Ring::new(5 * SECOND, 64);
+        r.push_picture(&picture(0, 1, 4, true), &budget).unwrap();
+        for (time, duration) in [(-1, 1), (1, -1), (1, GAP + 1), (i64::MAX, 1), (i64::MIN, 0)] {
+            let p = picture(time, duration, 4, true);
+            assert_eq!(r.push_picture(&p, &budget), Err(PictureError::Malformed));
+        }
+        assert_eq!(r.times(), [0]);
     }
 
     #[test]

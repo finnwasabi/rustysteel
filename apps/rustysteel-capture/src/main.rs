@@ -26,7 +26,7 @@ use ring::{Kept, Ring};
 pub use rustysteel_common::named;
 use rustysteel_common::{
     clips::{folder as clip_folder, manual_partial_base, Mark},
-    config::Capture,
+    config::{AutoClip, Capture},
     data_dir,
     games::Game as Profile,
     hotkey,
@@ -77,6 +77,8 @@ const FOCUS_SETTLE: Duration = Duration::from_millis(400);
 const LINGER: Duration = Duration::from_millis(500);
 /// Longest time to write a clip, for as long as its events are kept
 const LATE: i64 = 30 * clock::SECOND;
+/// Clips that are written at the same time. Each holds a copy of its packets and has encoders at work, so more are refused.
+const SAVES: usize = 2;
 /// Longest wait for Windows to end what belongs to this process anyway
 const PARTING: Duration = Duration::from_millis(300);
 
@@ -251,6 +253,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let job = video::Job {
         target,
         cfg: cfg.clone(),
+        profiles: if cfg.desktop && !cfg.games { profiles.to_vec() } else { vec![] },
         ring: picture.clone(),
         stop: stop.clone(),
         beat: beat.clone(),
@@ -274,15 +277,17 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut keys_free = false;
     save_key.registered(!keys_left.iter().any(|(id, _)| *id == SAVE));
     let mut warned = !keys_left.is_empty();
+    // Told by the first tick, because a pipe that fails from here on must not skip the cleanup.
+    let mut warnings = vec![];
     for (id, text) in &keys_left {
         log!("hotkey {text} is taken");
-        main.ask(&Request::TellLocalized {
+        warnings.push(Request::TellLocalized {
             title: Message::new("native.capture.hotkey", "{key} is taken", &[("key", text)]),
             detail: match *id {
                 SAVE => Message::new("native.capture.clip_hotkey", "Another program holds the key that saves a clip", &[]),
                 _ => Message::new("native.capture.mic_hotkey", "Another program holds the key of the microphone", &[]),
             },
-        })?;
+        });
     }
     let folder = clip_folder(cfg);
     let old = folder.clone();
@@ -295,14 +300,14 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     });
     if let Some(free) = disk::free(&folder).filter(|f| *f < disk::LOW) {
         warned = true;
-        main.ask(&Request::TellLocalized {
+        warnings.push(Request::TellLocalized {
             title: Message::new("native.capture.disk_full", "The disk is nearly full", &[]),
             detail: Message::new(
                 "native.capture.disk_free",
                 "{gb} GB left for clips",
                 &[("gb", &format!("{:.1}", free as f64 / 1e9))],
             ),
-        })?;
+        });
     }
 
     let mut picture_type: Option<Arc<media::Type>> = None;
@@ -312,8 +317,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut looked = Instant::now();
     let mut other = 0;
     let (mut last_beat, mut silent) = (0, 0);
-    let mut over: Option<Instant> = None;
-    let mut switching = false;
+    let mut ending = Ending::new(stop.clone());
     let mut focus_loss = None;
     // Identity and events follow foreground game; the screen encoder/rings do not.
     let mut screen_game: Option<game::Game> = None;
@@ -325,15 +329,94 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut reported_source = false;
     let mut source_dirty = true;
     let mut known_mic_available = None;
-    let ended = loop {
-        let window = game.as_ref().or(screen_game.as_ref()).filter(|_| over.is_none()).map(|g| g.window);
-        let keys = wait_for_keys(if over.is_some() { TICK / 10 } else { TICK }, &mut save_key, window);
-        let mut stopped = false;
-        let mut plans: Vec<Option<Plan>> = vec![];
-        if keys.contains(&SAVE) {
-            plans.push(None);
+    // One turn of the control loop, and whether it was the last. Every error comes out here and goes on with the cleanup below, so
+    // that clips and a manual recording that are being written are waited for.
+    let mut tick = || -> io::Result<bool> {
+        for warning in warnings.drain(..) {
+            main.ask(&warning)?;
         }
-        if keys.contains(&MIC) && cfg.microphone {
+        let window = game.as_ref().or(screen_game.as_ref()).filter(|_| !ending.began()).map(|g| g.window);
+        let keys = wait_for_keys(if ending.began() { TICK / 10 } else { TICK }, &mut save_key, window);
+        let mut plans: Vec<Option<Plan>> = vec![];
+        // Asked before the keys count, so that none that was pressed too late changes anything. Once stopped there is nothing more
+        // to ask: what the main process wants next is meant for the recorder that follows.
+        let command = if ending.stopped { Response::Ok } else { main.ask(&Request::Poll)? };
+        match command {
+            Response::Stop => {
+                // Privacy/disable takes effect before waiting for the disk.
+                ending.stop(Instant::now());
+                if let Some(stream) = &mut manual {
+                    stream.stop(Some("Screen recording interrupted by a capture or session change"));
+                }
+                release();
+                save_key.registered(false);
+            }
+            Response::ScreenRecording {
+                generation, active: true, ..
+            } => {
+                if manual.is_none() {
+                    let accepted = main.ask(&Request::ScreenRecordingStarted { generation })?;
+                    let possible = continuous && game.is_none() && !ending.began();
+                    if let (Response::Ok, Some(kind), true) = (accepted, picture_type.as_ref(), possible) {
+                        let tracks = Tracks {
+                            kind: kind.clone(),
+                            picture: picture.clone(),
+                            sound: sound.clone(),
+                            desktop: true,
+                        };
+                        manual = Some(ManualStream::start(generation, tracks, folder.clone(), cfg.fps));
+                    } else {
+                        main.ask(&Request::ScreenRecordingFinished {
+                            generation,
+                            result: ScreenRecordingResult {
+                                result: Err("Screen recording stopped before the screen was ready".into()),
+                                interrupted: None,
+                            },
+                        })?;
+                    }
+                }
+            }
+            Response::ScreenRecording {
+                generation,
+                active: false,
+                keep_capture,
+            } => {
+                if let Some(stream) = manual.as_mut().filter(|s| s.generation == generation) {
+                    stream.stop(None);
+                    // Saving the index is not permission to keep capturing
+                    // the desktop. Keep the encoder only if the automatic
+                    // or temporary replay source would be the same without us.
+                    if !keep_capture {
+                        ending.switch(Instant::now());
+                    }
+                }
+            }
+            Response::SaveClip => plans.push(None),
+            Response::Microphone { off } => audio::MIC_OFF.store(off, Relaxed),
+            Response::Rules { auto: a, review: r } => {
+                log!("auto-clipping is {}", if a.enabled { "on" } else { "off" });
+                (auto, review) = (a, r);
+                let keep = |ring: &Mutex<Ring>, extra| lock(ring).keep(length(auto.enabled, extra));
+                keep(&picture, PICTURE_MORE);
+                sound.iter().for_each(|(_, ring)| keep(ring, SOUND_MORE));
+            }
+            Response::Keys { free } => {
+                release();
+                keys_free = free;
+                keys_left = if free { vec![] } else { all_keys() };
+                register(&mut keys_left);
+                save_key.registered(!keys_free && !keys_left.iter().any(|(id, _)| *id == SAVE));
+            }
+            _ => {}
+        }
+        if keys.contains(&SAVE) {
+            if ending.stopped {
+                refuse(main, "the recording has been stopped", None)?;
+            } else {
+                plans.push(None);
+            }
+        }
+        if keys.contains(&MIC) && cfg.microphone && !ending.stopped && !ending.switching {
             let Response::Microphone { off } = main.ask(&Request::ToggleMicrophone)? else {
                 return Err(io::Error::other("could not toggle clip microphone state"));
             };
@@ -355,90 +438,22 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 },
             })?;
         }
-        match main.ask(&Request::Poll) {
-            Ok(Response::Stop) => {
-                stopped = true; // after what is still to be saved
-                if let Some(stream) = &mut manual {
-                    stream.stop(Some("Screen recording interrupted by a capture or session change"));
-                    // Privacy/disable takes effect before waiting for the disk.
-                    stop.store(true, Relaxed);
-                }
-            }
-            Ok(Response::ScreenRecording {
-                generation, active: true, ..
-            }) => {
-                if manual.is_none() {
-                    let accepted = main.ask(&Request::ScreenRecordingStarted { generation })?;
-                    if let (Response::Ok, Some(kind), true) = (accepted, picture_type.as_ref(), continuous && game.is_none()) {
-                        let tracks = Tracks {
-                            kind: kind.clone(),
-                            picture: picture.clone(),
-                            sound: sound.clone(),
-                            desktop: true,
-                        };
-                        manual = Some(ManualStream::start(generation, tracks, folder.clone(), cfg.fps));
-                    } else {
-                        main.ask(&Request::ScreenRecordingFinished {
-                            generation,
-                            result: ScreenRecordingResult {
-                                result: Err("Screen recording stopped before the screen was ready".into()),
-                                interrupted: None,
-                            },
-                        })?;
-                    }
-                }
-            }
-            Ok(Response::ScreenRecording {
-                generation,
-                active: false,
-                keep_capture,
-            }) => {
-                if let Some(stream) = manual.as_mut().filter(|s| s.generation == generation) {
-                    stream.stop(None);
-                    // Saving the index is not permission to keep capturing
-                    // the desktop. Keep the encoder only if the automatic
-                    // or temporary replay source would be the same without us.
-                    if !keep_capture {
-                        stop.store(true, Relaxed);
-                        switching = true;
-                        over = Some(Instant::now());
-                    }
-                }
-            }
-            Ok(Response::SaveClip) => plans.push(None),
-            Ok(Response::Microphone { off }) => audio::MIC_OFF.store(off, Relaxed),
-            Ok(Response::Rules { auto: a, review: r }) => {
-                log!("auto-clipping is {}", if a.enabled { "on" } else { "off" });
-                (auto, review) = (a, r);
-                let keep = |ring: &Mutex<Ring>, extra| lock(ring).keep(length(auto.enabled, extra));
-                keep(&picture, PICTURE_MORE);
-                sound.iter().for_each(|(_, ring)| keep(ring, SOUND_MORE));
-            }
-            Ok(Response::Keys { free }) => {
-                release();
-                keys_free = free;
-                keys_left = if free { vec![] } else { all_keys() };
-                register(&mut keys_left);
-                save_key.registered(!keys_free && !keys_left.iter().any(|(id, _)| *id == SAVE));
-            }
-            Ok(_) => {}
-            Err(e) => break Err(e),
-        }
         // Keep video readiness independent from the clip microphone. Only
         // send an update if the existing microphone reader's availability changed.
-        let mic_available = if cfg.microphone && !stopped { audio::mic_available() } else { None };
+        let mic_available = if cfg.microphone && !ending.stopped {
+            audio::mic_available()
+        } else {
+            None
+        };
         if let Some(available) = mic_available.filter(|a| Some(*a) != known_mic_available) {
-            let response = match main.ask(&Request::ClipMicrophoneAvailability { available }) {
-                Ok(response) => response,
-                Err(e) => break Err(e),
-            };
+            let response = main.ask(&Request::ClipMicrophoneAvailability { available })?;
             // A retiring child cannot publish stale availability. Retry on
             // the existing control loop if the new process is not registered yet.
             if response != Response::Old {
                 known_mic_available = Some(available);
             }
         }
-        if picture_type.is_none() {
+        if picture_type.is_none() && !ending.stopped {
             picture_type = got_type.try_recv().ok().map(Arc::new);
             if let (Some(_), Some(g), false) = (&picture_type, &game, warned) {
                 main.ask(&Request::Started {
@@ -447,7 +462,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 })?;
             }
         }
-        if continuous && !switching {
+        if continuous && !ending.switching && !ending.stopped {
             if let source::Target::Screen(monitor) = target {
                 let (blocked, next) = game::screen_focus(cfg, profiles, monitor);
                 foreground_excluded = blocked;
@@ -499,16 +514,16 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         silent = if now == last_beat { silent + 1 } else { 0 };
         last_beat = now;
         let stuck = silent >= STUCK || silent >= STUCK_ALONE && target.gone();
-        if over.is_none() && (stopped || stuck || video.is_finished()) {
+        if !ending.began() && (stuck || video.is_finished()) {
             if stuck && !video.is_finished() {
                 log!("the recording is stuck");
             }
-            over = Some(Instant::now());
+            ending.begin(Instant::now());
         }
         // A screen capture must not keep recording a game after it takes focus
         // when only desktop recording is selected, or keep accepting saves for
         // the previous source after Alt+Tab. Already queued saves can finish.
-        if cfg.desktop && !switching {
+        if cfg.desktop && !ending.switching && !ending.stopped {
             if excluded.load(Relaxed)
                 || if continuous {
                     foreground_excluded
@@ -518,51 +533,41 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             {
                 if focus_has_settled(&mut focus_loss, Instant::now(), game.is_some(), true) {
                     log!("recording source changed with the foreground");
-                    switching = true;
-                    stop.store(true, Relaxed);
-                    over = Some(Instant::now());
+                    ending.switch(Instant::now());
                 }
             } else {
                 focus_has_settled(&mut focus_loss, Instant::now(), game.is_some(), false);
             }
         }
         if let Some(stream) = &mut manual {
-            if over.is_some() || switching || excluded.load(Relaxed) {
+            if ending.began() || excluded.load(Relaxed) {
                 stream.stop(Some("Screen recording interrupted because its source ended"));
             }
             stream.report_progress(main)?;
         }
         if let Some(stream) = manual.take() {
             if stream.finished() {
-                stream.report(main)?;
+                main.ask(&stream.outcome())?;
             } else {
                 manual = Some(stream);
             }
         }
-        if over.is_some() && reported_source {
+        if ending.began() && reported_source {
             main.ask(&Request::Recording { game: None })?;
             reported_source = false;
         }
-        if source_dirty && picture_type.is_some() && over.is_none() && focus_loss.is_none() && !excluded.load(Relaxed) {
+        if source_dirty && picture_type.is_some() && !ending.began() && focus_loss.is_none() && !excluded.load(Relaxed) {
             let status = screen_game.as_ref().map_or_else(|| name.clone(), |g| format!("Screen ({})", g.name));
             main.ask(&Request::Recording { game: Some(status) })?;
             reported_source = true;
             source_dirty = false;
         }
-        if (switching || focus_loss.is_some()) && !plans.is_empty() {
+        if (ending.switching || focus_loss.is_some()) && !plans.is_empty() {
             plans.clear();
-            report(
-                main,
-                Err("the recording source is changing; wait for the new recording".into()),
-                None,
-                vec![],
-            )?;
+            refuse(main, "the recording source is changing; wait for the new recording", None)?;
         }
         for watch in &mut watching {
-            for e in watch.happened.try_iter() {
-                plans.extend(watch.director.add(&e, &auto).map(Some));
-                watch.recent.add(e);
-            }
+            plans.extend(watch.hear(&auto, ending.stopped || ending.switching).into_iter().map(Some));
             if continuous {
                 // Never join a new game process to an earlier game's open auto plan.
                 if let Some((pid, _, _)) = screen_session.filter(|(_, _, title)| *title == watch.title) {
@@ -572,35 +577,36 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                     }
                 }
             }
-            plans.extend(watch.director.ready(if over.is_some() { i64::MAX } else { clock::now() }).map(Some));
+            // The end closes a plan that is open. After a stop none is opened any more, so that happens once.
+            plans.extend(watch.director.ready(if ending.began() { i64::MAX } else { clock::now() }).map(Some));
+        }
+        // Before the new ones, which may need their place
+        while let Some(i) = saves.iter().position(|s| s.thread.is_finished()) {
+            main.ask(&saved(saves.swap_remove(i), &watching))?;
         }
         for plan in plans {
-            match &picture_type {
-                Some(ty) => {
-                    let tracks = Tracks {
-                        kind: ty.clone(),
-                        picture: picture.clone(),
-                        sound: sound.clone(),
-                        desktop: game.is_none(),
-                    };
-                    let (folder, name) = (folder.clone(), name.clone());
-                    let title = plan.as_ref().map(|p| p.title.clone());
-                    clipped.extend(title.clone());
-                    let span = plan.map(|p| (p.start, p.end));
-                    let thread = named("save", move || save_clip(&tracks, keep, span, &folder, &name));
-                    saves.push(Save { thread, title });
+            let title = plan.as_ref().map(|p| p.title.clone());
+            let kind = match place_to_save(picture_type.as_ref(), saves.len()) {
+                Ok(kind) => kind.clone(),
+                Err(why) => {
+                    refuse(main, why, title)?;
+                    continue;
                 }
-                None => report(main, Err("the recording has only just started".into()), None, vec![])?,
-            }
+            };
+            let tracks = Tracks {
+                kind,
+                picture: picture.clone(),
+                sound: sound.clone(),
+                desktop: game.is_none(),
+            };
+            let (folder, name) = (folder.clone(), name.clone());
+            clipped.extend(title.clone());
+            let span = plan.map(|p| (p.start, p.end));
+            let thread = named("save", move || save_clip(&tracks, keep, span, &folder, &name));
+            saves.push(Save { thread, title });
         }
-        while let Some(i) = saves.iter().position(|s| s.thread.is_finished()) {
-            finish(main, saves.swap_remove(i), &watching)?;
-        }
-        if let Some(since) = over {
-            if saves.is_empty() && manual.is_none() && (switching || stopped || since.elapsed() > LINGER) {
-                break Ok(());
-            }
-            continue;
+        if ending.began() {
+            return Ok(ending.over(Instant::now(), !saves.is_empty() || manual.is_some()));
         }
         if looked.elapsed() > Duration::from_secs(1) {
             looked = Instant::now();
@@ -623,28 +629,41 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 other = if another.is_some() { other + 1 } else { 0 };
                 if let Some(o) = another.filter(|_| other >= SETTLED && saves.is_empty()) {
                     log!("{} is played now", o.name);
-                    over = Some(Instant::now()); // what has just happened still gets its clip
+                    ending.begin(Instant::now()); // what has just happened still gets its clip
                 }
             }
+        }
+        Ok(false)
+    };
+    let ended = loop {
+        match tick() {
+            Ok(false) => {}
+            Ok(true) => break Ok(()),
+            Err(e) => break Err(e),
         }
     };
     let gone = target.gone();
     stop.store(true, Relaxed);
+    // Everything that is being written is waited for, whether or not somebody is there to hear of it.
+    let mut link = Link::after(&ended);
     if let Some(mut stream) = manual {
         stream.stop(Some("Screen recording interrupted because the recorder ended"));
-        let _ = stream.report(main);
+        let outcome = stream.outcome();
+        link.tell(|| main.ask(&outcome));
     }
     for s in saves {
-        let _ = finish(main, s, &watching);
+        let outcome = saved(s, &watching);
+        link.tell(|| main.ask(&outcome));
     }
     if !clipped.is_empty() && !review {
-        let _ = main.ask(&Request::TellLocalized {
+        let summary = Request::TellLocalized {
             title: match clipped.len() {
                 1 => Message::new("native.capture.moment_one", "1 moment clipped", &[]),
                 n => Message::new("native.capture.moment_many", "{n} moments clipped", &[("n", &n.to_string())]),
             },
             detail: Message::new("", &clipped.join(", "), &[]),
-        });
+        };
+        link.tell(|| main.ask(&summary));
     }
     // Not for ever: a call into a driver or a service may never come back. This process ends soon, and they with it.
     let until = Instant::now() + PARTING;
@@ -666,9 +685,9 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     } else {
         Err(windows::Win32::Foundation::E_ABORT.into())
     };
-    let _ = main.ask(&Request::Recording { game: None });
+    link.tell(|| main.ask(&Request::Recording { game: None }));
     if let Some(g) = game.filter(|_| gone) {
-        let _ = main.ask(&Request::GameOver { pid: g.pid });
+        link.tell(|| main.ask(&Request::GameOver { pid: g.pid }));
     }
     let result = ended.and(result.map_err(Into::into));
     if hangs {
@@ -677,6 +696,87 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         let _ = unsafe { TerminateProcess(GetCurrentProcess(), result.is_err() as u32) };
     }
     result
+}
+
+/// How a recording ends. Nothing takes that back, and from its first moment on neither picture nor sound is recorded any more.
+/// What is in memory already can still be saved.
+struct Ending {
+    /// The flag that the threads of the picture and the sound look at
+    producers: Arc<AtomicBool>,
+    since: Option<Instant>,
+    /// The main process has said so. No key and no answer starts anything new.
+    stopped: bool,
+    /// Another source comes next, so nobody waits for a late key.
+    switching: bool,
+}
+
+impl Ending {
+    fn new(producers: Arc<AtomicBool>) -> Self {
+        Self {
+            producers,
+            since: None,
+            stopped: false,
+            switching: false,
+        }
+    }
+
+    /// By itself, as when the game was closed
+    fn begin(&mut self, now: Instant) {
+        self.producers.store(true, Relaxed);
+        self.since.get_or_insert(now);
+    }
+
+    fn stop(&mut self, now: Instant) {
+        self.stopped = true;
+        self.begin(now);
+    }
+
+    fn switch(&mut self, now: Instant) {
+        self.switching = true;
+        self.begin(now);
+    }
+
+    fn began(&self) -> bool {
+        self.since.is_some()
+    }
+
+    /// Whether the control loop can end. `writing` is a clip or a manual recording that is not finished.
+    fn over(&self, now: Instant, writing: bool) -> bool {
+        let waited = |since| self.stopped || self.switching || now.saturating_duration_since(since) > LINGER;
+        !writing && self.since.is_some_and(waited)
+    }
+}
+
+/// The pipe while this process ends. After the first failure nothing more is sent.
+struct Link {
+    up: bool,
+}
+
+impl Link {
+    /// Errors of our own, such as for an answer that makes no sense, are of the kind `Other`. All else is a pipe that failed.
+    fn after(ended: &io::Result<()>) -> Self {
+        Self {
+            up: ended.as_ref().err().is_none_or(|e| e.kind() == io::ErrorKind::Other),
+        }
+    }
+
+    fn tell(&mut self, ask: impl FnOnce() -> io::Result<Response>) {
+        if self.up {
+            if let Err(e) = ask() {
+                log!("the main process cannot be told any more: {e}");
+                self.up = false;
+            }
+        }
+    }
+}
+
+/// What the clip is encoded as, or why none can be written now. Nothing waits in line, because it would hold on to its packets.
+fn place_to_save<T>(kind: Option<&T>, running: usize) -> Result<&T, &'static str> {
+    let kind = kind.ok_or("the recording has only just started")?;
+    if running >= SAVES {
+        return Err("other clips are still being saved; try again in a moment");
+    }
+    Ok(kind)
 }
 
 fn eligible_screen_title(title: Option<Title>, on_screen: bool, fills_screen: bool) -> Option<Title> {
@@ -768,7 +868,8 @@ impl ManualStream {
     fn finished(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| t.is_finished())
     }
-    fn report(mut self, main: &mut Conn) -> io::Result<()> {
+    /// Waits for the writer, and makes the message about it.
+    fn outcome(mut self) -> Request {
         let result = self
             .thread
             .take()
@@ -783,16 +884,18 @@ impl ManualStream {
                     interrupted: outcome.interrupted.or_else(|| self.interrupted.take()),
                 }
             }
-            Err(message) => ScreenRecordingResult {
-                result: Err(message),
-                interrupted: self.interrupted.take(),
-            },
+            Err(message) => {
+                log!("screen recording: {message}");
+                ScreenRecordingResult {
+                    result: Err(message),
+                    interrupted: self.interrupted.take(),
+                }
+            }
         };
-        main.ask(&Request::ScreenRecordingFinished {
+        Request::ScreenRecordingFinished {
             generation: self.generation,
             result,
-        })
-        .map(|_| ())
+        }
     }
 }
 impl Drop for ManualStream {
@@ -866,19 +969,40 @@ struct Watching {
     recent: Recent,
 }
 
-fn finish(main: &mut Conn, save: Save, watching: &[Watching]) -> io::Result<()> {
+impl Watching {
+    /// Takes in what has happened, and gives the clips that are ready because of it. After a stop it only says what is in the clips
+    /// that are being written, and neither starts a plan nor changes one.
+    fn hear(&mut self, auto: &AutoClip, stopped: bool) -> Vec<Plan> {
+        let mut plans = vec![];
+        for e in self.happened.try_iter() {
+            if !stopped {
+                plans.extend(self.director.add(&e, auto));
+            }
+            self.recent.add(e);
+        }
+        plans
+    }
+}
+
+/// Waits for a clip, and makes the message about it.
+fn saved(save: Save, watching: &[Watching]) -> Request {
     let result = save.thread.join().unwrap_or_else(|_| Err("the save crashed, see the log".into()));
     let mut marks = match &result {
         Ok((_, start, end)) => watching.iter().flat_map(|w| w.recent.marks(*start, *end)).collect(),
         _ => vec![],
     };
     marks.sort_by(|a: &Mark, b| a.time.total_cmp(&b.time));
-    report(main, result.map(|r| r.0), save.title, marks)
+    report(result.map(|r| r.0), save.title, marks)
 }
 
-fn report(main: &mut Conn, result: Result<String, String>, title: Option<String>, marks: Vec<Mark>) -> io::Result<()> {
+fn report(result: Result<String, String>, title: Option<String>, marks: Vec<Mark>) -> Request {
     log!("save: {result:?}, {title:?}, {} marks", marks.len());
-    main.ask(&Request::ClipSaved { result, title, marks }).map(|_| ())
+    Request::ClipSaved { result, title, marks }
+}
+
+/// Says why a clip is not written.
+fn refuse(main: &mut Conn, why: &str, title: Option<String>) -> io::Result<()> {
+    main.ask(&report(Err(why.into()), title, vec![])).map(|_| ())
 }
 
 /// Waits for a hotkey, but no longer than this many milliseconds.
@@ -1012,6 +1136,98 @@ fn free_name(folder: &Path, game: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ending() -> (Ending, Arc<AtomicBool>) {
+        let producers = Arc::new(AtomicBool::new(false));
+        (Ending::new(producers.clone()), producers)
+    }
+
+    #[test]
+    fn a_stop_ends_the_producers_at_once_and_is_never_taken_back() {
+        let (mut e, producers) = ending();
+        let start = Instant::now();
+        assert!(!e.began() && !e.over(start + LINGER * 9, false) && !producers.load(Relaxed));
+        e.stop(start);
+        assert!(e.began() && e.stopped && producers.load(Relaxed));
+        // Only what is being written is waited for.
+        assert!(!e.over(start + LINGER * 9, true));
+        assert!(e.over(start, false));
+        e.begin(start + LINGER);
+        assert!(e.stopped && e.since == Some(start));
+    }
+
+    #[test]
+    fn a_game_that_ends_leaves_time_for_a_key_but_a_new_source_does_not() {
+        let start = Instant::now();
+        let (mut e, producers) = ending();
+        e.begin(start);
+        assert!(producers.load(Relaxed) && !e.stopped);
+        assert!(!e.over(start + LINGER, false));
+        assert!(e.over(start + LINGER + Duration::from_millis(1), false));
+        // A stop in the meantime counts too.
+        e.stop(start + LINGER / 2);
+        assert!(e.over(start + LINGER / 2, false));
+
+        let (mut e, producers) = ending();
+        e.switch(start);
+        assert!(producers.load(Relaxed) && !e.stopped);
+        assert!(e.over(start, false) && !e.over(start, true));
+    }
+
+    #[test]
+    fn after_a_stop_the_open_plan_comes_out_once_and_late_events_make_none() {
+        let auto = AutoClip {
+            enabled: true,
+            rules: vec!["valorant_kill".into()],
+            ..AutoClip::default()
+        };
+        let kill = |t: i64| events::Event::new(events::Kind::Kill, t * clock::SECOND);
+        let (tell, happened) = mpsc::channel();
+        let mut w = Watching {
+            title: Title::Valorant,
+            last_game: None,
+            happened,
+            director: Director::new(Title::Valorant, 60 * clock::SECOND),
+            recent: Recent::new(Title::Valorant, 1000 * clock::SECOND),
+        };
+        tell.send(kill(100)).unwrap();
+        assert!(w.hear(&auto, false).is_empty());
+        tell.send(kill(103)).unwrap();
+        assert!(w.hear(&auto, true).is_empty());
+        assert_eq!(w.director.ready(i64::MAX).unwrap().end, 105 * clock::SECOND, "as it was before the stop");
+        tell.send(kill(200)).unwrap();
+        assert!(w.hear(&auto, true).is_empty());
+        assert_eq!(w.director.ready(i64::MAX), None);
+        // They are still marks in the clips.
+        assert_eq!(w.recent.marks(0, 201 * clock::SECOND).len(), 3);
+    }
+
+    #[test]
+    fn only_so_many_clips_are_written_at_once() {
+        assert!(place_to_save(None::<&u8>, 0).unwrap_err().contains("just started"));
+        for running in 0..SAVES {
+            assert_eq!(place_to_save(Some(&7), running), Ok(&7));
+        }
+        assert!(place_to_save(Some(&7), SAVES).unwrap_err().contains("still being saved"));
+    }
+
+    #[test]
+    fn nothing_is_sent_after_the_pipe_has_failed() {
+        assert!(Link::after(&Ok(())).up);
+        assert!(Link::after(&Err(io::Error::other("an answer that makes no sense"))).up);
+        for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::InvalidData, io::ErrorKind::UnexpectedEof] {
+            Link::after(&Err(kind.into())).tell(|| panic!("the pipe is gone"));
+        }
+        let mut asked = 0;
+        let mut link = Link::after(&Ok(()));
+        for answer in [Ok(Response::Ok), Err(io::ErrorKind::BrokenPipe.into()), Ok(Response::Ok)] {
+            link.tell(|| {
+                asked += 1;
+                answer
+            });
+        }
+        assert_eq!(asked, 2);
+    }
 
     #[test]
     fn startup_recovery_only_publishes_old_owned_valid_checkpoints() {
