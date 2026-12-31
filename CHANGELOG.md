@@ -5,7 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
-- Dropping files onto the Soundboard and blocking file drops on other pages now work in every language, and Soundboard clears stale pad lights while showing neutral status and keeping Stop available after a failed status check.
+- Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available.
 
 ## [0.13.15] - 2026-12-31
 
