@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.16] - 2026-12-31
+
+### Fixed
+- Smooth incoming Chat voice cleaner transitions without delaying the audio or changing impact detection. This addresses abrupt changes when the cleaner switches state, not sustained muffled voice.
+
 ## [0.13.15] - 2026-12-31
 
 ### Fixed
