@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- Hear yourself stops immediately when leaving the Mic tab or Audio page, reverts if switching on fails, and no longer polls while hidden.
+
 ## [0.13.12] - 2026-12-31
 
 ### Fixed

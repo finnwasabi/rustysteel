@@ -36,6 +36,7 @@ export function open(n) {
   $('mixer').hidden = n !== 0;
   $('channel').hidden = n === 0;
   if (n !== 2) own?.resumeTuning?.();
+  mic?.sync?.();
   listen();
   $('sonar').scrollTop = 0;
   browsing = false;
@@ -393,6 +394,8 @@ function mixer(all) {
 let listening = false;
 /// The levels come by themselves, but only while the mixer is in sight.
 export function listen() {
+  if ($('sonar').hidden || unseen()) silence();
+  mic?.sync?.();
   const want = !!state.config && !page && !$('sonar').hidden && !unseen();
   if (want === listening) return;
   listening = want;

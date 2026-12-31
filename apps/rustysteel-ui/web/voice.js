@@ -53,7 +53,7 @@ export function voice(data, mic, panel, edited) {
   return [ai, make('div', { className: 'pair' }, reduction, gate), stabiliser];
 }
 
-const act = action => ask({ type: 'mic', action }).catch(fail(tr("voice.microphone_test", "Microphone test")));
+const act = action => ask({ type: 'mic', action }).then(() => true, e => { fail(tr("voice.microphone_test", "Microphone test"))(e); return false; });
 
 /// Which microphone, and how it sounds. Asks for news as long as it is on the page.
 export function check() {
@@ -85,13 +85,19 @@ export function check() {
     hearing = on;
     steps++;
     busy++;
-    return turn = turn.then(() => on && !visible() ? undefined : act(on ? 'listen' : 'deafen')).then(() => { steps++; busy--; });
+    return turn = turn.then(() => on && !visible() ? false : act(on ? 'listen' : 'deafen')).then(ok => {
+      steps++;
+      busy--;
+      if (!ok && on) hearing = false;
+      return ok;
+    });
   };
   // Nobody should hear themselves without seeing why.
   const hush = () => { if (hearing) { listen.checked = false; monitor(false); } };
-  const news = text('dim'), listen = toggle(tr("voice.hear_yourself", "Hear yourself"), false, v => monitor(v).then(tell));
-  const record = make('button', { icon: 'clip', onclick: () => act(record.ariaPressed === 'true' ? 'stop' : 'record').then(tell) });
-  const play = make('button', { icon: 'play', onclick: () => act(play.ariaPressed === 'true' ? 'stop' : 'play').then(tell) });
+  const refreshStatus = () => tell().catch(() => {});
+  const news = text('dim'), listen = toggle(tr("voice.hear_yourself", "Hear yourself"), false, async v => { const ok = await monitor(v); await refreshStatus(); return ok; });
+  const record = make('button', { icon: 'clip', onclick: () => act(record.ariaPressed === 'true' ? 'stop' : 'record').then(refreshStatus) });
+  const play = make('button', { icon: 'play', onclick: () => act(play.ariaPressed === 'true' ? 'stop' : 'play').then(refreshStatus) });
   const box = make('div', { className: 'box check' }, icon('mic'), device, record, play, news, make('label', { title: tr("voice.use_headphones_or_it_will_howl", "Use headphones, or it will howl") }, tr("voice.hear_yourself", "Hear yourself"), listen));
 
   const label = (b, on, name, words) => { b.ariaPressed = on; b.replaceChildren(icon(on ? 'stop' : name), words); };
@@ -127,8 +133,9 @@ export function check() {
     if (mine !== run) return;
     if (!shown || unseen()) hush();
     if (!box.isConnected) { removeEventListener('away', loop); document.removeEventListener('visibilitychange', loop); return; }
-    if (!unseen()) timer = setTimeout(loop, shown ? 250 : 1000);
+    if (showing) timer = setTimeout(loop, 250);
   }
+  box.sync = loop;
   // After the caller has put it on the page
   timer = setTimeout(() => {
     if (!box.isConnected) return;
