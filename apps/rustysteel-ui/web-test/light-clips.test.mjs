@@ -68,6 +68,8 @@ class El {
   removeAttribute(k) { delete this.attributes[k]; if (k === 'src') this.src = ''; }
   pause() { this.paused = true; this.onpause?.(); this.dispatchEvent(new Event('pause')); }
   play() { this.paused = false; this.onplay?.(); this.dispatchEvent(new Event('play')); return Promise.resolve(); }
+  end() { this.paused = true; this.onended?.(); this.dispatchEvent(new Event('ended')); }
+  seek(t) { this.currentTime = t; this.onseeked?.(); this.dispatchEvent(new Event('seeked')); }
   load() { this.loaded = (this.loaded || 0) + 1; }
   focus() { document.activeElement = this; }
   matches() { return false; }
@@ -329,4 +331,84 @@ test('refilling disconnects old observer targets, ignores detached thumbnail ret
   const stopBtn = choosing.querySelectorAll('button').find(b => b.ariaLabel === 'Stop selecting');
   stopBtn.onclick();
   assert.equal(grid.children[0], firstArticle, 'stopping selection mode must not rebuild 1000 clip cards');
+});
+
+test('jumping past trim end while paused allows playing past it, pause clears ran and paints final position', async () => {
+  const c = { id: 'c-trim', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', edit: { from: 0, to: 5 } };
+  mock.clipsHandler = async () => ({ folder: 'C:/clips', clips: [c], free: 1e10, total: 1e11, memory: 2e9 });
+  moments.library.clips = [c];
+  await editor.play(c);
+  const viewer = document.getElementById('viewer');
+  const video = viewer.querySelector('video');
+  const head = viewer.querySelector('.head');
+
+  // Play at 3s, then pause at 3.5s -> pause must paint 3.5s and clear ran
+  video.currentTime = 3;
+  await video.play();
+  stepRaf();
+  video.currentTime = 3.5;
+  video.pause();
+  assert.equal(head.style.left, `${(3.5 / 30) * 100}%`, 'pause must paint the final playhead position');
+
+  // Decoder loss while paused must reload with autoplay=false (ran must be false)
+  video.error = { code: 3, message: 'decode lost' };
+  const errDone = video.onerror();
+  await tick();
+  await errDone;
+  flushTimers();
+  assert.equal(video.autoplay, false, 'decoder recovery while paused must not auto-resume playback');
+  video.error = null;
+
+  // Paused at 3.5s (< trim end 5s): jump past trim end to 8s via ArrowRight, then press play
+  viewer.onkeydown({ key: 'ArrowRight', target: viewer, preventDefault() {} }); // 3.5 + 5 = 8.5s
+  assert.ok(video.currentTime > 5);
+  await video.play();
+  stepRaf();
+  assert.equal(video.paused, false, 'playing after jumping past trim end while paused must keep playing');
+  assert.ok(video.currentTime > 5, 'must not snap back to trim end 5s');
+
+  // Ending the clip paints the final position
+  video.currentTime = 29.5;
+  video.end();
+  assert.equal(head.style.left, `${(29.5 / 30) * 100}%`, 'ended must paint the final playhead position');
+
+  viewer.leave();
+});
+
+test('overtaken load waits for the newest load, and a failed newer load does not throw away an older good answer', async () => {
+  const clipA = { id: 'a', name: 'GameA__2026-12-30__10-00-00', time: Date.now(), size: 1000 };
+  const clipB = { id: 'b', name: 'GameB__2026-12-30__10-05-00', time: Date.now(), size: 2000 };
+  let resolve1, resolve2, reject2;
+  let calls = 0;
+  mock.clipsHandler = () => {
+    calls++;
+    if (calls === 1) return new Promise(r => { resolve1 = r; });
+    if (calls === 2) return new Promise((r, j) => { resolve2 = r; reject2 = j; });
+    return Promise.resolve({ folder: 'C:/clips', clips: [], free: 1e10, total: 1e11, memory: 2e9 });
+  };
+
+  // Case 1: load 1 resolves first while load 2 is still in flight -> load 1 must wait for load 2
+  const p1 = moments.load();
+  const p2 = moments.load(true);
+  let p1Settled = false;
+  p1.then(() => { p1Settled = true; });
+  resolve1({ folder: 'C:/clips', clips: [structuredClone(clipA)], free: 1e10, total: 1e11, memory: 2e9 });
+  await tick();
+  assert.equal(p1Settled, false, 'overtaken load must wait for the newest load to finish');
+
+  resolve2({ folder: 'C:/clips', clips: [structuredClone(clipB)], free: 1e10, total: 1e11, memory: 2e9 });
+  await Promise.all([p1, p2]);
+  assert.equal(p1Settled, true);
+  assert.deepEqual(moments.library.clips.map(c => c.id), ['b']);
+
+  // Case 2: newer quiet load fails -> older good answer must still be applied
+  calls = 0;
+  const p3 = moments.load();
+  const p4 = moments.load(true);
+  resolve1({ folder: 'C:/clips', clips: [structuredClone(clipA)], free: 1e10, total: 1e11, memory: 2e9 });
+  await tick();
+  reject2(new Error('transient error'));
+  await p3;
+  await p4.catch(() => {});
+  assert.deepEqual(moments.library.clips.map(c => c.id), ['a'], 'failed newer load must not discard older good answer');
 });

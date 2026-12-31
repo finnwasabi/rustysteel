@@ -20,34 +20,46 @@ export async function show(section) {
     if (section === 'quality' && !$('moments').hidden) top.querySelector('.facts')?.click();
   } catch (e) { fail(tr("moments.clips_not_loaded", "Clips not loaded"))(e); }
 }
-let listed, loadRun = 0; // what the last look has found
+let listed, loadRun = 0, loadApplied = 0, activeLoad; // what the last look has found
 /// `quiet` draws nothing anew when nothing has changed.
 export async function load(quiet = false) {
   const mine = ++loadRun;
-  let next, before;
-  // A note that was saved meanwhile may be missing in the answer.
-  do {
-    before = edits;
-    next = await invoke('clips');
-    if (mine !== loadRun) return;
-  } while (before !== edits);
-  const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
-  listed = now;
-  // The same clip stays the same object, because an open editor or dialog holds on to it.
-  const old = new Map(library.clips.map(c => [c.id, c]));
-  const keep = new Set(next.clips.map(n => n.id));
-  for (const id of known.keys()) if (!keep.has(id)) known.delete(id);
-  const time = clipTime();
-  next.clips = next.clips.map(n => {
-    const c = old.get(n.id);
-    if (!c) return Object.assign(n, read(n, time));
-    for (const k in c) if (!(k in n)) delete c[k];
-    return Object.assign(c, n, read(n, time));
-  });
-  library = next;
-  loaded = true;
-  bar();
-  if (!quiet || !same) fill();
+  const work = (async () => {
+    let next, before;
+    // A note that was saved meanwhile may be missing in the answer.
+    do { before = edits; next = await invoke('clips'); } while (before !== edits);
+    // An overtaken load waits for the newest one so callers see the fresh list,
+    // while a failed newer load does not throw away an older good answer.
+    while (activeLoad && activeLoad !== work && loadApplied < mine) {
+      const other = activeLoad;
+      try { await other; } catch {}
+      if (activeLoad === other) break;
+    }
+    if (loadApplied >= mine) {
+      if (!quiet) fill();
+      return;
+    }
+    loadApplied = mine;
+    const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
+    listed = now;
+    // The same clip stays the same object, because an open editor or dialog holds on to it.
+    const old = new Map(library.clips.map(c => [c.id, c]));
+    const keep = new Set(next.clips.map(n => n.id));
+    for (const id of known.keys()) if (!keep.has(id)) known.delete(id);
+    const time = clipTime();
+    next.clips = next.clips.map(n => {
+      const c = old.get(n.id);
+      if (!c) return Object.assign(n, read(n, time));
+      for (const k in c) if (!(k in n)) delete c[k];
+      return Object.assign(c, n, read(n, time));
+    });
+    library = next;
+    loaded = true;
+    bar();
+    if (!quiet || !same) fill();
+  })();
+  activeLoad = work;
+  try { await work; } finally { if (activeLoad === work) activeLoad = undefined; }
 }
 // Clips come and go in the Explorer, too. What is open keeps its place, and the next look comes with the next focus.
 addEventListener('focus', () => { if (loaded && !$('moments').hidden && !document.querySelector('.pop:popover-open, dialog[open]')) load(true).catch(() => {}); });

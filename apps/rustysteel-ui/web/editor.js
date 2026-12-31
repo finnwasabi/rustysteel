@@ -33,7 +33,7 @@ export async function play(c) {
   e.gains ||= [];
   e.muted ||= [];
   e.items ||= [];
-  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false, broken = false, retry, abortPictures;
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false, broken = false, retry, abortPictures, last = -1, raf = 0;
 
   const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
@@ -46,7 +46,7 @@ export async function play(c) {
 
   // Playing
 
-  const jump = s => { video.currentTime = limit(s, 0, Math.max(0, seconds - 0.5 / fps)); paint(); };
+  const jump = s => { video.currentTime = limit(s, 0, Math.max(0, seconds - 0.5 / fps)); last = video.currentTime; paint(); };
   const number = () => Math.floor(video.currentTime * fps + 0.01);
   // The middle of a picture, so that rounding never shows the one beside it
   const frame = n => { video.pause(); jump((number() + n + 0.5) / fps); };
@@ -60,7 +60,10 @@ export async function play(c) {
   };
   const swap = (b, name, label) => { b.replaceChildren(icon(name)); b.ariaLabel = b.title = label; };
   const go = square('pause', tr("editor.pause", "Pause"), toggle, 'play main');
-  video.onplay = video.onpause = () => { swap(go, video.paused ? 'play' : 'pause', video.paused ? tr("editor.play", "Play") : tr("editor.pause", "Pause")); wake(); };
+  video.onplay = () => { swap(go, 'pause', tr("editor.pause", "Pause")); wake(); };
+  video.onpause = () => { swap(go, 'play', tr("editor.play", "Play")); if (!closed) tick(); wake(); };
+  video.onended = () => { if (!closed) tick(); wake(); };
+  video.onseeked = () => { if (!closed) { last = video.currentTime; tick(); } };
   const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: tr("editor.volume_of_the_player", "Volume of the player"), write: percent, oninput: v => { player.volume = v; player.muted = false; level(); } });
   const mute = square('sound', tr("editor.mute_playback", "Mute playback"), () => { player.muted = !player.muted; level(); });
   const level = () => {
@@ -473,7 +476,6 @@ export async function play(c) {
   shape();
   box.focus();
   // The usual event comes four times a second, which looks lame on a short clip.
-  let last = -1, raf = 0;
   const tick = () => {
     if (!video.error) ran = !video.paused;
     // The end of the trim stops the player, unless the user went past it.
