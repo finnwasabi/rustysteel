@@ -117,27 +117,27 @@ const guess = (c, seconds) => { const e = c.edit || {}, long = (e.to || seconds)
 
 /// A new clip with only the trimmed part. The texts and the sound settings move along, so they can still be changed.
 export async function saveTrim(c) {
-  const e = c.edit || {};
+  const e = structuredClone(c.edit || {});
   const made = await run(tr("share.saving_the_trim", "Saving the trim"), async () => ({ parts: [await part(c, e, true)], separate: true }), 'trim', `${c.name} trim`);
   if (!made) return;
   const from = e.from || 0, items = (e.items || []).map(i => ({ ...i, from: Math.max(0, i.from - from), to: Math.min(i.to - from, made.seconds) })).filter(i => i.to > i.from);
   const next = { ...e, items, from: 0, to: 0 };
   const marks = c.marks?.map(m => ({ ...m, time: m.time - from })).filter(m => m.time >= 0 && m.time < made.seconds);
-  await invoke('edit_clip', { id: made.id, what: { title: c.title ? `${c.title}, trimmed` : undefined, marks, edit: isEdited(next) ? next : undefined } });
+  await invoke('edit_clip', { id: made.id, what: { title: c.title ? `${c.title}, trimmed` : undefined, marks, edit: isEdited(next) ? next : undefined } }).catch(fail(tr("moments.not_saved", "Not saved")));
   toast(tr("share.trim_saved", "Trim saved"), tr("share.value_as_a_new_clip_the_original_stays_as_it_is", "{duration} as a new clip. The original stays as it is.", { duration: clock(made.seconds) }));
   await show();
   return made;
 }
 
 /// Says so when nothing can be made of a clip.
-async function unusable(c, seconds) {
-  if (seconds || await soundsOf(c) !== undefined) return false;
+async function unusable(c) {
+  if (await soundsOf(c) !== undefined) return false;
   toast(tr("share.this_clip_cannot_be_read", "This clip cannot be read"), tr("share.the_file_is_broken_or_not_finished", "The file is broken or not finished."), true);
   return true;
 }
 
 export const exportClip = once(async (c, seconds) => {
-  if (await unusable(c, seconds)) return;
+  if (await unusable(c)) return;
   return dialog('', close => {
     let size = '0';
     const about = make('div', { className: 'dim' }), format = make('div', {}, formatChoice('export', () => paint())), words = text('dim');
@@ -148,7 +148,7 @@ export const exportClip = once(async (c, seconds) => {
   }).then(async size => {
     if (size === undefined) return;
     const made = await run(tr("share.exporting", "Exporting"), () => shareJob(c, size, formatFor('export')), 'export', wantedName(c));
-    if (made) toast(tr("share.clip_exported", "Clip exported"), `${made.name}, ${megabytes(made.bytes)}`, false, [tr("share.show_in_folder", "Show in folder"), () => invoke('reveal_clip', { id: made.id })]);
+    if (made) toast(tr("share.clip_exported", "Clip exported"), `${made.name}, ${megabytes(made.bytes)}`, false, [tr("share.show_in_folder", "Show in folder"), () => invoke('reveal_clip', { id: made.id }).catch(fail(tr("share.folder_not_opened", "Folder not opened")))]);
   });
 });
 
@@ -255,7 +255,7 @@ function leaning(card) {
 }
 
 export const share = once(async (c, seconds) => {
-  if (await unusable(c, seconds)) return;
+  if (await unusable(c)) return;
   const sounds = await soundsOf(c), whole = !(sounds > 1);
   let site = localStorage.site in SITES ? localStorage.site : 'discord';
   const ready = {}, sizes = {}, failed = {};
@@ -334,7 +334,7 @@ export const share = once(async (c, seconds) => {
       buttons.replaceChildren(...bad ? [make('button', { className: 'main', onclick: () => { delete failed[k]; prepare(); } }, tr("share.try_again", "Try again"))] : [
         make('button', { icon: 'folder', disabled: !f, onclick: () => invoke('reveal_clip', { id: f.id }).catch(fail(tr("share.folder_not_opened", "Folder not opened"))) }, tr("share.show_in_folder", "Show in folder")),
         make('button', { icon: 'copy', className: site === 'discord' ? 'main' : '', disabled: !f, onclick: () => invoke('copy_clip', { id: f.id }).then(() => { toast(tr("share.clip_copied", "Clip copied"), tr("share.paste_it_with_ctrl_v", "Paste it with Ctrl+V.")); given(); }, fail(tr("share.not_copied", "Not copied"))) }, tr("share.copy_file", "Copy file")),
-        site !== 'discord' && make('button', { className: 'main', icon: 'leave', disabled: !f, onclick: () => { invoke('reveal_clip', { id: f.id }); invoke('open_site', { site }).then(given, fail(tr("share.page_not_opened", "Page not opened"))); } }, tr("share.open_value", "Open {site}", { site: name })),
+        site !== 'discord' && make('button', { className: 'main', icon: 'leave', disabled: !f, onclick: () => { invoke('reveal_clip', { id: f.id }).catch(fail(tr("share.folder_not_opened", "Folder not opened"))); invoke('open_site', { site }).then(given, fail(tr("share.page_not_opened", "Page not opened"))); } }, tr("share.open_value", "Open {site}", { site: name })),
       ].filter(Boolean));
       if (!f && !bad && (!job || job.key !== k)) prepare();
     }

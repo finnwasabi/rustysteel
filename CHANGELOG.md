@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- Saving a trim, sharing or exporting a clip waits for pending edits, retries a failed edit save, keeps clip edits in order, and checks that a clip file is still readable before opening Share or Export.
+
 ## [0.13.14] - 2026-12-31
 
 ### Fixed

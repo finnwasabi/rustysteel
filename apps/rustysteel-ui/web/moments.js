@@ -176,14 +176,18 @@ export function details(id) {
 /// The file is a new one, even when it has the name of one that was deleted.
 export const renew = id => known.delete(id);
 
-let edits = 0;
+let edits = 0, editQueue = Promise.resolve();
 const saving = new Set();
 /// Ends when all notes are saved
 export const saved = async () => { while (saving.size) await Promise.allSettled([...saving]); };
 export const edit = (c, what) => {
   edits++;
-  const work = durable(invoke('edit_clip', { id: c.id, what }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail(tr("moments.not_saved", "Not saved"))).finally(() => { edits++; }));
-  // An older one may take longer than the last.
+  // One after the other, so an older save cannot overwrite a newer one on disk or in memory.
+  const work = durable(editQueue = editQueue.then(() => invoke('edit_clip', { id: c.id, what }).then(() => {
+    Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] });
+    Object.assign(c, read(c));
+    return true;
+  }, e => { fail(tr("moments.not_saved", "Not saved"))(e); return false; }).finally(() => { edits++; })));
   saving.add(work);
   const done = () => saving.delete(work);
   work.then(done, done);

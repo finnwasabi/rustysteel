@@ -33,16 +33,21 @@ export async function play(c) {
   e.gains ||= [];
   e.muted ||= [];
   e.items ||= [];
-  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false, broken = false;
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, unsaved = false, closed = false, broken = false;
 
   const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
   const end = () => e.to || seconds;
 
   // Saved a moment after the last change, and when the clip is left
-  const save = () => { clearTimeout(dirty); dirty = undefined; return edit(c, { edit: isEdited(e) ? structuredClone(e) : {} }); };
-  const changed = () => { clearTimeout(dirty); dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
-  const flush = () => dirty === undefined ? Promise.resolve() : save();
+  const save = () => {
+    clearTimeout(dirty);
+    dirty = undefined;
+    unsaved = false;
+    return edit(c, { edit: isEdited(e) ? structuredClone(e) : {} }).then(ok => { if (ok === false) unsaved = true; return ok; });
+  };
+  const changed = () => { clearTimeout(dirty); unsaved = true; dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
+  const flush = async () => { if (dirty !== undefined || unsaved) await save(); await saved(); };
 
   // Playing
 
@@ -368,8 +373,9 @@ export async function play(c) {
     const before = structuredClone(e);
     clearTimeout(dirty);
     dirty = undefined;
+    unsaved = false;
     await edit(c, { edit: {} });
-    if (isEdited(c.edit)) return; // not saved, and that was said
+    if (closed || isEdited(c.edit)) return; // left or not saved, and that was said
     await play(c);
     toast(tr("editor.edits_undone", "Edits undone"), tr("editor.the_clip_is_as_it_was_recorded", "The clip is as it was recorded."), false, [tr("editor.bring_them_back", "Bring them back"), async () => {
       const viewer = document.getElementById('viewer'), here = viewer?.clip === c;
@@ -386,7 +392,7 @@ export async function play(c) {
   const title = make('input', { type: 'text', value: c.label, ariaLabel: tr("editor.title", "Title"), maxLength: 80 });
   title.onchange = () => edit(c, { title: title.value.trim() }).then(() => { title.value = c.label; });
   const about = make('textarea', { value: c.description || '', rows: 3, placeholder: tr("editor.type_description_here", "Type description here"), ariaLabel: tr("editor.description", "Description"), maxLength: 2000 });
-  about.onchange = () => edit(c, { description: about.value.trim() });
+  about.onchange = () => edit(c, { description: about.value.trim() }).then(() => { about.value = c.description || ''; });
   const tags = make('input', { type: 'text', value: (c.tags || []).join(', '), placeholder: 'ace, clutch', ariaLabel: tr("editor.tags_with_commas_between_them", "Tags, with commas between them"), maxLength: 200 });
   tags.onchange = () => edit(c, { tags: [...new Set(tags.value.split(',').map(t => t.trim()).filter(Boolean))] }).then(() => { tags.value = (c.tags || []).join(', '); });
   const section = (name, open, ...body) => make('details', { open }, make('summary', {}, make('h3', { textContent: name }), icon('down')), make('div', {}, ...body));
@@ -416,7 +422,7 @@ export async function play(c) {
     themed.disconnect();
     removeEventListener('shared', onShared);
     box.remove();
-    document.getElementById('moments').inert = false;
+    document.getElementById('moments').inert = !document.getElementById('gone')?.hidden;
   }
   const close = () => { leave(); fill(); dispatchEvent(new Event('watched')); };
   /// Back to the clip in the library, for whoever uses the keyboard
