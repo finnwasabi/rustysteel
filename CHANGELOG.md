@@ -12,6 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - Correct the active recording panel's background, visual hierarchy, and redundant recording labels. Keep the recording and saving states clear in dark and light themes and on small windows.
+
 ## [0.13.12] - 2026-12-31
 
 ### Fixed
