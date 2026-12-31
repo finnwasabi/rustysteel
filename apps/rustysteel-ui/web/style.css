@@ -89,8 +89,8 @@ input::-webkit-inner-spin-button { display: none; }
 input::-webkit-search-cancel-button { display: none; }
 input.keys { cursor: pointer; caret-color: transparent; text-align: center; font-weight: 500; }
 select, ::picker(select) { appearance: base-select; }
-select { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
-select::picker-icon { content: ""; width: 7px; height: 7px; margin: 0 2px 4px auto; border: solid currentColor; border-width: 0 1.7px 1.7px 0; rotate: 45deg; }
+select { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+select::picker-icon { content: ""; flex: none; width: 7px; height: 7px; margin: 0 2px 4px auto; border: solid currentColor; border-width: 0 1.7px 1.7px 0; rotate: 45deg; }
 ::picker(select) { margin: 6px 0; padding: 6px; min-width: anchor-size(width); max-height: 320px; border: 1px solid var(--line); border-radius: 10px; background: var(--pop); color: var(--ink); box-shadow: var(--shadow); }
 option { padding: 8px 10px; border-radius: 6px; gap: 10px; }
 option:hover, option:focus-visible { background: var(--hover); outline: none; }
@@ -257,7 +257,8 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .apps { padding: 10px 16px 12px; border-top: 1px solid var(--line); overflow: auto; font-size: 13px; }
 .apps > .apps { padding: 0; border: 0; overflow: visible; }
 .boost { display: flex; align-items: center; gap: 10px; margin: -4px 0 6px; }
-.boost output { width: 44px; text-align: right; }
+.boost input[type=range] { min-width: 40px; }
+.boost output { flex: none; min-width: 44px; white-space: nowrap; text-align: right; }
 .apps h3 { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--dim); margin-bottom: 6px; }
 .apps h3.apps-heading { color: var(--ink); font-weight: 600; }
 .apps .apps-empty { color: var(--dim); font-size: 12px; font-weight: 400; line-height: 1.45; margin: 0; }
@@ -391,7 +392,7 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .check > .icon { color: var(--c); }
 .check select { width: 100%; }
 .check > .cut { flex: 0 1 300px; }
-.check > .dim { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check > .dim { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .check label { display: flex; align-items: center; gap: 10px; }
 .check-problem { flex: 1 0 100%; display: flex; align-items: center; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; color: var(--bad); }
 .check-problem p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
