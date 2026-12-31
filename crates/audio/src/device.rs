@@ -30,6 +30,8 @@ use std::{
 };
 
 const SONAR: &str = "SteelSeries Sonar Virtual Audio Device";
+/// What the names of Sonar's channels begin with
+const SONAR_CHANNEL: &str = "SteelSeries Sonar - ";
 /// What the names of our own channels begin with. They are devices of a driver of Steam, see `cables`.
 pub const OURS: &str = "RustySteel - ";
 /// Devices without anything behind them. Windows puts a number in front of the second one of a kind.
@@ -136,9 +138,11 @@ impl Device {
         self.is_sonar() || self.name.starts_with(OURS) && !self.adapter.is_empty()
     }
 
-    /// Something to hear with, or to speak into
+    /// Something to hear with, or to speak into. A channel of Sonar whose driver has just gone has no adapter any more, but a
+    /// real device may have been given such a name.
     pub fn is_real(&self) -> bool {
-        !self.is_sonar() && !self.name.starts_with(OURS) && !HOLLOW.iter().any(|h| self.adapter.ends_with(h))
+        let left_over = self.adapter.is_empty() && self.name.starts_with(SONAR_CHANNEL);
+        !left_over && !self.is_sonar() && !self.name.starts_with(OURS) && !HOLLOW.iter().any(|h| self.adapter.ends_with(h))
     }
 
     /// The last part of the name of a channel, see `channel`. `None` for a device that is none, or of the kind that is not in use.
@@ -233,9 +237,9 @@ fn find(flow: EDataFlow, state: DEVICE_STATE) -> Result<Vec<Device>> {
         for i in 0..all.GetCount()? {
             // A device can go while it is being listed. The others are still there.
             let Ok(d) = all.Item(i) else { continue };
-            let (Ok(store), Ok(id)) = (d.OpenPropertyStore(STGM_READ), d.GetId()) else {
-                continue;
-            };
+            let Ok(store) = d.OpenPropertyStore(STGM_READ) else { continue };
+            // Last, because from here on the id is ours to free.
+            let Ok(id) = d.GetId() else { continue };
             let text = |k: &PROPERTYKEY| store.GetValue(k).map(|v| v.to_string()).unwrap_or_default();
             out.push(Device {
                 id: take(id),
@@ -929,6 +933,10 @@ mod tests {
         );
         assert!(d("SteelSeries Sonar - Gaming", "Realtek").part().is_none());
         assert_eq!(kinds(&d("RustySteel - Game", "")), (false, false));
+        // The same for a channel of Sonar, but not for real devices with such a name, or without an adapter
+        assert_eq!(kinds(&d("SteelSeries Sonar - Gaming", "")), (false, false));
+        assert_eq!(kinds(&d("SteelSeries Sonar - Gaming", "Realtek")), (false, true));
+        assert_eq!(kinds(&d("Speakers", "")), (false, true));
     }
 
     #[test]
