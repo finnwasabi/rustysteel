@@ -306,7 +306,7 @@ function draw() {
         key(tr("settings.master_up", "Master up"), 'master_up'), key(tr("settings.master_down", "Master down"), 'master_down'), key(tr("settings.mute_master", "Mute master"), 'master_mute'),
         key(tr("settings.next_output_device", "Next output device"), 'next_output'), key(tr("settings.previous_output_device", "Previous output device"), 'previous_output')),
       group(tr("settings.recording", "Recording"),
-        record(tr("settings.key_that_saves_a_clip", "Key that saves a clip"), 'save_hotkey'), record(tr("settings.key_for_recording_on_or_off", "Key for recording on or off"), 'hotkey'), record(tr("settings.key_for_the_desktop_on_or_off", "Key for the desktop on or off"), 'desktop_hotkey'), record(tr("settings.key_for_the_microphone_in_clips", "Key for the microphone in clips"), 'mic_hotkey'))
+        record(tr("settings.key_that_saves_a_clip", "Key that saves a clip"), 'save_hotkey'), record(tr("settings.key_for_recording_on_or_off", "Key for recording on or off"), 'hotkey'), record(tr("settings.key_for_the_desktop_on_or_off", "Key for automatic desktop capture on or off"), 'desktop_hotkey'), record(tr("settings.key_for_the_microphone_in_clips", "Key to mute/unmute the microphone in clips"), 'mic_hotkey'))
     ],
     updates: () => [
       group(tr("settings.software_updates", "Software updates"),

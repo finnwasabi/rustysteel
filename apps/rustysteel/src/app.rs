@@ -1024,8 +1024,8 @@ impl App {
             let on = if desktop { &mut c.capture.desktop } else { &mut c.capture.enabled };
             *on = if desktop { !*on } else { next_master_recording(*on, manual) };
             let title = match (desktop, *on) {
-                (true, true) => locale::message(&c.general, "native.record.desktop_on", "Desktop recording is on", &[]),
-                (true, false) => locale::message(&c.general, "native.record.desktop_off", "Desktop recording is off", &[]),
+                (true, true) => locale::message(&c.general, "native.record.desktop_on", "Automatic desktop capture enabled", &[]),
+                (true, false) => locale::message(&c.general, "native.record.desktop_off", "Automatic desktop capture disabled", &[]),
                 (false, true) => locale::message(&c.general, "native.record.on", "Recording is on", &[]),
                 (false, false) => locale::message(&c.general, "native.record.off", "Recording is off", &[]),
             };
@@ -1104,11 +1104,6 @@ impl App {
         let before = self.manual_desktop.swap(manual, SeqCst);
         if recording(&effective_capture(old, before)) != recording(&effective_capture(new, manual)) {
             self.restart_capture();
-            if before != manual {
-                // Don't offer a save of the old source while its child winds down.
-                self.save_clip.store(false, SeqCst);
-                *lock(&self.game) = None;
-            }
         }
     }
 
@@ -1137,7 +1132,12 @@ impl App {
     }
 
     pub fn restart_capture(&self) {
+        // Serialize with worker readiness so an old child cannot advertise a
+        // ready buffer after a restart (including the tray or profile edits).
+        let mut game = lock(&self.game);
         self.restart_capture.store(true, SeqCst);
+        self.save_clip.store(false, SeqCst);
+        *game = None;
     }
 
     pub fn stop(&self) {
@@ -1225,6 +1225,7 @@ impl App {
             capture_restarts: self.capture_restarts.load(SeqCst),
             capture_problem: lock(&self.capture_problem).clone(),
             manual_desktop_capture: self.manual_desktop.load(SeqCst),
+            clip_mic_muted: self.mic_off.load(SeqCst),
             game: lock(&self.game).clone(),
             last_clip: lock(&self.last_clip).clone(),
             review: lock(&self.review).clone(),
@@ -1452,11 +1453,23 @@ impl App {
         });
     }
 
+    // Only a recorder with a microphone track subscribes, by reading mute before starting audio.
+    fn mute_change(&self, known: &mut Option<bool>) -> Option<Response> {
+        let last = known.as_mut()?;
+        let off = self.mic_off.load(SeqCst);
+        if *last == off {
+            return None;
+        }
+        *last = off;
+        Some(Response::Microphone { off })
+    }
+
     fn talk(self: &Arc<Self>, mut conn: Conn) {
         let mut role = None;
         let mut gauges = Gauges::default();
         let mut told = None;
         let mut let_go = false;
+        let mut known_mute = None;
         loop {
             let req = match conn.receive() {
                 Ok(Some(r)) => r,
@@ -1482,14 +1495,18 @@ impl App {
                     Response::Keys { free: let_go }
                 }
                 Request::Poll => {
-                    let cfg = lock(&self.config);
-                    // Normal recording keeps the existing allocation-free poll.
-                    let manual = self.manual_desktop.load(SeqCst);
-                    if manual && cfg.capture.auto.enabled && !(cfg.capture.enabled && cfg.capture.games) {
-                        let capture = effective_capture(&cfg.capture, true);
-                        news(&capture, &mut told).unwrap_or(Response::Ok)
+                    if let Some(answer) = self.mute_change(&mut known_mute) {
+                        answer
                     } else {
-                        news(&cfg.capture, &mut told).unwrap_or(Response::Ok)
+                        let cfg = lock(&self.config);
+                        // Normal recording keeps the existing allocation-free poll.
+                        let manual = self.manual_desktop.load(SeqCst);
+                        if manual && cfg.capture.auto.enabled && !(cfg.capture.enabled && cfg.capture.games) {
+                            let capture = effective_capture(&cfg.capture, true);
+                            news(&capture, &mut told).unwrap_or(Response::Ok)
+                        } else {
+                            news(&cfg.capture, &mut told).unwrap_or(Response::Ok)
+                        }
                     }
                 }
                 Request::Status => Response::Status { status: self.status() },
@@ -1527,9 +1544,10 @@ impl App {
                     // A child that belongs to the old screen may still report
                     // a frame after Stop. Serialize this with source changes.
                     let active = self.manual_desktop.load(SeqCst) || cfg.capture.active();
+                    let mut current = lock(&self.game);
                     if role != Some(Role::Capture) || active && !self.restart_capture.load(SeqCst) {
                         log!("recording: {game:?}");
-                        *lock(&self.game) = game;
+                        *current = game;
                     }
                     Response::Ok
                 }
@@ -1560,13 +1578,22 @@ impl App {
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
                 }
+                Request::ToggleMicrophone => {
+                    let off = !self.mic_off.fetch_xor(true, SeqCst);
+                    if role == Some(Role::Capture) {
+                        known_mute = Some(off);
+                    }
+                    Response::Microphone { off }
+                }
                 Request::Microphone { off } => {
                     if let Some(off) = off {
                         self.mic_off.store(off, SeqCst);
                     }
-                    Response::Microphone {
-                        off: self.mic_off.load(SeqCst),
+                    let off = self.mic_off.load(SeqCst);
+                    if role == Some(Role::Capture) {
+                        known_mute = Some(off);
                     }
+                    Response::Microphone { off }
                 }
                 Request::GameOver { pid } => {
                     let app = self.clone();
@@ -1979,6 +2006,47 @@ mod tests {
         assert_eq!(c, Config::load(&dir).0.capture);
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn same_effective_screen_keeps_ready_buffer_but_reconfiguration_clears_it() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-ready-buffer-{}", std::process::id()));
+        let mut cfg = Config::default();
+        (cfg.capture.enabled, cfg.capture.games, cfg.capture.desktop) = (true, true, true);
+        let app = App::new(dir.clone(), cfg.clone(), None);
+        *lock(&app.game) = Some("Screen".into());
+        app.save_clip.store(true, SeqCst);
+        app.desktop_capture(true).unwrap();
+        assert!(!app.restart_capture.load(SeqCst));
+        assert_eq!(lock(&app.game).as_deref(), Some("Screen"));
+        assert!(app.save_clip.load(SeqCst));
+        app.desktop_capture(false).unwrap();
+        assert_eq!(lock(&app.game).as_deref(), Some("Screen"));
+
+        let mut changed = cfg.capture.clone();
+        changed.microphone = !changed.microphone;
+        app.set_capture_source(&cfg.capture, &changed, false);
+        assert!(app.restart_capture.load(SeqCst));
+        assert!(lock(&app.game).is_none());
+        assert!(!app.save_clip.load(SeqCst));
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn runtime_mic_mute_is_shared_without_restarting_capture() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-mic-state-{}", std::process::id()));
+        let app = App::new(dir.clone(), Config::default(), None);
+        let mut subscriber = Some(false);
+        let mut unregistered = None;
+        assert!(app.mute_change(&mut subscriber).is_none());
+        app.mic_off.store(true, SeqCst);
+        assert_eq!(app.mute_change(&mut subscriber), Some(Response::Microphone { off: true }));
+        assert!(app.mute_change(&mut subscriber).is_none());
+        assert!(app.mute_change(&mut unregistered).is_none());
+        app.mic_off.store(false, SeqCst);
+        assert_eq!(app.mute_change(&mut subscriber), Some(Response::Microphone { off: false }));
+        assert!(!app.restart_capture.load(SeqCst));
+        assert!(!dir.exists());
     }
 
     #[test]

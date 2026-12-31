@@ -431,7 +431,22 @@ section .head { display: flex; align-items: center; gap: 12px; }
 .capture-screen > .icon { flex: none; width: 48px; height: 48px; }
 .capture-screen > div { min-width: 0; overflow-wrap: anywhere; }
 .capture-screen p { color: var(--dim); font-size: 13px; }
-.capture-picker > button.main { width: 100%; justify-content: center; }
+/* The menu's transparent buttons must not override this primary action. */
+.pop.wide.capture-picker { width: 400px; min-width: 0; max-width: calc(100vw - 24px); max-height: calc(100vh - 126px); overflow: auto; gap: 8px; padding: 16px; position-area: block-end span-inline-end; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; }
+.capture-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.capture-picker .capture-screen { padding: 10px 12px; gap: 10px; }
+.capture-picker .capture-screen > .icon { width: 32px; height: 32px; }
+.capture-picker .row { min-height: 28px; gap: 8px; padding: 0; }
+.capture-picker > hr { margin: 4px 0; }
+.capture-picker > .capture-action.main { width: 100%; min-height: 42px; height: auto; padding: 10px 12px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); font-weight: 600; justify-content: center; white-space: normal; }
+.capture-picker > .capture-action.main:hover:not(:disabled) { background: var(--strong); border-color: var(--strong); }
+.capture-picker > .capture-action.main:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.capture-picker > .capture-action.main:disabled { background: var(--raised); border-color: var(--line); color: var(--dim); opacity: 1; }
+.capture-picker > .capture-action > .icon { flex: none; }
+.capture-current { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.capture-current .dot { flex: none; }
+.capture-picker > .capture-settings-link { justify-content: center; border: 1px solid var(--line); background: var(--raised); }
+.capture-picker > .capture-settings-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .capture > .auto { gap: 4px; padding: 0 16px 0 4px; }
 .auto > button { border: 0; background: none; padding: 0 12px; gap: 6px; }
 .rules { max-height: 80vh; overflow: auto; }

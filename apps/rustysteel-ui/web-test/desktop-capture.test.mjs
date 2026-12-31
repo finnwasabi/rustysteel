@@ -7,7 +7,7 @@ import * as hooks from './hooks.mjs';
 if (module.registerHooks) module.registerHooks(hooks);
 else module.register('./hooks.mjs', import.meta.url);
 const { T, restart, state } = await import('./host.mjs');
-const { captureStatusButton } = await import('../web/capture-controls.js');
+const { captureStatusButton, refreshCapturePicker } = await import('../web/capture-controls.js');
 const { recordingActive, masterRecordingEnabled, automaticCaptureAfterStop } = await import('../web/recording.js');
 
 const paused = { enabled: false, games: false, desktop: false, microphone: false, screen: 'Screen 2', clip_seconds: 60, save_hotkey: 'Alt+S' };
@@ -29,7 +29,7 @@ test('Ready to Capture expands without starting capture, Start and Stop are sepa
   configured({ ...paused, enabled: true });
   const before = structuredClone(state.config.capture);
   const ready = open();
-  assert.match(ready.ariaLabel, /Ready to Capture/);
+  assert.match(ready.ariaLabel, /No automatic capture source/);
   assert.deepEqual(T.requests, []);
   assert.ok(T.nodes.some(n => n.textContent === 'Screen 2'));
   assert.ok(T.nodes.some(n => String(n.textContent).includes('Save the last 60 seconds with Alt+S')));
@@ -51,12 +51,12 @@ test('the master switch reflects a temporary capture over a paused configuration
   assert.equal(recordingActive(state.config.capture, true), true);
   assert.equal(masterRecordingEnabled(state.config.capture, true), true);
   assert.equal(toggleByName('Enable recording').on, true);
-  assert.equal(toggleByName('Capture microphone').on, false);
+  assert.equal(toggleByName('Include microphone track').on, false);
   await toggleByName('Enable recording').edit(false);
   assert.deepEqual(T.requests, [{ type: 'set_recording_enabled', enabled: false }]);
   assert.deepEqual(state.config.capture, paused);
 
-  await toggleByName('Capture microphone').edit(true);
+  await toggleByName('Include microphone track').edit(true);
   assert.equal(state.config.capture.microphone, true);
   assert.equal(state.config.capture.enabled, false);
   assert.equal(state.config.capture.games, false);
@@ -98,4 +98,56 @@ test('Start failure leaves the control enabled and does not pretend to record', 
   assert.ok(T.toasts.some(t => t.includes('RustySteel is closing')));
   assert.equal(state.status.manual_desktop_capture, undefined);
   assert.deepEqual(state.config.capture, paused);
+});
+
+test('temporary permission waits for an actual buffer, then reflects desktop, loss and no automatic source', async () => {
+  configured({...paused, enabled: true}, { manual_desktop_capture: true });
+  assert.match(open().ariaLabel, /Waiting for desktop capture/);
+  state.status.game = 'Screen (Valorant)';
+  assert.match(open().ariaLabel, /Capturing Desktop \(Valorant\)/);
+  state.status.capture_problem = 'encoder failed';
+  assert.match(open().ariaLabel, /Recording unavailable/);
+  state.status.capture_problem = null;
+  state.status.manual_desktop_capture = false;
+  assert.match(open().ariaLabel, /No automatic capture source/);
+});
+
+test('mic track and mute are separate; mute preserves config/rolling buffer', async () => {
+  configured({...paused, microphone: true}, { clip_mic_muted: true, manual_desktop_capture: true, game: 'Screen' });
+  const before = structuredClone(state.config.capture);
+  open();
+  assert.equal(toggleByName('Include microphone track').on, true);
+  assert.equal(toggleByName('Mute microphone in clips').on, true);
+  await toggleByName('Mute microphone in clips').edit(false);
+  assert.deepEqual(T.requests, [{ type: 'microphone', off: false }]);
+  assert.deepEqual(state.config.capture, before);
+  assert.ok(T.nodes.some(n => String(n.textContent).includes('previous buffered audio is kept')));
+  configured(paused, { clip_mic_muted: true });
+  open();
+  assert.equal(toggleByName('Mute microphone in clips'), undefined);
+});
+
+test('the open picker updates the readiness label from existing status refresh', () => {
+  configured({...paused, microphone: true}, { manual_desktop_capture: true });
+  open();
+  const label = T.nodes.find(n => n.textContent === 'Waiting for desktop capture');
+  assert.ok(label);
+  state.status.game = 'Screen';
+  refreshCapturePicker();
+  assert.equal(label.textContent, 'Capturing Desktop');
+  state.status.capture_problem = 'encoder failed';
+  refreshCapturePicker();
+  assert.equal(label.textContent, 'Recording unavailable');
+});
+
+test('Start and Stop notifications acknowledge permission, not unverified video frames', async () => {
+  configured({...paused, enabled: true, desktop: true});
+  open();
+  T.onRefreshCall = () => { state.status.manual_desktop_capture = true; state.status.capture_problem = 'encoder failed'; };
+  await button('Start Desktop Capture').onclick();
+  assert.ok(T.toasts.some(t => t.includes('Temporary capture enabled: Recording unavailable')));
+  open();
+  T.onRefreshCall = () => { state.status.manual_desktop_capture = false; state.status.game = 'Screen'; state.status.capture_problem = null; };
+  await button('Stop Desktop Capture').onclick();
+  assert.ok(T.toasts.some(t => t.includes('Temporary capture ended: After Stop, automatic desktop recording continues')));
 });

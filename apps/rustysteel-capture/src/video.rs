@@ -13,6 +13,7 @@ use rustysteel_media::{
     export::whole,
     gpu::{self, Codec, Encoding, Path, Rate, Scaler},
     live::Encoder,
+    mf::Packet,
 };
 use std::{
     sync::{
@@ -42,6 +43,13 @@ pub fn output_size(w: i32, h: i32, height: u32, widest: u32) -> (u32, u32) {
     let oh = height.min(h).min(fits) & !1;
     let ow = ((w as u64 * oh as u64 + h as u64) / (2 * h as u64)) as u32 * 2; // nearest even
     (ow.max(2), oh.max(2))
+}
+
+/// Report readiness only once a decodable keyframe is actually in the rolling ring.
+fn buffer_packets(ring: &mut Ring, packets: &mut Vec<Packet>, sent: bool) -> bool {
+    let ready = !sent && packets.iter().any(|p| p.key);
+    packets.drain(..).for_each(|p| ring.push(&p));
+    ready
 }
 
 /// Sizes that differ by less than one part in a hundred. Some games lose a line when another window comes to the front, and
@@ -223,12 +231,11 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
             }
             enc.give(&surfaces[used % SURFACES], due(tick), |p| packets.push(p))?;
             tick += 1;
-            if !sent && !packets.is_empty() {
+            let ready = buffer_packets(&mut job.ring.lock().unwrap_or_else(|e| e.into_inner()), &mut packets, sent);
+            if ready {
                 sent = true;
                 let _ = job.ready.send(media::Type(enc.kind()?));
             }
-            let mut ring = job.ring.lock().unwrap_or_else(|e| e.into_inner());
-            packets.drain(..).for_each(|p| ring.push(&p));
         }
         if let Some(t) = rhythm.tell() {
             log!("{t}");
@@ -245,6 +252,23 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readiness_waits_for_buffered_keyframe() {
+        let packet = |time, key| Packet {
+            data: Arc::from([1u8]),
+            time,
+            duration: 1,
+            key,
+        };
+        let mut ring = Ring::new(60, 32);
+        assert!(!buffer_packets(&mut ring, &mut vec![], false));
+        assert!(!buffer_packets(&mut ring, &mut vec![packet(1, false)], false));
+        assert!(!buffer_packets(&mut ring, &mut vec![packet(2, false)], false));
+        assert!(buffer_packets(&mut ring, &mut vec![packet(3, true)], false));
+        assert!(ring.since(1).iter().any(|p| p.key()));
+        assert!(!buffer_packets(&mut ring, &mut vec![packet(4, true)], true));
+    }
 
     #[test]
     fn output_keeps_the_shape_and_never_enlarges() {
