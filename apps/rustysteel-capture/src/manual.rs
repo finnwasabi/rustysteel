@@ -403,8 +403,15 @@ impl Sound {
         for i in 0..AROUND {
             let time = anchor + i * BLOCK as i64 * SECOND / RATE;
             match self.encode(&[[0; 2]; BLOCK], time) {
-                Ok(packets) => for packet in packets { self.put(packet, w)?; },
-                Err(e) => { self.fail(limit, e); break; }
+                Ok(packets) => {
+                    for packet in packets {
+                        self.put(packet, w)?;
+                    }
+                }
+                Err(e) => {
+                    self.fail(limit, e);
+                    break;
+                }
             }
         }
         Ok(())
@@ -454,7 +461,9 @@ impl Sound {
             }
             if self.first.is_none() {
                 self.prime(time, w, limit)?;
-                if self.over { break; }
+                if self.over {
+                    break;
+                }
             }
             // SteadyEncoder counts blocks, so fill missing whole blocks with
             // silence rather than shifting every later packet earlier.
@@ -469,11 +478,20 @@ impl Sound {
                     break;
                 }
                 match self.encode(&[[0; 2]; BLOCK], due) {
-                    Ok(packets) => for packet in packets { self.put(packet, w)?; },
-                    Err(e) => { self.fail(limit, e); break; }
+                    Ok(packets) => {
+                        for packet in packets {
+                            self.put(packet, w)?;
+                        }
+                    }
+                    Err(e) => {
+                        self.fail(limit, e);
+                        break;
+                    }
                 }
             }
-            if self.over { break; }
+            if self.over {
+                break;
+            }
             let due = self.due().unwrap_or(time);
             if due - time > LENGTH / 2 {
                 // Duplicate/overlapping block; its samples were already represented.
@@ -542,8 +560,15 @@ impl Sound {
                 while self.due().is_some_and(|due| due < end) {
                     let due = self.due().expect("there is a clock");
                     match self.encode(&[[0; 2]; BLOCK], due) {
-                        Ok(packets) => for p in packets { self.put(p, w)?; },
-                        Err(e) => { self.fail(limit, e); break; }
+                        Ok(packets) => {
+                            for p in packets {
+                                self.put(p, w)?;
+                            }
+                        }
+                        Err(e) => {
+                            self.fail(limit, e);
+                            break;
+                        }
                     }
                 }
             }
@@ -777,9 +802,7 @@ mod tests {
     fn actual_worker_streams_more_than_the_replay_ring() {
         use rustysteel_media::mp4::Mp4;
         use std::sync::atomic::Ordering::Release;
-        let folder = std::env::temp_dir().join(format!(
-            "rustysteel-manual-stream-{}-{}", std::process::id(), clock::now()
-        ));
+        let folder = std::env::temp_dir().join(format!("rustysteel-manual-stream-{}-{}", std::process::id(), clock::now()));
         std::fs::create_dir(&folder).unwrap();
         let start = clock::now();
         let ring = Arc::new(Mutex::new(Ring::new(SECOND, 1024)));
@@ -815,6 +838,169 @@ mod tests {
         assert_eq!(video.packets.iter().map(|p| p.duration as u64).sum::<u64>(), 216_000);
         drop(clip);
         std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
+
+    // Explicit local fixture; ffmpeg is not a dependency or a requirement for
+    // every CI runner. No real display or audio input is ever accessed.
+    #[test]
+    #[ignore = "needs ffmpeg and ffprobe on PATH"]
+    fn playable_synthetic_screen_and_audio_beyond_replay() {
+        use std::{process::Command, sync::atomic::Ordering::Release};
+        use windows::Win32::Media::MediaFoundation::{MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE};
+        let folder = std::env::temp_dir().join(format!("rustysteel-playable-{}-{}", std::process::id(), clock::now()));
+        std::fs::create_dir(&folder).unwrap();
+        let h264 = folder.join("synthetic.h264");
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25",
+                "-t",
+                "3.0",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-x264-params",
+                "aud=1:repeat-headers=1:keyint=25:min-keyint=25:scenecut=0:bframes=0",
+                "-f",
+                "h264",
+            ])
+            .arg(&h264)
+            .output()
+            .unwrap();
+        assert!(generated.status.success(), "{:?}", String::from_utf8_lossy(&generated.stderr));
+        let bytes = std::fs::read(&h264).unwrap();
+        let mut offsets: Vec<_> = bytes
+            .windows(5)
+            .enumerate()
+            .filter(|(_, s)| *s == [0, 0, 0, 1, 9])
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(offsets.len(), 75);
+        offsets.push(bytes.len());
+        let frames: Vec<Vec<u8>> = offsets.windows(2).map(|pair| bytes[pair[0]..pair[1]].to_vec()).collect();
+        let kind = crate::media::tests::kind();
+        // SAFETY: this is a synthetic, private media type not yet shared.
+        unsafe {
+            kind.SetUINT64(&MF_MT_FRAME_SIZE, 320 << 32 | 180).unwrap();
+            kind.SetUINT64(&MF_MT_FRAME_RATE, 25 << 32 | 1).unwrap();
+        }
+
+        let ring = Arc::new(Mutex::new(Ring::new(SECOND, 1 << 20)));
+        let sound = Arc::new(Mutex::new(Ring::new(SECOND, 1 << 20)));
+        let tracks = crate::Tracks {
+            kind: Arc::new(crate::media::Type(kind)),
+            picture: ring.clone(),
+            sound: vec![("Game", sound.clone())],
+            desktop: true,
+        };
+        let start = clock::now() + SECOND / 5;
+        let stop = Arc::new(AtomicI64::new(i64::MAX));
+        let progress = Arc::new(AtomicU32::new(0));
+        let cutoff = start + SECOND * 12 / 5;
+        let noisy = pack::pack(&[[20_000; 2]; BLOCK]);
+        let silent = pack::pack(&[[0; 2]; BLOCK]);
+        crate::lock(&ring).push(&Packet {
+            data: frames[0].clone().into(),
+            time: start - SECOND / 25,
+            duration: SECOND / 25,
+            key: true,
+        });
+        crate::lock(&sound).push(&Packet {
+            data: noisy.clone().into(),
+            time: start - LENGTH,
+            duration: LENGTH,
+            key: true,
+        });
+        let producer_stop = stop.clone();
+        let producer = std::thread::spawn(move || {
+            let mut vid = 0usize;
+            let mut audio = 0i64;
+            let mut stopped = false;
+            loop {
+                let v = start + vid as i64 * SECOND / 25;
+                let a = start + audio * BLOCK as i64 * SECOND / RATE;
+                let now = clock::now();
+                if !stopped && now >= cutoff {
+                    producer_stop.store(cutoff, Release);
+                    stopped = true;
+                }
+                if vid < frames.len() && now >= v {
+                    crate::lock(&ring).push(&Packet {
+                        data: frames[vid].clone().into(),
+                        time: v,
+                        duration: SECOND / 25,
+                        key: vid % 25 == 0,
+                    });
+                    vid += 1;
+                }
+                if a < start + 3 * SECOND && now >= a {
+                    crate::lock(&sound).push(&Packet {
+                        data: if a < cutoff { silent.clone().into() } else { noisy.clone().into() },
+                        time: a,
+                        duration: LENGTH,
+                        key: true,
+                    });
+                    audio += 1;
+                }
+                if now >= start + 3 * SECOND {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let result = run(tracks, folder.clone(), start, stop, progress, 25);
+        producer.join().unwrap();
+        let result = result.unwrap();
+        assert!(result.interrupted.is_none(), "{result:?}");
+        let path = PathBuf::from(&result.path);
+        let metadata = Command::new("ffprobe")
+            .args(["-v", "error", "-show_streams", "-show_format", "-of", "json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(metadata.status.success());
+        let data: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        let streams = data["streams"].as_array().unwrap();
+        assert_eq!(streams.len(), 2);
+        assert_eq!(streams[0]["codec_name"], "h264");
+        assert_eq!(streams[0]["nb_frames"], "60");
+        assert_eq!(streams[1]["codec_name"], "aac");
+        for stream in streams {
+            let duration: f64 = stream["duration"].as_str().unwrap().parse().unwrap();
+            assert!((duration - 2.4).abs() < 0.05, "{data}");
+        }
+        let video = Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&path)
+            .args(["-map", "0:v", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        assert!(video.status.success(), "{}", String::from_utf8_lossy(&video.stderr));
+        let audio = Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&path)
+            .args(["-map", "0:a", "-f", "s16le", "-"])
+            .output()
+            .unwrap();
+        assert!(audio.status.success(), "{}", String::from_utf8_lossy(&audio.stderr));
+        assert!(!audio.stdout.is_empty());
+        let peak = audio
+            .stdout
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+            .max()
+            .unwrap();
+        assert!(peak < 100, "unexpected pre-/post-recording audio peak {peak}");
+        println!("synthetic H264 frames 60/60; AAC decoded; duration 2.4s (ring 1s); decoded peak {peak}");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(h264).unwrap();
         std::fs::remove_dir(folder).unwrap();
     }
 

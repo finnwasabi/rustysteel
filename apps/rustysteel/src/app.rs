@@ -2228,17 +2228,30 @@ mod tests {
             app.restart_capture.store(false, SeqCst);
             *lock(&app.game) = Some("Screen".into());
             let mut known = None;
-            let Some(Response::ScreenRecording { generation, active: true, .. }) = app.screen_command(Some(Role::Capture), 123, &mut known) else { panic!("no start") };
+            let Some(Response::ScreenRecording {
+                generation, active: true, ..
+            }) = app.screen_command(Some(Role::Capture), 123, &mut known)
+            else {
+                panic!("no start")
+            };
             assert_eq!(app.screen_command(Some(Role::Capture), 123, &mut known), None);
             assert!(lock(&app.screen_record).started(123, generation));
             assert!(lock(&app.screen_record).progress(123, generation, 2));
 
             app.set_screen_recording(false).unwrap();
             assert!(app.screen_recording_status().is_some(), "saving stays active");
-            assert_eq!(app.screen_command(Some(Role::Capture), 123, &mut known), Some(Response::ScreenRecording {
-                generation, active: false, keep_capture: automatic
-            }));
-            let result = ScreenRecordingResult { result: Ok("synthetic.mp4".into()), interrupted: None };
+            assert_eq!(
+                app.screen_command(Some(Role::Capture), 123, &mut known),
+                Some(Response::ScreenRecording {
+                    generation,
+                    active: false,
+                    keep_capture: automatic
+                })
+            );
+            let result = ScreenRecordingResult {
+                result: Ok("synthetic.mp4".into()),
+                interrupted: None,
+            };
             assert_eq!(app.screen_finished(Some(Role::Capture), 124, generation, result.clone()), Response::Old);
             assert_eq!(app.screen_finished(Some(Role::Capture), 123, generation, result), Response::Ok);
             assert!(app.screen_recording_status().is_none());
@@ -2251,7 +2264,11 @@ mod tests {
     #[test]
     fn pending_screen_recording_never_restarts_after_privacy_cancel() {
         let cfg = Config::default();
-        let app = App::new(std::env::temp_dir().join(format!("rustysteel-screen-cancel-{}", std::process::id())), cfg, None);
+        let app = App::new(
+            std::env::temp_dir().join(format!("rustysteel-screen-cancel-{}", std::process::id())),
+            cfg,
+            None,
+        );
         app.set_screen_recording(true).unwrap();
         app.cancel_screen_recording();
         assert!(app.screen_recording_status().is_none());

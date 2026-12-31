@@ -356,3 +356,16 @@ fn recovery_does_not_trust_a_length_without_its_index() {
     let m = check(&temp.0, &seen);
     assert_eq!(m.sounds().next().unwrap().start, 1024);
 }
+
+#[test]
+fn active_writer_cannot_be_recovered_or_truncated() {
+    let file = Temp::new("active-writer");
+    let mut take = Take::new(&file.0, 400);
+    take.record(60);
+    take.writer.checkpoint().unwrap();
+    let before = file.read();
+    assert!(recover_checkpoint(&file.0).is_err());
+    assert_eq!(file.read(), before);
+    drop(take);
+    recover_checkpoint(&file.0).unwrap();
+}

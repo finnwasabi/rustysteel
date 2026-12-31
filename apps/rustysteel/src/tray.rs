@@ -311,7 +311,12 @@ fn screen_tip() {
                 ScreenRecordingPhase::Starting => locale::message(&general, "native.screen_recording.starting", "Starting screen recording", &[]),
                 ScreenRecordingPhase::Recording => {
                     let time = format!("{:02}:{:02}", session.elapsed_seconds / 60, session.elapsed_seconds % 60);
-                    locale::message(&general, "native.screen_recording.active", "Recording screen · {time}", &[("time", &time)])
+                    locale::message(
+                        &general,
+                        "native.screen_recording.active",
+                        "Recording screen · {time}",
+                        &[("time", &time)],
+                    )
                 }
                 ScreenRecordingPhase::Saving => locale::message(&general, "native.screen_recording.saving", "Saving screen recording", &[]),
             }
@@ -591,9 +596,15 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
         if let Some(session) = app.screen_recording_status() {
             let saving = session.phase == rustysteel_common::ipc::ScreenRecordingPhase::Saving;
             let (flags, label) = if saving {
-                (MF_STRING | MF_GRAYED, locale::message(&general, "native.screen_recording.saving", "Saving screen recording", &[]))
+                (
+                    MF_STRING | MF_GRAYED,
+                    locale::message(&general, "native.screen_recording.saving", "Saving screen recording", &[]),
+                )
             } else {
-                (MF_STRING, locale::message(&general, "native.screen_recording.stop_save", "Stop & Save screen recording", &[]))
+                (
+                    MF_STRING,
+                    locale::message(&general, "native.screen_recording.stop_save", "Stop & Save screen recording", &[]),
+                )
             };
             let _ = AppendMenuW(m, flags, STOP_SCREEN, &HSTRING::from(label));
         }
