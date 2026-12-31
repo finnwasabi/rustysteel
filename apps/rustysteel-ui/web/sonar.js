@@ -11,6 +11,7 @@ import { changer, studio, tuningSummary } from './changer.js';
 import { meter } from './meter.js';
 
 let page = 0; // 0 is the mixer
+const micActive = () => page === 2 && !$('sonar').hidden;
 const key = number => channel(number)[2];
 const named = number => number ? channel(number)[1] : 'Master';
 const symbol = number => number ? key(number) : 'master';
@@ -37,6 +38,7 @@ export function open(n) {
   $('mixer').hidden = n !== 0;
   $('channel').hidden = n === 0;
   if (n !== 2) own?.resumeTuning?.();
+  mic?.sync?.();
   listen();
   $('sonar').scrollTop = 0;
   browsing = false;
@@ -397,6 +399,8 @@ function mixer(all) {
 let listening = false;
 /// The levels come by themselves, but only while the mixer is in sight.
 export function listen() {
+  if ($('sonar').hidden || unseen()) silence();
+  mic?.sync?.();
   const want = !!state.config && !page && !$('sonar').hidden && !unseen();
   if (want === listening) return;
   listening = want;
@@ -545,14 +549,14 @@ function draw() {
   const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, state.status.source.presets ? empty('bring', tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.bring_yours_over_from_steelseries_sonar_sonar_keeps_its_own_copy", "Bring yours over from SteelSeries Sonar. Sonar keeps its own copy."), make('button', { className: 'main', textContent: tr("sonar.import_from_sonar", "Import from Sonar"), onclick: importSonar })) : empty(symbol(page), tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.import_one_from_a_file_with_the_button_above", "Import one from a file with the button above.")))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), tr("sonar.no_preset_on_this_channel", "No preset on this channel"), tr("sonar.the_sound_goes_through_as_it_is_pick_a_preset_to_shape_it", "The sound goes through as it is. Pick a preset to shape it."), make('button', { className: 'main', textContent: tr("sonar.browse_presets", "Browse presets"), onclick: () => { browsing = true; draw(); } })))]
       : editor();
-  if (page !== 2) { redraw($('channel'), top, ...rest); own?.resumeTuning?.(); }
+  if (page !== 2) { redraw($('channel'), top, ...rest); mic?.sync?.(); own?.resumeTuning?.(); }
   else {
     // Browsing is about presets, so the other parts have to wait.
     const shown = browsing ? 'preset' : part;
     const parts = segments(tr("sonar.part_of_the_microphone_page", "Part of the microphone page"), [['preset', 'Preset'], ['studio', tr("sonar.studio_voice", "Studio voice")], ['changer', tr("sonar.voice_changer", "Voice changer")]], shown, v => { part = localStorage.micPart = v; browsing = false; draw(); });
     parts.classList.add('parts');
     const openStudio = () => { part = localStorage.micPart = 'studio'; browsing = false; draw(); };
-    redraw($('channel'), top, mic = mic?.isConnected ? mic : check(), parts,
+    redraw($('channel'), top, mic = mic?.isConnected ? mic : check(micActive), parts,
       ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : [correction ??= tuningSummary(openStudio), ...rest]);
     own?.resumeTuning?.();
   }

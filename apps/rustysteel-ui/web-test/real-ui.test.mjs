@@ -172,6 +172,36 @@ test('hiding the microphone page does not deafen an unrelated candidate sample',
   await tick();
   assert.deepEqual(actions(), []);
 });
+test('leaving the microphone tab hushes Hear yourself at once and stops idle polling', async t => {
+  const { box, mic, listen } = await microphone(t);
+  listen.checked = true;
+  await listen.onchange();
+  assert.equal(mic.listening, true);
+
+  box.checkVisibility = () => false;
+  box.sync();
+  await tick();
+  assert.equal(mic.listening, false);
+  assert.equal(listen.checked, false);
+
+  const count = page.requests.length;
+  for (let i = 0; i < 3; i++) { runTimers(); await tick(); }
+  assert.equal(page.requests.length, count, 'hidden mic test kept polling');
+
+  box.checkVisibility = () => true;
+  box.sync();
+  await tick();
+  assert.ok(page.requests.length > count, 'returning to mic tab did not resume polling');
+});
+
+test('a failed Hear yourself request reverts the toggle even if status also fails', async t => {
+  const { listen } = await microphone(t);
+  page.answers.mic = refuse;
+  page.answers.status = refuse;
+  listen.checked = true;
+  await listen.onchange();
+  assert.equal(listen.checked, false);
+});
 
 test('microphone problems show in full as an alert without rewriting unchanged text, and link to Audio settings', async t => {
   const routes = [];
