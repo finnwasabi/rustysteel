@@ -170,6 +170,8 @@ struct Shared {
     /// Place in `PIECES`
     pace: AtomicUsize,
     recording: AtomicBool,
+    /// Goes up with every recording that begins, under the lock of `tape`
+    takes: AtomicUsize,
     /// Odd while playing. The generation prevents an old playback from stopping a newer one.
     play_token: AtomicUsize,
     /// The test recording. Only ever in memory.
@@ -185,6 +187,24 @@ struct Shared {
     peak: AtomicU32,
     /// Sounds of the soundboard for whoever listens to the microphone
     board: Queue,
+}
+
+impl Shared {
+    /// Begins a new test recording of up to `frames`.
+    fn record(&self, one_input: bool, frames: usize) {
+        self.recording.store(false, Relaxed);
+        self.play_token.fetch_and(!1, Relaxed);
+        let mut tape = lock(&self.tape);
+        *tape = Tape {
+            samples: Vec::with_capacity(frames),
+            one_input,
+            ..Tape::default()
+        };
+        self.takes.fetch_add(1, Relaxed);
+        self.taped.store(0, Relaxed);
+        self.cut_off.store(0, Relaxed);
+        self.recording.store(true, Relaxed);
+    }
 }
 
 /// Runs until dropped.
@@ -284,18 +304,7 @@ impl Mic {
     }
 
     fn record_test(&self, one_input: bool) {
-        let s = &self.shared;
-        s.recording.store(false, Relaxed);
-        s.play_token.fetch_and(!1, Relaxed);
-        let mut tape = lock(&s.tape);
-        *tape = Tape {
-            samples: Vec::with_capacity(TAPE * RATE as usize),
-            one_input,
-            ..Tape::default()
-        };
-        s.taped.store(0, Relaxed);
-        s.cut_off.store(0, Relaxed);
-        s.recording.store(true, Relaxed);
+        self.shared.record(one_input, TAPE * RATE as usize);
         self.wake();
     }
 
@@ -682,10 +691,10 @@ impl Capture {
                     flags & windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
                     truncated > 0,
                 );
-                chain.feed(&self.mono, health, out)?;
+                chain.feed(&mut self.mono, health, out)?;
             }
         }
-        chain.feed(&[], health, out)
+        chain.feed(&mut [], health, out)
     }
 }
 
@@ -865,7 +874,24 @@ impl Out<'_> {
 
     /// Takes the voice, and adds the soundboard to it. The recording is of the voice alone.
     fn put(&mut self, x: &[f32]) {
-        self.tape(x);
+        self.tape(x, None);
+        self.voice(x);
+    }
+
+    /// Sound that the effects worker made from several packets at once. The queues wait as if it had come one packet at a
+    /// time, `most` being the most that one packet made. Only what came from sound recorded for recording `take`, from
+    /// `skip` on, goes on its tape.
+    fn batch(&mut self, x: &[f32], most: usize, take: usize, skip: usize) {
+        if let Some(new) = x.get(skip..).filter(|new| !new.is_empty()) {
+            self.tape(new, Some(take));
+        }
+        for x in x.chunks(most.max(1)) {
+            self.voice(x);
+        }
+        self.note_arrival(most);
+    }
+
+    fn voice(&mut self, x: &[f32]) {
         if !self.shared.board.busy() {
             return self.pass(x);
         }
@@ -889,10 +915,14 @@ impl Out<'_> {
         }
     }
 
-    fn tape(&self, x: &[f32]) {
+    fn tape(&self, x: &[f32], take: Option<usize>) {
         if self.shared.recording.load(Relaxed) {
             // Only starting a new recording holds this lock, and that throws the old sound away anyway.
             if let Ok(mut tape) = self.shared.tape.try_lock() {
+                // The number changes only under this lock.
+                if take.is_some_and(|take| take != self.shared.takes.load(Relaxed)) {
+                    return;
+                }
                 let done = tape.append(self.input, x);
                 self.shared.taped.store(tape.samples.len(), Relaxed);
                 if done {
