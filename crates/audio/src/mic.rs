@@ -574,6 +574,14 @@ fn supervise(shared: &Arc<Shared>) {
     }
 }
 
+#[path = "mic_effects.rs"]
+mod effects;
+use effects::Effects;
+
+fn offload(plan: &Plan) -> bool {
+    plan.settings.clean.is_some()
+}
+
 /// The real microphone.
 struct Capture {
     client: IAudioClient,
@@ -646,7 +654,7 @@ impl Capture {
     }
 
     /// Gives every packet that has arrived to `chain`, and what comes out of that to `out`.
-    fn read(&mut self, chain: &mut Chain, health: &mut Health, out: &mut Out<'_>) -> Result<()> {
+    fn read(&mut self, chain: &mut Effects, health: &mut Health, out: &mut Out<'_>) -> Result<()> {
         // SAFETY: the packet has `frames` frames in the format from `new`, and is not used after its release.
         unsafe {
             while self.packets.GetNextPacketSize()? > 0 {
@@ -674,10 +682,10 @@ impl Capture {
                     flags & windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
                     truncated > 0,
                 );
-                out.packet(chain, &self.mono);
+                chain.feed(&self.mono, health, out)?;
             }
         }
-        Ok(())
+        chain.feed(&[], health, out)
     }
 }
 
@@ -845,7 +853,10 @@ impl Out<'_> {
     fn packet(&mut self, chain: &mut Chain, mono: &[[f32; 1]]) {
         let before = self.new;
         chain.process(mono, |x| self.put(x.as_flattened()));
-        let frames = self.new - before;
+        self.note_arrival(self.new - before);
+    }
+
+    fn note_arrival(&mut self, frames: usize) {
         self.line.note_arrival(frames);
         if let Some((_, line)) = &mut self.monitor {
             line.note_arrival(frames);
@@ -1029,7 +1040,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
     shared.fresh.store(false, Relaxed);
     let plan = lock(&shared.plan).clone();
     let Some(plan) = plan else { return Ok(()) };
-    let mut chain = Chain::new(&plan);
+    let mut chain = Effects::new(&plan);
     let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref(), setup.raw)?;
     shared.rewire.store(false, Relaxed);
     // SAFETY: plain call. The event is declared before the player and so goes after it.
@@ -1324,7 +1335,7 @@ mod tests {
         }
     }
 
-    fn voice_plan(steady: f32) -> Plan {
+    pub(super) fn voice_plan(steady: f32) -> Plan {
         use rustysteel_dsp::{
             eq::{Band, Kind, SECTIONS},
             polish,

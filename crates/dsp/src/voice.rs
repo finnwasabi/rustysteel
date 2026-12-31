@@ -489,6 +489,11 @@ impl Mic {
         self.gain[1] = plan.gain;
     }
 
+    /// The old cleaner can still run during a fade to another preset.
+    pub fn uses_ai(&self) -> bool {
+        self.voice.cleaning == Cleaning::Ai || self.voice.settings.clean.is_some()
+    }
+
     /// True when sound passes unchanged, but for peaks.
     pub fn idle(&self) -> bool {
         self.voice.idle()

@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - Hear yourself stops immediately when leaving the Mic tab or Audio page, reverts if switching on fails, and no longer polls while hidden.
+- AI noise cancelling no longer holds up the microphone output, so a slow moment of it does not break the sound.
 
 ## [0.13.14] - 2026-12-31
 
