@@ -626,7 +626,8 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
   .capture > .capture-control { flex: 1 1 260px; }
   .capture > .auto { flex: 0 1 auto; }
   .capture > button.square { margin-left: auto; }
-  .lib { flex-wrap: wrap; }
+  /* Wrapped in several rows the bar would take a third of the window, and it hid the first row of clips from the keys. */
+  .lib { flex-wrap: wrap; position: static; }
   .lib .field input { width: 160px; }
   .profile .sound { grid-template-columns: minmax(0, 1fr) auto; gap: 16px 20px; }
   .profile .sound .tile { grid-column: 1 / -1; }

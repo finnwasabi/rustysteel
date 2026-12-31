@@ -6,6 +6,8 @@ textarea::placeholder { color: var(--dim); }
 
 #viewer { position: absolute; inset: 0; z-index: 3; display: grid; grid: 56px minmax(0, 1fr) auto auto / minmax(0, 1fr) 320px; background: var(--ground); }
 #viewer.folded { grid-template-columns: minmax(0, 1fr) 0; }
+/* In a low window the video and the details keep some room, and the whole editor scrolls for the rest. */
+@media (max-height: 520px) { #viewer { grid-template-rows: 56px minmax(180px, 1fr) auto auto; overflow: hidden auto; } }
 #viewer > header { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 12px; border-bottom: 1px solid var(--line); }
 #viewer > header > span { padding: 0 16px; border-left: 1px solid var(--line); white-space: nowrap; font-variant-numeric: tabular-nums; }
 #viewer > header > span:first-of-type { margin-left: 12px; }
@@ -58,6 +60,10 @@ textarea::placeholder { color: var(--dim); }
 @media (max-width: 760px) {
   #viewer { grid-template-columns: minmax(0, 1fr) 240px; }
   .timeline { grid-template-columns: 248px minmax(0, 1fr); gap: 0 12px; padding: 0 12px 12px; }
+  /* A field is as wide as its box, not as wide as it likes to be. */
+  #viewer aside .stack { grid-template-columns: minmax(0, 1fr); }
+  .words .buttons { grid-template-columns: 1fr; }
+  .timeline .adds { flex-wrap: wrap; }
 }
 .timeline .names, .timeline .lanes { display: grid; align-content: start; gap: 6px; grid-template-rows: 24px 40px; }
 .timeline .names > .number { align-self: center; }
@@ -194,6 +200,11 @@ dialog.montage[open] { display: flex; flex-direction: column; overflow: hidden; 
 /* Library: choosing several, and what was done with a clip */
 .choosing { position: sticky; top: 36px; z-index: 2; display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
 .choosing > span { margin-right: auto; }
+@media (max-width: 960px) {
+  .choosing { top: 0; flex-wrap: wrap; }
+}
+/* In a small window the bar would take a quarter of it, and the keys would leave a clip's first button under it. */
+@media (max-width: 900px) { .choosing { position: static; } }
 .shot .badge { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 4px; padding: 0 7px; font-size: 13px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; border-radius: 4px; background: #000c; color: #fff; }
 .shot .badge:empty { display: none; }
 .shot .badge .icon { width: 14px; height: 14px; }
