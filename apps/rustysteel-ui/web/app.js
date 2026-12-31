@@ -21,7 +21,7 @@ setReloadGuard(async () => {
 });
 
 export function go(name, section) {
-  if (!(name in pages)) name = 'sonar';
+  if (!Object.hasOwn(pages, name)) name = 'sonar';
   shutPopup();
   $('viewer')?.close();
   for (const p in pages) $(p).hidden = p !== name;
@@ -103,7 +103,7 @@ addEventListener('lost', ({ detail: lost }) => {
   gone.hidden = !lost;
   for (const p in pages) $(p).inert = lost || p === 'moments' && !!$('viewer');
   if (lost && $('viewer')) toast(tr("app.rustysteel_does_not_answer", "RustySteel does not answer"), tr("app.you_can_go_on_editing_this_clip_start_rustysteel_again_to_share_or_sav", "You can go on editing this clip. Start RustySteel again to share or save it as a new one."), true);
-  if (!lost) pages[localStorage.page]?.show?.();
+  if (!lost && Object.hasOwn(pages, localStorage.page)) pages[localStorage.page].show?.();
 });
 // The window waits for this before it goes, but not for long.
 addEventListener('closing', async () => {
@@ -115,7 +115,7 @@ addEventListener('closing', async () => {
 addEventListener('error', e => toast(tr("app.something_went_wrong_in_the_window", "Something went wrong in the window"), e.message, true));
 addEventListener('unhandledrejection', e => toast(tr("app.something_went_wrong_in_the_window", "Something went wrong in the window"), String(e.reason), true));
 
-go(localStorage.page in pages ? localStorage.page : 'sonar');
+go(Object.hasOwn(pages, localStorage.page) ? localStorage.page : 'sonar');
 export const ready = refresh();
 ready.then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
   // Once for each broken file, and after the guide, which would lie over it.
