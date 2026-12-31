@@ -553,7 +553,13 @@ mod tests {
             if fade > 0 {
                 fade -= 1;
             } else {
-                assert!((tape[i] - wave(kept[i])).abs() < 1e-6, "frame {} at {i}: {} instead of {}", kept[i], tape[i], wave(kept[i]));
+                assert!(
+                    (tape[i] - wave(kept[i])).abs() < 1e-6,
+                    "frame {} at {i}: {} instead of {}",
+                    kept[i],
+                    tape[i],
+                    wave(kept[i])
+                );
             }
             if i > 0 {
                 step = step.max((tape[i] - tape[i - 1]).abs());
@@ -778,7 +784,7 @@ mod tests {
         let warm = [Ai(true), p, Back, Poll, p, Back, Poll];
         let orders: [&[Step]; 9] = [
             // While a job is with the worker
-            &[p, Record(false, 48_000), Back, Poll, p, Back, Poll, p],
+            &[p, Take, Record(false, 48_000), Back, Poll, Take, p, Back, Poll, Take, p],
             // While old frames wait, and the job is back but not taken yet
             &[p, p, p, Back, Record(false, 48_000), p, Back, Poll, p],
             // Both
@@ -786,11 +792,45 @@ mod tests {
             // Twice in a row
             &[p, p, Record(false, 48_000), p, Record(false, 48_000), p, Back, Poll, Back, Poll, p],
             // Stopped, and again
-            &[Record(false, 48_000), p, Back, Poll, Stop, p, p, Record(false, 48_000), Back, Poll, p, Back, Poll],
+            &[
+                Record(false, 48_000),
+                p,
+                Back,
+                Poll,
+                Stop,
+                p,
+                p,
+                Record(false, 48_000),
+                Back,
+                Poll,
+                p,
+                Back,
+                Poll,
+            ],
             // The tape is full in the middle of a batch.
             &[p, p, Record(false, 700), p, p, Back, Poll, Back, Poll, p, Back, Poll],
             // AI noise cancelling goes off and on again.
-            &[p, Record(false, 48_000), Back, Poll, Ai(false), p, Back, Poll, p, Back, Poll, p, p, Ai(true), p, Back, Poll, p, p],
+            &[
+                p,
+                Record(false, 48_000),
+                Back,
+                Poll,
+                Ai(false),
+                p,
+                Back,
+                Poll,
+                p,
+                Back,
+                Poll,
+                p,
+                p,
+                Ai(true),
+                p,
+                Back,
+                Poll,
+                p,
+                p,
+            ],
             &[
                 Ai(false),
                 p,
