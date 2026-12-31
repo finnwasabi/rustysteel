@@ -2,10 +2,13 @@
 #![windows_subsystem = "windows"]
 mod carry;
 mod editor;
+mod export_state;
 mod levels;
 mod library;
+mod media_requests;
 mod monitor_previews;
 mod noises;
+mod replace;
 mod share;
 
 use editor::{Exports, Made, Purpose};
@@ -236,15 +239,25 @@ fn export_clip(
     }))?;
     if let Some(old) = replaced {
         // The dialog asked already. The bin keeps the old file.
-        text(clips::recycle(&old))?;
-        text(std::fs::rename(&done.path, &old))?;
+        if let Err(e) = replace::file(&done.path, &old, clips::recycle) {
+            if done.path.is_file() {
+                library.add(&done.path);
+            }
+            return Err(e.to_string());
+        }
         done.path = old;
     }
     library.add(&done.path);
     // There may be notes about a deleted clip that had this name.
-    text(library::forget(&done.path))?;
+    let metadata_error = |e: std::io::Error| {
+        format!(
+            "The video was saved at {}, but its library details could not be saved: {e}",
+            done.path.display()
+        )
+    };
+    library::forget(&done.path).map_err(metadata_error)?;
     match purpose {
-        Purpose::Trim => text(library::annotate(&done.path, Patch::trimmed()))?,
+        Purpose::Trim => library::annotate(&done.path, Patch::trimmed()).map_err(metadata_error)?,
         // The file is good, even when it has to be made anew the next time.
         Purpose::Share => editor::remember(&data_dir(), &job, &done).unwrap_or_else(|e| log!("prepared file not noted: {e}")),
         _ => {}
@@ -466,6 +479,7 @@ fn main() {
         .manage(Library::default())
         .manage(Exports::default())
         .manage(levels::Turn::default())
+        .manage(media_requests::Requests::default())
         .on_window_event(|window, event| {
             // Native focus loss (Alt+Tab, lock, hide) disposes thumbnails;
             // no polling, and focusing again never requests another snapshot.
@@ -499,7 +513,8 @@ fn main() {
         })
         .register_asynchronous_uri_scheme_protocol("clip", |context, request, responder| {
             let app = context.app_handle().clone();
-            named("clip", move || responder.respond(app.state::<Library>().serve(&request)));
+            let requests = context.app_handle().state::<media_requests::Requests>();
+            requests.answer(request, move |r| app.state::<Library>().serve(r), move |answer| responder.respond(answer));
         })
         .invoke_handler(tauri::generate_handler![
             locale_catalog,

@@ -1,5 +1,8 @@
 //! What the editor of clips needs besides the library: sound for the preview, stickers, and the process that exports.
-use crate::library::{id, Library};
+use crate::{
+    export_state::{verdict, Slot},
+    library::{id, Library},
+};
 use rustysteel_common::{
     clips::{self, Prepared},
     data_dir,
@@ -17,11 +20,8 @@ use std::{
     io::{self, BufRead, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
-    sync::{
-        atomic::{AtomicU32, Ordering::Relaxed},
-        Mutex,
-    },
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 
@@ -54,7 +54,7 @@ pub fn tracks(path: &Path) -> io::Result<Tracks> {
 
 /// The loudest value of every bar of a sound track, one byte each
 pub fn peaks(path: &Path, track: usize) -> io::Result<Vec<u8>> {
-    rustysteel_media::start()?;
+    let _media = rustysteel_media::scope()?;
     let clip = Mp4::open(path)?;
     let track = clip.sounds().nth(track).ok_or_else(|| io::Error::other("no such track"))?;
     sound::peaks(&clip, track, BAR)
@@ -70,7 +70,7 @@ pub fn loudness(path: &Path, from: f64, to: f64) -> io::Result<Vec<Option<f64>>>
 
 /// Two seconds of a sound track: left and right in turn, 16 bit
 pub fn piece(path: &Path, track: usize, number: i64) -> io::Result<Vec<u8>> {
-    rustysteel_media::start()?;
+    let _media = rustysteel_media::scope()?;
     let clip = Mp4::open(path)?;
     let track = clip.sounds().nth(track).ok_or_else(|| io::Error::other("no such track"))?;
     let mut tape = Tape::new(track)?;
@@ -87,7 +87,10 @@ pub fn piece(path: &Path, track: usize, number: i64) -> io::Result<Vec<u8>> {
 /// Runs something of Media Foundation or for pictures on a thread of its own. The threads of the window are used again by calls
 /// to the shell, which need another kind of COM.
 pub fn apart<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
-    let run = || rustysteel_media::start().map_err(io::Error::from).and_then(|()| work());
+    let run = || {
+        let _media = rustysteel_media::scope()?;
+        work()
+    };
     std::thread::scope(|s| s.spawn(run).join()).unwrap_or_else(|_| Err(io::Error::other("the file could not be read")))
 }
 
@@ -189,61 +192,114 @@ pub struct Made {
     done: Done,
 }
 
+/// The process of an export. It is never left behind: on any early way out it is ended and waited for, and its half file goes.
+struct Running<'a> {
+    child: Child,
+    out: &'a Path,
+    reaped: bool,
+    sent: bool,
+}
+
+impl Running<'_> {
+    fn wait(&mut self) -> io::Result<()> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if self.child.try_wait()?.is_some() {
+                self.reaped = true;
+                return Ok(());
+            }
+            if std::time::Instant::now() >= until {
+                return Err(io::Error::other("the export ended without closing its process"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if self.sent {
+                let _ = fs::remove_file(export::unfinished(self.out));
+            }
+        }
+    }
+}
+
 /// The export that is running. Without its input the process stops.
 #[derive(Default)]
-pub struct Exports(Mutex<Option<ChildStdin>>);
+pub struct Exports(Slot<ChildStdin>);
 
 impl Exports {
-    fn input(&self) -> std::sync::MutexGuard<'_, Option<ChildStdin>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
+    /// Also true for a stopped export, until its process is gone.
     pub fn busy(&self) -> bool {
-        self.input().is_some()
+        self.0.busy()
     }
 
     pub fn stop(&self) {
-        *self.input() = None;
+        self.0.stop();
     }
 
     /// Runs a job in a process of its own, so that neither the window nor a game has to wait for it.
     pub fn run(&self, job: &Job, mut progress: impl FnMut(f64)) -> io::Result<Done> {
-        let mut child = {
-            let mut input = self.input();
-            if input.is_some() {
-                return Err(io::Error::other("another export is still running"));
-            }
-            let mut child = Command::new(std::env::current_exe()?)
-                .arg("--export")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0 | CREATE_NO_WINDOW.0)
-                .spawn()?;
-            let mut pipe = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
-            let sent = writeln!(pipe, "{}", serde_json::to_string(job)?);
-            *input = sent.is_ok().then_some(pipe);
-            child
+        // Declared before the process, so dropped after it: the place is only free when the process is gone.
+        let place = self.0.reserve().ok_or_else(|| io::Error::other("another export is still running"))?;
+        let part = export::unfinished(&job.out);
+        if part.try_exists()? {
+            return Err(io::Error::other(format!(
+                "An unfinished file already exists: {}. Choose another name.",
+                part.display()
+            )));
+        }
+        let order = serde_json::to_string(job)?;
+        let child = Command::new(std::env::current_exe()?)
+            .arg("--export")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0 | CREATE_NO_WINDOW.0)
+            .spawn()?;
+        let mut running = Running {
+            child,
+            out: &job.out,
+            reaped: false,
+            sent: false,
         };
+        let mut pipe = running.child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let output = running.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        writeln!(pipe, "{order}")?;
+        running.sent = true;
+        place.attach(pipe);
         let mut last = None;
-        for line in child.stdout.take().into_iter().flat_map(|o| io::BufReader::new(o).lines()) {
-            match serde_json::from_str(&line?) {
-                Ok(Said::Progress(p)) => progress(p),
-                Ok(said) => last = Some(said),
-                Err(e) => rustysteel_common::log!("export: {e}"),
+        let mut heard = Ok(());
+        for line in io::BufReader::new(output).lines() {
+            match line.map(|l| serde_json::from_str::<Said>(&l)) {
+                Ok(Ok(Said::Progress(p))) => progress(p),
+                Ok(Ok(said)) => last = Some(said),
+                Ok(Err(e)) => rustysteel_common::log!("export: {e}"),
+                Err(e) => {
+                    heard = Err(e);
+                    break;
+                }
             }
         }
-        let stopped = self.input().take().is_none();
-        child.wait()?;
-        match last {
-            Some(Said::Done(d)) => Ok(d),
-            _ if stopped => Err(io::Error::other("stopped")),
-            Some(Said::Failed(e)) => Err(io::Error::other(e)),
+        let stopped = place.close();
+        // One that cannot be heard any more is not waited for, but ended.
+        if heard.is_ok() {
+            heard = running.wait();
+        }
+        drop(running);
+        let said = match last {
+            Some(Said::Done(d)) => Some(Ok(d)),
+            Some(Said::Failed(e)) => Some(Err(io::Error::other(e))),
             _ => {
                 // It fell over, so nobody cleaned up.
                 let _ = fs::remove_file(export::unfinished(&job.out));
-                Err(io::Error::other("the export ended all at once"))
+                heard.err().map(Err)
             }
-        }
+        };
+        verdict(said, stopped)
     }
 }
 
@@ -297,7 +353,9 @@ pub fn free_name(folder: &Path, name: &str, ending: &str) -> PathBuf {
     let name = name.trim().trim_end_matches('.');
     let name = if name.is_empty() { "Clip" } else { name };
     let mut names = std::iter::once(format!("{name}.{ending}")).chain((2..).map(|n| format!("{name} {n}.{ending}")));
-    names.find_map(|n| Some(folder.join(n)).filter(|p| !p.exists())).unwrap_or_default()
+    names
+        .find_map(|n| Some(folder.join(n)).filter(|p| !p.exists() && (ending != "mp4" || !export::unfinished(p).exists())))
+        .unwrap_or_default()
 }
 
 /// Turns the ids of clips and the names of stickers from the page into files.
