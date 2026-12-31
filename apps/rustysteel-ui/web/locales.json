@@ -11,13 +11,14 @@
   ],
   "messages": {
     "en": {
+      "changer.use_saved_tuning": "Use saved tuning",
       "changer.preview_turn_off_monitor": "Turn off Hear yourself above to compare the sample.",
       "changer.preview_current_tuning": "Current tuning",
       "voice.finish_tuning_first": "Finish voice tuning to record another test.",
       "changer.tuning_live_warning": "While sampling your voice, the active EQ is temporarily bypassed. Tune outside of calls.",
       "sonar.base_preset": "Base preset",
       "changer.analysing_tuning": "Analyzing your voice. Your saved tuning is restored.",
-      "changer.apply_tuning": "Apply tuning",
+      "changer.apply_tuning": "Apply new tuning",
       "changer.cancel_tuning": "Cancel tuning",
       "changer.discard_tuning": "Discard",
       "changer.new_tuning_not_applied": "New tuning · not applied",
@@ -1163,13 +1164,14 @@
       "window.minimize": "Minimise"
     },
     "vi": {
+      "changer.use_saved_tuning": "Dùng hiệu chỉnh đã lưu",
       "changer.preview_turn_off_monitor": "Tắt Nghe giọng mình ở trên để so sánh đoạn ghi âm.",
       "changer.preview_current_tuning": "Hiệu chỉnh hiện tại",
       "voice.finish_tuning_first": "Hoàn tất hiệu chỉnh giọng nói trước khi ghi thử tiếp.",
       "changer.tuning_live_warning": "Khi thu mẫu giọng nói, EQ đang dùng tạm thời được bỏ qua. Hãy hiệu chỉnh ngoài cuộc gọi.",
       "sonar.base_preset": "Thiết lập gốc",
       "changer.analysing_tuning": "Đang phân tích giọng nói. Đã khôi phục hiệu chỉnh đã lưu.",
-      "changer.apply_tuning": "Áp dụng hiệu chỉnh",
+      "changer.apply_tuning": "Áp dụng hiệu chỉnh mới",
       "changer.cancel_tuning": "Hủy hiệu chỉnh",
       "changer.discard_tuning": "Bỏ qua",
       "changer.new_tuning_not_applied": "Hiệu chỉnh mới · chưa áp dụng",

@@ -75,12 +75,12 @@ export function tuningSummary(openStudio) {
   const label = text('tuning-state');
   const graph = make('div', { className: 'tuning-graph' });
   const note = make('p', { className: 'dim', textContent: tr("changer.tuning_additive", "Personalized EQ and gain, in addition to the base preset.") });
-  const use = toggle(tr("changer.use_the_tuning", "Use the tuning"), !!state.config.sound.studio?.on,
+  const use = toggle(tr("changer.use_saved_tuning", "Use saved tuning"), !!state.config.sound.studio?.on,
     v => change(c => { c.sound.studio.on = v; }));
   const go = openStudio && make('button', { textContent: tr("changer.open_studio_voice", "Studio voice"), onclick: openStudio });
   const row = make('div', { className: 'tuning-summary' + (openStudio ? ' box' : '') },
     make('div', { className: 'tuning-copy' }, make('div', { className: 'tuning-heading' }, title, label), note),
-    graph, make('label', { className: 'tuning-switch' }, use, text('', tr("changer.use_the_tuning", "Use the tuning"))), go);
+    graph, make('label', { className: 'tuning-switch' }, use, text('', tr("changer.use_saved_tuning", "Use saved tuning"))), go);
   let drawn;
   const render = mic => {
     const saved = state.config?.sound?.studio || {}, status = tuningStatus(saved, mic);
@@ -143,17 +143,16 @@ export function studio() {
   const before = make('button', { icon: 'play', textContent: tr("changer.preview_without_tuning", "Without tuning"), onclick: () => candidateAction('before') });
   const after = make('button', { icon: 'play', textContent: tr("changer.preview_new_tuning", "With new tuning"), onclick: () => candidateAction('after') });
   const stop = make('button', { icon: 'stop', textContent: tr("changer.stop_preview", "Stop preview"), onclick: () => sessionAction('stop_preview') });
-  const apply = make('button', { className: 'main', textContent: tr("changer.apply_tuning", "Apply tuning"), onclick: () => candidateAction('apply') });
+  const apply = make('button', { className: 'main', textContent: tr("changer.apply_tuning", "Apply new tuning"), onclick: () => candidateAction('apply') });
   const discard = make('button', { textContent: tr("changer.discard_tuning", "Discard"), onclick: () => candidateAction('discard') });
   const listenWarning = make('p', { className: 'dim', textContent: tr("changer.preview_turn_off_monitor", "Turn off Hear yourself above to compare the sample."), hidden: true });
   preview.append(make('div', { className: 'tuning-review-top' }, make('div', {}, make('h3', { textContent: tr("changer.new_tuning_not_applied", "New tuning · not applied") }), candidateGain), candidateGraph),
     make('p', { className: 'dim', textContent: tr("changer.tuning_preview_explain", "Compare an approximation of the new correction using the same local sample. Use headphones. Your microphone settings stay unchanged.") }),
     listenWarning, make('div', { className: 'tuning-preview-actions' }, before, after, stop),
     make('div', { className: 'tuning-review-actions' }, discard, apply));
+  const sampling = make('div', { className: 'tune' }, make('div', {}, make('h3', { textContent: tr("changer.tune_to_my_voice", "Tune to my voice") }), news, make('p', { className: 'dim tuning-warning', textContent: tr("changer.tuning_live_warning", "While sampling your voice, the active EQ is temporarily bypassed. Tune outside of calls.") }), make('div', { className: 'bar' }, bar)), make('div', { className: 'tuning-preview-actions' }, cancel, go));
   const box = panel(tr("changer.studio_voice", "Studio voice"), undefined,
-    active,
-    make('div', { className: 'tune' }, make('div', {}, make('h3', { textContent: tr("changer.tune_to_my_voice", "Tune to my voice") }), news, make('p', { className: 'dim tuning-warning', textContent: tr("changer.tuning_live_warning", "While sampling your voice, the active EQ is temporarily bypassed. Tune outside of calls.") }), make('div', { className: 'bar' }, bar)), make('div', { className: 'tuning-preview-actions' }, cancel, go)),
-    preview,
+    active, sampling, preview,
     make('div', { className: 'rows' },
       flip('level', tr("changer.one_loudness", "One loudness"), tr("changer.follows_your_voice_slowly_so_you_stay_as_loud_when_you_lean_back", "Follows your voice slowly, so you stay as loud when you lean back.")),
       flip('sharp', tr("changer.soften_sharp_s_sounds", "Soften sharp s sounds"), tr("changer.only_while_they_are_there_the_rest_stays_as_clear_as_it_is", "Only while they are there. The rest stays as clear as it is.")),
@@ -174,6 +173,7 @@ export function studio() {
       : analysing ? tr("changer.analysing_tuning", "Analyzing your voice. Your saved tuning is restored.")
       : candidate ? tr("changer.tuning_ready", "Your new correction is ready. Listen and choose whether to apply it.")
       : mic.untuned || tr("changer.talk_for_ten_seconds_an_equaliser_is_then_made_for_your_voice_and_your", "Talk for ten seconds. An equaliser is then made for your voice and your microphone.");
+    sampling.hidden = !!candidate;
     preview.hidden = !candidate;
     const current = now().on && validCorrection(now().found);
     before.replaceChildren(icon('play'), current ? tr("changer.preview_current_tuning", "Current tuning") : tr("changer.preview_without_tuning", "Without tuning"));
