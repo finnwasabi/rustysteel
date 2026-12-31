@@ -179,6 +179,10 @@ test('screen and clip microphone pickers enumerate once and show device IDs, def
   await waitPickers();
   const display = choiceByName('Screen for desktop');
   const mic = choiceByName('Microphone input for clips');
+  const slots = T.nodes.filter(n => n.className === 'capture-device-options');
+  assert.equal(slots.length, 2);
+  // replaceChildren renders booleans as text; successful snapshots must contain only the select.
+  assert.ok(slots.every(slot => slot.children.length === 1));
   assert.equal(display.value, 'Screen 2');
   assert.ok(display.options.some(([id,label]) => id === 'Screen 1' && label.includes('1920') && label.includes('main')));
   assert.equal(mic.value, 'device:virtual-mic');

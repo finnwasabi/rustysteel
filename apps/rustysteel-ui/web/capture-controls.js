@@ -45,7 +45,7 @@ function capturePicker(anchor) {
       const choices = options(list);
       const select = choose(label, choices, value, next => setCaptureDevice(kind, next, close));
       select.title = choices.find(([id]) => id === value)?.[1] || label;
-      redraw(slot, select, error && make('p', { role: 'status', className: 'dim', textContent: kind === 'screen' ? tr("capture-devices.screens_failed", "Screens could not be loaded.") : tr("capture-devices.inputs_failed", "Microphone inputs could not be loaded.") }));
+      redraw(slot, select, ...error ? [make('p', { role: 'status', className: 'dim', textContent: kind === 'screen' ? tr("capture-devices.screens_failed", "Screens could not be loaded.") : tr("capture-devices.inputs_failed", "Microphone inputs could not be loaded.") })] : []);
     };
     get().then(list => render(list, false), () => render(undefined, true));
     return make('div', { className: 'capture-screen capture-device' }, icon(iconName),
@@ -89,6 +89,8 @@ function capturePicker(anchor) {
   pop = popover(anchor, 'wide capture-picker',
     make('div', { className: 'capture-heading' }, make('h2', { textContent: manual ? tr("capture-controls.desktop_capture", "Desktop Capture") : tr("capture-controls.capture", "Capture") }), make('p', { className: 'capture-current', role: 'status' }, statusDot, statusText)),
     screenPicker,
+    micPicker,
+    micProblem,
     action,
     make('p', { textContent: tr("capture-controls.keep_the_selected_screen_in_a_rolling_buffer_until_stop_starting_or_st", "Captures visible windows on this screen. Start/Stop does not save a clip.") }),
     make('p', { className: 'dim', textContent: tr("capture-controls.save_the_last_value_seconds_with_value_value", "Save the last {seconds} seconds with {key}. {detail}", { seconds: c.clip_seconds, key: c.save_hotkey || tr("capture-controls.save_clip", "Save clip"), detail: automaticCaptureAfterStop(c) }) }),
@@ -96,8 +98,6 @@ function capturePicker(anchor) {
     row(tr("capture-controls.enable_recording", "Enable recording"), masterRecordingEnabled(c, manual), v => { close(); return setRecordingEnabled(v); }),
     row(tr("capture-controls.automatic_game_capture", "Automatic game capture"), c.games, source('games')),
     row(tr("capture-controls.automatic_desktop_capture", "Automatic desktop capture"), c.desktop, source('desktop')),
-    micPicker,
-    micProblem,
     mute && make('label', { className: 'row' }, make('div', {}, text('', muteLabel)), mute),
     c.microphone && make('p', { className: 'dim', textContent: tr("capture-controls.mic_mute_detail", "Mute takes effect on the next capture update; previous buffered audio is kept.") }),
     make('button', { className: 'capture-settings-link', icon: 'settings', textContent: tr("capture-controls.capture_settings", "Capture settings"), onclick: () => { close(); dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'capture' } })); } }),
