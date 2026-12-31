@@ -43,6 +43,16 @@ const TICK: Duration = Duration::from_millis(100);
 fn time_to_stop(c: &config::Capture) -> Duration {
     Duration::from_secs(8 + c.clip_seconds as u64 / 20)
 }
+/// A long video is already on disk, but finalizing its sample tables and syncing a large file needs a bounded extra wait.
+const FINALIZE: Duration = Duration::from_secs(45);
+/// Time for a capture process that was asked to end. Feeding the result back in means that it never gets shorter.
+fn drain_time(wait: Duration, video: bool) -> Duration {
+    if video {
+        wait.max(FINALIZE)
+    } else {
+        wait
+    }
+}
 const MAX_DELAY: Duration = Duration::from_secs(30);
 
 /// Windows can report a security block once and only a missing file on later
@@ -84,6 +94,7 @@ pub struct App {
     capture_pid: AtomicU32,
     capture_restarts: AtomicU32,
     capture_problem: Mutex<Option<String>>,
+    /// The user asked for a restart. Set under the config lock, and used up by the next launch.
     retry_capture: AtomicBool,
     save_clip: AtomicBool,
     /// Goes up with every change of the settings, under their lock. The volume of everything does not count.
@@ -122,6 +133,7 @@ pub struct App {
     leaving: AtomicBool,
     /// How far SteelSeries GG has come, see `get_gg`
     source: Mutex<Source>,
+    /// Held while the channels change, see `setup`
     changing_channels: Mutex<()>,
     stop_gg: AtomicBool,
     update: Mutex<Update>,
@@ -134,6 +146,14 @@ pub struct App {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Release driver setup exclusion before refreshing sound from the latest
+/// config, even if switching routes or writing their settings failed.
+fn finish_channel_setup<T>(setup: MutexGuard<'_, ()>, result: io::Result<T>, reapply: impl FnOnce()) -> io::Result<T> {
+    drop(setup);
+    reapply();
+    result
 }
 
 /// The child alone sees the effective source settings. The temporary permission
@@ -467,11 +487,24 @@ impl App {
         Ok(result)
     }
 
+    /// The right to change the channels. It is only tried for, and only while the sound is locked:
+    /// nobody waits for it, and a mere look at it never makes it seem taken to somebody else.
+    fn setup(&self, _sound: &Sound) -> std::io::Result<MutexGuard<'_, ()>> {
+        match self.changing_channels.try_lock() {
+            Ok(setup) => Ok(setup),
+            Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => Err(std::io::Error::other("Sound setup is already running")),
+        }
+    }
+
     /// Reads the settings under the lock, so that the last change always wins.
     pub fn apply_sound(&self) {
         let mut sound = lock(&self.sound);
         if self.stopping.load(SeqCst) {
             return; // the channels go back to Sonar now, or are there already
+        }
+        if self.setup(&sound).is_err() {
+            return; // `other_channels` does this as soon as the channels are there
         }
         if self.away.load(SeqCst) {
             return sound.stop();
@@ -782,17 +815,26 @@ impl App {
     }
 
     fn add_channel(&self, channel: u32) -> std::io::Result<()> {
-        {
-            let _sound = lock(&self.sound); // nobody else may touch the effects now
+        let done = {
+            let sound = lock(&self.sound); // nobody else may touch the effects now
             if self.stopping.load(SeqCst) {
                 return Err(std::io::Error::other("RustySteel is closing"));
             }
-            crate::sound::add_channel(&self.dir, channel)?;
+            let _changing = self.setup(&sound)?; // let go before the sound, so no `apply_sound` is skipped
+            crate::sound::add_channel(&self.dir, channel)
+        };
+        let done = done.and_then(|()| {
+            self.update(|c| {
+                c.sound.with_aux |= channel == rustysteel_audio::presets::AUX;
+                Ok(())
+            })
+        });
+        if done.is_err() {
+            // A partially completed channel addition must not leave the
+            // previous sound graph stranded, even when the config save failed.
+            self.apply_sound();
         }
-        self.update(|c| {
-            c.sound.with_aux |= channel == rustysteel_audio::presets::AUX;
-            Ok(())
-        })
+        done
     }
 
     /// Makes our own channels, also when Sonar's are there, or puts Sonar's back.
@@ -802,48 +844,53 @@ impl App {
 
     /// The channels change while nobody plays them, so that everything of the old ones is given back first.
     fn other_channels(&self, change: fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
-        let _changing = self
-            .changing_channels
-            .try_lock()
-            .map_err(|_| std::io::Error::other("Sound setup is already running"))?;
-        let levels = {
+        let (changing, levels) = {
             let mut sound = lock(&self.sound);
+            if self.stopping.load(SeqCst) {
+                return Err(std::io::Error::other("RustySteel is closing"));
+            }
+            let changing = self.setup(&sound)?;
             let levels = sound.levels();
             sound.stop();
-            levels
+            (changing, levels)
         };
-        let done = change(&self.dir);
-        if done.is_err() {
-            self.apply_sound();
-            return done;
+        let mut done = if self.stopping.load(SeqCst) {
+            Err(io::Error::other("RustySteel is closing"))
+        } else {
+            change(&self.dir)
+        };
+        if done.is_ok() {
+            crate::sound::settle();
+            let sound = self.config().sound;
+            if sound.enabled {
+                let sounds = lock(&self.sound);
+                // Checked under the lock, so that `stop_sound` can only come after the volumes.
+                if !self.stopping.load(SeqCst) && !self.away.load(SeqCst) {
+                    // New channels are switched off, and stand at full volume.
+                    if let Err(e) = sounds.level(sound.master, sound.with_aux) {
+                        log!("volumes of the new channels: {e}");
+                    }
+                    for (channel, volume, muted) in levels {
+                        // One that is not there any more needs none.
+                        let volume = if channel == presets::MIC { volume } else { volume.min(sound.master) };
+                        let _ = sounds.set_volume(channel, volume).and_then(|_| sounds.set_mute(channel, muted));
+                    }
+                }
+            }
+            // Windows still knows programs by the old channels. From here on the app sends them to the new ones.
+            let old = rustysteel_audio::heirs::routes(&self.dir).unwrap_or_else(|e| {
+                log!("programs may have to be put on their channels again: {e}");
+                vec![]
+            });
+            done = self.update(|c| {
+                for (file, channel) in old {
+                    crate::routes::adopt(&mut c.sound.routes, &file, &channel);
+                }
+                Ok(())
+            });
         }
-        crate::sound::settle();
-        let sound = self.config().sound;
-        if sound.enabled {
-            // New channels are switched off, and stand at full volume.
-            let sounds = lock(&self.sound);
-            if let Err(e) = sounds.level(sound.master, sound.with_aux) {
-                log!("volumes of the new channels: {e}");
-            }
-            for (channel, volume, muted) in levels {
-                // One that is not there any more needs none.
-                let volume = if channel == presets::MIC { volume } else { volume.min(sound.master) };
-                let _ = sounds.set_volume(channel, volume).and_then(|_| sounds.set_mute(channel, muted));
-            }
-        }
-        // Windows still knows programs by the old channels. From here on the app sends them to the new ones.
-        let old = rustysteel_audio::heirs::routes(&self.dir).unwrap_or_else(|e| {
-            log!("programs may have to be put on their channels again: {e}");
-            vec![]
-        });
-        self.update(|c| {
-            for (file, channel) in old {
-                crate::routes::adopt(&mut c.sound.routes, &file, &channel);
-            }
-            Ok(())
-        })?;
-        self.apply_sound();
-        Ok(())
+        // Every `apply_sound` was put off until here. This one makes up for them, whatever came of the change.
+        finish_channel_setup(changing, done, || self.apply_sound())
     }
 
     fn test_speakers(&self, channel: Option<u32>) -> std::io::Result<()> {
@@ -1355,6 +1402,14 @@ impl App {
         self.restart_capture_raw();
     }
 
+    /// A restart that the user asked for, from the tray or the window. Only this one
+    /// tries a missing or blocked recorder again, and ends the wait after a crash.
+    pub fn retry_capture_now(&self) {
+        let _cfg = lock(&self.config); // a launch takes both flags or none
+        self.restart_capture();
+        self.retry_capture.store(true, SeqCst);
+    }
+
     fn restart_capture_raw(&self) {
         // Serialize with worker readiness so an old child cannot advertise a
         // ready buffer after a restart (including the tray or profile edits).
@@ -1834,8 +1889,7 @@ impl App {
                     Response::Ok
                 }
                 Request::RestartCapture => {
-                    self.retry_capture.store(true, SeqCst);
-                    self.restart_capture();
+                    self.retry_capture_now();
                     Response::Ok
                 }
                 Request::ScreenPreviewAllowed => Response::ScreenPreviewAllowed {
@@ -2137,21 +2191,51 @@ impl App {
         });
     }
 
+    /// The time to end for the next capture process, and whether the user asked for it. None while nothing is to be captured.
+    /// A restart or retry from here on is not lost: it is meant for the process after this one.
+    fn prepare_launch(&self) -> Option<(Duration, bool)> {
+        let cfg = lock(&self.config);
+        if self.stopping.load(SeqCst) || !self.manual_capture() && !cfg.capture.active() {
+            return None;
+        }
+        let _game = lock(&self.game); // serialize with restarts and worker readiness
+        self.restart_capture.store(false, SeqCst);
+        Some((time_to_stop(&cfg.capture), self.retry_capture.swap(false, SeqCst)))
+    }
+
+    /// A blocked or missing executable cannot claim a manual Start. Expire it
+    /// here too (normally the capture child's Poll expires it), without
+    /// granting a retry or quietly keeping a pending recording alive.
+    fn expire_unclaimed_recording(&self, now: Instant) {
+        let _cfg = lock(&self.config);
+        if lock(&self.screen_record).expire(now) {
+            self.restart_capture_raw();
+        }
+    }
+
     /// Keeps the capture process running while it is enabled. Repeated crashes wait longer each time.
     pub fn supervise_capture(self: Arc<Self>) -> JoinHandle<()> {
         named("capture watch", move || {
             let mut delay = Duration::from_millis(500);
+            let mut blocked = false;
             while !self.stopping.load(SeqCst) {
-                if !self.capture_active() {
+                if blocked && !self.retry_capture.load(SeqCst) {
+                    self.expire_unclaimed_recording(Instant::now());
                     std::thread::sleep(TICK * 4);
                     continue;
                 }
-                self.restart_capture.store(false, SeqCst);
-                self.retry_capture.store(false, SeqCst);
+                let Some((wait, retried)) = self.prepare_launch() else {
+                    std::thread::sleep(TICK * 4);
+                    continue;
+                };
+                if retried {
+                    blocked = false;
+                    delay = Duration::from_millis(500);
+                }
                 let born = Instant::now();
                 let result = self.start("rustysteel-capture.exe").map(|c| {
                     *lock(&self.capture_problem) = None;
-                    self.watch(c)
+                    self.watch(c, wait)
                 });
                 // An interrupted manual session is never restarted; only the
                 // old child explicitly retiring for Start may hand over.
@@ -2177,9 +2261,9 @@ impl App {
                         let (message, pause) = capture_failure(&e);
                         *lock(&self.capture_problem) = Some(message);
                         if pause {
-                            while !self.stopping.load(SeqCst) && !self.retry_capture.load(SeqCst) && self.capture_active() {
-                                std::thread::sleep(TICK * 4);
-                            }
+                            // Do not retry a security block just because a
+                            // config or temporary permission changed.
+                            blocked = true;
                             continue;
                         }
                     }
@@ -2189,7 +2273,7 @@ impl App {
                     delay = Duration::from_millis(500);
                 }
                 let until = Instant::now() + delay;
-                while Instant::now() < until && !self.stopping.load(SeqCst) {
+                while Instant::now() < until && !self.stopping.load(SeqCst) && !self.retry_capture.load(SeqCst) {
                     std::thread::sleep(TICK);
                 }
                 delay = (delay * 2).min(MAX_DELAY);
@@ -2198,7 +2282,8 @@ impl App {
     }
 
     /// Waits for the process to end. True when it ended because it was asked to.
-    fn watch(&self, mut child: Child) -> bool {
+    /// `wait` comes from the settings it was started with, because its clip is as long as those say.
+    fn watch(&self, mut child: Child, mut wait: Duration) -> bool {
         self.capture_pid.store(child.id(), SeqCst);
         log!("capture started, pid {}", child.id());
         let mut asked: Option<Instant> = None;
@@ -2209,13 +2294,11 @@ impl App {
                 Err(_) => return false,
             }
             let stop = self.stopping.load(SeqCst) || self.capture_should_stop(Some(Role::Capture));
-            let mut wait = time_to_stop(&lock(&self.config).capture);
-            if lock(&self.screen_record).active() {
-                // A long video is already on disk, but finalizing its sample
-                // tables and syncing a large file needs a bounded extra wait.
-                wait = wait.max(Duration::from_secs(45));
+            if stop || asked.is_some() {
+                // Kept when the video is done, the process may still have a clip to write.
+                wait = drain_time(wait, lock(&self.screen_record).active());
             }
-            if stop && asked.get_or_insert_with(Instant::now).elapsed() > wait {
+            if (stop || asked.is_some()) && asked.get_or_insert_with(Instant::now).elapsed() > wait {
                 log!("capture did not stop in time");
                 let _ = child.kill();
                 let _ = child.wait();
@@ -2649,6 +2732,127 @@ mod tests {
             *lock(&app.game) = Some("another buffer".into());
             assert!(!app.save_request(false));
         }
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_retry_is_used_by_one_launch_and_other_restarts_grant_none() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-retry-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.capture.enabled = true;
+        cfg.capture.games = true;
+        let wait = time_to_stop(&cfg.capture);
+        let app = App::new(dir.clone(), cfg, None);
+
+        app.restart_capture();
+        assert!(!app.retry_capture.load(SeqCst), "a blocked recorder must stay paused");
+        assert_eq!(app.prepare_launch(), Some((wait, false)));
+        assert!(!app.restart_capture.load(SeqCst));
+
+        app.retry_capture_now();
+        assert!(app.restart_capture.load(SeqCst));
+        assert_eq!(app.prepare_launch(), Some((wait, true)));
+        assert_eq!(app.prepare_launch(), Some((wait, false)));
+
+        // One that comes while the process is being started is for the next launch.
+        app.retry_capture_now();
+        assert!(app.retry_capture.load(SeqCst));
+        assert!(app.capture_should_stop(Some(Role::Capture)));
+
+        // Without anything to capture there is no launch, so nothing is used up.
+        lock(&app.config).capture.enabled = false;
+        assert_eq!(app.prepare_launch(), None);
+        lock(&app.config).capture.enabled = true;
+        assert_eq!(app.prepare_launch(), Some((wait, true)));
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_blocked_recorder_cannot_leave_an_unclaimed_manual_start_pending() {
+        let mut cfg = Config::default();
+        cfg.capture.enabled = false;
+        let app = App::new(
+            std::env::temp_dir().join(format!("rustysteel-blocked-start-{}", std::process::id())),
+            cfg,
+            None,
+        );
+        *lock(&app.capture_problem) = Some("security block".into());
+        app.set_screen_recording(true).unwrap();
+        assert!(app.screen_recording_status().is_some());
+        app.expire_unclaimed_recording(Instant::now() + Duration::from_secs(11));
+        assert!(app.screen_recording_status().is_none());
+        assert!(!app.retry_capture.load(SeqCst));
+        assert_eq!(lock(&app.capture_problem).as_deref(), Some("security block"));
+    }
+
+    #[test]
+    fn the_time_to_end_is_that_of_the_launch_and_never_shrinks() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-drain-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.capture.enabled = true;
+        cfg.capture.games = true;
+        cfg.capture.clip_seconds = 600;
+        let app = App::new(dir.clone(), cfg, None);
+        let (wait, _) = app.prepare_launch().unwrap();
+        lock(&app.config).capture.clip_seconds = 20;
+        assert_eq!(wait, Duration::from_secs(38));
+        assert!(app.prepare_launch().unwrap().0 < wait);
+
+        let short = Duration::from_secs(9);
+        assert_eq!(drain_time(short, false), short);
+        let video = drain_time(short, true);
+        assert_eq!(video, FINALIZE);
+        assert_eq!(drain_time(video, false), FINALIZE); // the video is done, the process is not
+        assert_eq!(drain_time(FINALIZE * 2, true), FINALIZE * 2);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn failed_channel_setup_reapplies_only_after_releasing_exclusion() {
+        let setup = Mutex::new(());
+        let mut refreshed = 0;
+        for done in [Ok(()), Err(io::Error::other("route save failed"))] {
+            let failed = done.is_err();
+            let result = finish_channel_setup(lock(&setup), done, || {
+                assert!(setup.try_lock().is_ok());
+                refreshed += 1;
+            });
+            assert_eq!(result.is_err(), failed);
+        }
+        assert_eq!(refreshed, 2);
+    }
+
+    #[test]
+    fn channel_setup_is_exclusive_and_does_not_start_while_closing() {
+        fn never(_: &Path) -> std::io::Result<()> {
+            panic!("driver work was started")
+        }
+        let dir = std::env::temp_dir().join(format!("rustysteel-setup-{}", std::process::id()));
+        let app = App::new(dir.clone(), Config::default(), None);
+
+        let setup = app.setup(&lock(&app.sound)).unwrap();
+        assert!(app.setup(&lock(&app.sound)).is_err());
+        assert!(app.other_channels(never).is_err());
+        assert!(app.add_channel(presets::AUX).is_err());
+        drop(setup);
+        assert!(app.setup(&lock(&app.sound)).is_ok());
+
+        // A setup that panicked must not keep the sound off for good.
+        let broken = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _setup = app.setup(&lock(&app.sound)).unwrap();
+                    panic!("broken setup");
+                })
+                .join()
+        });
+        assert!(broken.is_err());
+        assert!(app.setup(&lock(&app.sound)).is_ok());
+
+        app.stop();
+        assert!(app.other_channels(never).is_err());
+        assert!(app.add_channel(presets::AUX).is_err());
+        assert!(app.setup(&lock(&app.sound)).is_ok());
         assert!(!dir.exists());
     }
 

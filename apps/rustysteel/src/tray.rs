@@ -651,7 +651,7 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
     };
     match picked {
         OPEN => open(app),
-        RESTART => app.restart_capture(),
+        RESTART => app.retry_capture_now(),
         UPDATE => {
             // Away from the message loop: the whole file is read once more.
             let app = app.clone();
