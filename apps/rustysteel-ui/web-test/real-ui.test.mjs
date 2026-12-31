@@ -172,3 +172,48 @@ test('hiding the microphone page does not deafen an unrelated candidate sample',
   await tick();
   assert.deepEqual(actions(), []);
 });
+
+test('microphone problems show in full as an alert without rewriting unchanged text, and link to Audio settings', async t => {
+  const routes = [];
+  const onGo = e => routes.push(e.detail);
+  addEventListener('go', onGo);
+  t.after(() => removeEventListener('go', onGo));
+
+  const { box, mic } = await microphone(t);
+  const problemRow = box.children.find(c => c.className === 'check-problem');
+  const news = box.children.find(c => c.className === 'dim');
+  assert.equal(news.role, undefined, 'status line must not have a live region role');
+  assert.equal(problemRow.hidden, true);
+  assert.equal(box.children.some(c => c.className === 'check-hint'), false);
+
+  const settingsButton = problemRow.querySelector('button');
+  page.status.source = { own: false };
+  mic.problem = 'Exclusive mode failed (0x8889000A)';
+  runTimers();
+  await tick();
+  const alert = problemRow.querySelector('p');
+  assert.equal(problemRow.hidden, false);
+  assert.equal(!!settingsButton.hidden, false);
+  assert.equal(news.hidden, true);
+  assert.equal(alert.role, 'alert');
+  assert.match(alert.textContent, /Exclusive mode failed/);
+  const writes = alert.writes;
+
+  // Repeated polling with the same problem must not rewrite the alert text.
+  for (let i = 0; i < 3; i++) { runTimers(); await tick(); }
+  assert.equal(alert.writes, writes);
+
+  page.status.source = { own: true };
+  runTimers();
+  await tick();
+  assert.equal(!!settingsButton.hidden, false, 'Audio settings button must stay visible with own channels');
+
+  settingsButton.onclick();
+  assert.deepEqual(routes, [{ page: 'settings', section: 'audio' }]);
+
+  mic.problem = null;
+  runTimers();
+  await tick();
+  assert.equal(problemRow.hidden, true);
+  assert.equal(news.hidden, false);
+});
