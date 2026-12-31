@@ -26,7 +26,7 @@ export function restart() {
   Object.assign(T, {
     config: { general: {}, sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
-    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null, onSave: null,
+    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null, onSave: null, onReset: null, onRename: null, forgets: 0, freshReads: 0,
     requests: [], commands: [], questions: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
     previewResult: null, folderCheck: null, durables: [], responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
@@ -78,7 +78,7 @@ export const slider = options => { const s = fake(); s.out = fake(); T.sliders.p
 export const latest = send => value => send(value);
 export const durable = work => { T.durables.push(work); return work; };
 export const follow = control => control;
-export const square = (name, label, onclick) => make('button', { onclick });
+export const square = (name, label, onclick) => make('button', { ariaLabel: label, onclick });
 export const decibels = v => `${v} dB`;
 export const readable = e => String(e?.message ?? e);
 export const unseen = () => false;
@@ -115,13 +115,14 @@ export const toggle = (label, on, edit) => { T.toggles.push({ label, on, edit })
 // presets.js
 export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 'media'], [5, 'Aux', 'aux'], [2, 'Mic', 'mic']];
 export const channel = number => CHANNELS.find(c => c[0] === number);
-export async function presets(number) {
+export async function presets(number, fresh = false) {
   T.lists.read++;
+  if (fresh) T.freshReads++;
   if (T.listFails > 0) { T.listFails--; throw 'The list could not be read'; }
   return T.lists[number];
 }
-export const forget = () => {}, origin = () => 'My preset', svg = fake, tile = fake;
-export const use = (number, id) => change(c => { c.sound[channel(number)[2]].preset = id; }), copy = async () => {}, fromFile = async () => {}, pick = async () => {}, remove = async () => {}, rename = async () => {}, reset = async () => {}, star = async () => {}, toFile = async () => {};
+export const forget = () => { T.forgets++; }, origin = () => 'My preset', svg = fake, tile = fake;
+export const use = (number, id) => change(c => { c.sound[channel(number)[2]].preset = id; }), copy = async () => {}, fromFile = async () => {}, pick = async () => {}, remove = async () => {}, rename = async p => T.onRename?.(p), reset = async p => T.onReset?.(p), star = async () => {}, toFile = async () => {};
 
 // settings.js, setup.js, fit.js, voice.js, changer.js, meter.js and icons.js
 export const devices = async () => [], importSonar = () => {}, ordered = () => [], prefer = () => {}, sound = () => {};

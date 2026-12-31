@@ -31,6 +31,7 @@ $('tabs').onkeydown = e => {
 };
 export function open(n) {
   page = n;
+  if (n !== held) reload = 0;
   silence();
   for (const t of $('tabs').children) { t.ariaSelected = t.id === `tab${n}`; t.tabIndex = t.id === `tab${n}` ? 0 : -1; }
   $('mixer').hidden = n !== 0;
@@ -102,7 +103,10 @@ onRefresh(() => {
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels().catch(mixerFailed);
   // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
-  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true, coming === id && held === page ? needsRecovery : 0).catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
+  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) {
+    const same = s[key(page)].preset === id && held === page;
+    load(same && reload === 3, true, same && reload === 1 ? edits : 0).catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
+  }
 });
 
 // Mixer
@@ -440,19 +444,29 @@ let trying = false; // the newest load is on its way, so a refresh does not star
 let failed = 0; // how often the load of `coming` has failed in a row
 let held; // the page whose settings are in `data`
 let edits = 0; // counts edits to the shown preset so an older load cannot overwrite them
-let settledEdit = 0; // edit generation of the newest finished save (or loaded preset)
+let settledEdit = 0; // newest finished edit generation (or edits at last load)
 let saving = 0; // save_preset requests currently in flight
-let needsRecovery = 0; // failed edit generation still waiting for a reload, or 0
+let reload = 0; // 0 none, 1 failed save, 2 skipped reload, 3 skipped fresh reload
+const editing = () => saving > 0 || edits !== settledEdit;
+const samePreset = () => held === page && state.config?.sound[key(page)]?.preset === id;
+const catchUp = () => {
+  if (!reload || editing() || !samePreset() || $('sonar').hidden) return;
+  load(reload === 3, false, reload === 1 ? edits : 0).catch(reload === 1 ? () => {} : fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
+};
 /// `again` is a refresh that tries once more, and only it keeps the count of failures.
 /// `recover` is the failed edit generation being reloaded; it is ignored if a newer edit supersedes it.
 async function load(fresh = false, again = false, recover = 0) {
   const number = page, mine = ++loads;
-  const startEdit = edits, startPending = !recover && edits !== settledEdit;
+  const startEdit = edits, startBusy = !recover && editing();
   const gone = () => page !== number || mine !== loads;
   const staleSame = want => held === number && id === want && (
-    recover ? edits !== recover || saving > 0 || !needsRecovery
-      : startPending || edits !== startEdit || edits !== settledEdit || saving > 0
+    recover ? edits !== recover || editing() || reload !== 1
+      : startBusy || edits !== startEdit || editing()
   );
+  const defer = () => {
+    trying = false;
+    if (!recover) { reload = Math.max(reload, fresh ? 3 : 2); catchUp(); }
+  };
   if (fresh) forget();
   if (!again) failed = 0;
   trying = true;
@@ -464,24 +478,26 @@ async function load(fresh = false, again = false, recover = 0) {
     want = state.config.sound[key(number)].preset;
     if (want !== coming) failed = 0;
     coming = want;
+    if (want !== id || number !== held) reload = 0;
+    if (staleSame(want)) return defer();
     all = await presets(number, fresh);
     if (gone()) return;
-    if (staleSame(want)) { trying = false; list = all; return; }
+    if (staleSame(want)) { list = all; return defer(); }
     // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
     if (all.some(p => p.id === want)) r = await ask({ type: 'get_preset', id: want });
   } catch (e) {
     // The error of an older load is not about what is shown now, and the same error is told once.
     if (gone()) return;
+    if (staleSame(want)) return defer();
     trying = false;
-    if (staleSame(want)) return;
     if (!failed++) throw e;
     return;
   }
   if (gone()) return;
+  if (staleSame(want)) { list = all; return defer(); }
   trying = false;
-  if (staleSame(want)) { list = all; return; }
   failed = 0;
-  needsRecovery = 0;
+  reload = 0;
   settledEdit = edits;
   list = all;
   id = want;
@@ -574,11 +590,6 @@ function sheet() {
 const X = f => Math.log(f / 20) / Math.log(1000);
 const Y = g => 0.5 - Math.max(-SCALE, Math.min(SCALE, g)) / SCALE / 2;
 const within = (v, least, most) => Math.max(least, Math.min(most, v));
-const maybeRecover = () => {
-  if (!saving && needsRecovery && needsRecovery === edits && held === page && state.config?.sound[key(page)]?.preset === id) {
-    load(false, false, needsRecovery).catch(() => {});
-  }
-};
 const save = latest(async ([to, value, gen]) => {
   saving++;
   let r;
@@ -588,19 +599,19 @@ const save = latest(async ([to, value, gen]) => {
     fail(tr("sonar.not_changed", "Not changed"))(e);
     if (to === id && held === page && gen === edits) {
       settledEdit = gen;
-      needsRecovery = gen;
+      reload = Math.max(reload, 1);
     }
-    maybeRecover();
+    catchUp();
     return;
   }
   saving--;
-  if (to !== id || held !== page) { maybeRecover(); return; }
+  if (to !== id || held !== page) { catchUp(); return; }
   if (gen === edits) {
     settledEdit = gen;
-    needsRecovery = 0;
+    if (reload === 1) reload = 0;
     if (coming === id) failed = 0;
   } else {
-    maybeRecover();
+    catchUp();
     return;
   }
   ({ curve, changed, original } = r);
@@ -608,18 +619,20 @@ const save = latest(async ([to, value, gen]) => {
   eq.line?.();
   status();
   const p = list.find(p => p.id === to);
-  if (!p) return;
-  p.changed = changed;
-  p.curve = Array.from({ length: 40 }, (_, i) => curve[Math.round(i / 39 * (curve.length - 1))]);
-  const fresh = tile(p);
-  current.tile.replaceWith(fresh);
-  current.tile = fresh;
+  if (p) {
+    p.changed = changed;
+    p.curve = Array.from({ length: 40 }, (_, i) => curve[Math.round(i / 39 * (curve.length - 1))]);
+    const fresh = tile(p);
+    current.tile.replaceWith(fresh);
+    current.tile = fresh;
+  }
+  catchUp();
 });
 // After a switch of the page, the controls of the channel before can stay for a moment. A change there is not saved.
 const edited = () => {
   if (held !== page) return false;
   const gen = ++edits;
-  needsRecovery = 0;
+  if (reload === 1) reload = 0;
   if (coming === id) failed = 0;
   return save([id, structuredClone(data), gen]);
 };
