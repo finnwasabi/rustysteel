@@ -26,7 +26,7 @@ export function restart() {
   Object.assign(T, {
     config: { general: {}, sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
-    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
+    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null, onSave: null,
     requests: [], commands: [], questions: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
     previewResult: null, folderCheck: null, durables: [], responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
@@ -56,6 +56,7 @@ export function ask(request) {
   if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
   if (request.type === 'save_preset') {
     T.saves.push({ id: request.id, data: request.data });
+    if (T.onSave) return T.onSave(request);
     return Promise.resolve({ curve: [0, 0], changed: true, original: request.data });
   }
   return Promise.resolve({});

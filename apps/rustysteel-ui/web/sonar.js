@@ -102,7 +102,7 @@ onRefresh(() => {
   $('offer').querySelector('p').replaceChildren(make('strong', { textContent: title }), ` ${detail}`);
   if (!page) labels().catch(mixerFailed);
   // A game has brought another preset along, and changes must not go to the old one. A preset that could not be loaded is tried a few times.
-  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true).catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
+  else if (!$('sonar').hidden && (coming === undefined ? !trying : coming !== s[key(page)].preset || !trying && failed && failed < TRIES)) load(false, true, coming === id && held === page ? needsRecovery : 0).catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
 });
 
 // Mixer
@@ -439,10 +439,20 @@ let coming; // the preset of the newest load
 let trying = false; // the newest load is on its way, so a refresh does not start it again
 let failed = 0; // how often the load of `coming` has failed in a row
 let held; // the page whose settings are in `data`
+let edits = 0; // counts edits to the shown preset so an older load cannot overwrite them
+let settledEdit = 0; // edit generation of the newest finished save (or loaded preset)
+let saving = 0; // save_preset requests currently in flight
+let needsRecovery = 0; // failed edit generation still waiting for a reload, or 0
 /// `again` is a refresh that tries once more, and only it keeps the count of failures.
-async function load(fresh = false, again = false) {
+/// `recover` is the failed edit generation being reloaded; it is ignored if a newer edit supersedes it.
+async function load(fresh = false, again = false, recover = 0) {
   const number = page, mine = ++loads;
+  const startEdit = edits, startPending = !recover && edits !== settledEdit;
   const gone = () => page !== number || mine !== loads;
+  const staleSame = want => held === number && id === want && (
+    recover ? edits !== recover || saving > 0 || !needsRecovery
+      : startPending || edits !== startEdit || edits !== settledEdit || saving > 0
+  );
   if (fresh) forget();
   if (!again) failed = 0;
   trying = true;
@@ -456,18 +466,23 @@ async function load(fresh = false, again = false) {
     coming = want;
     all = await presets(number, fresh);
     if (gone()) return;
+    if (staleSame(want)) { trying = false; list = all; return; }
     // The settings that are shown stay with their preset until the new ones are here, so a change in between still goes to the right one.
     if (all.some(p => p.id === want)) r = await ask({ type: 'get_preset', id: want });
   } catch (e) {
     // The error of an older load is not about what is shown now, and the same error is told once.
     if (gone()) return;
     trying = false;
+    if (staleSame(want)) return;
     if (!failed++) throw e;
     return;
   }
   if (gone()) return;
   trying = false;
+  if (staleSame(want)) { list = all; return; }
   failed = 0;
+  needsRecovery = 0;
+  settledEdit = edits;
   list = all;
   id = want;
   held = number;
@@ -559,15 +574,35 @@ function sheet() {
 const X = f => Math.log(f / 20) / Math.log(1000);
 const Y = g => 0.5 - Math.max(-SCALE, Math.min(SCALE, g)) / SCALE / 2;
 const within = (v, least, most) => Math.max(least, Math.min(most, v));
-const save = latest(async ([to, value]) => {
+const maybeRecover = () => {
+  if (!saving && needsRecovery && needsRecovery === edits && held === page && state.config?.sound[key(page)]?.preset === id) {
+    load(false, false, needsRecovery).catch(() => {});
+  }
+};
+const save = latest(async ([to, value, gen]) => {
+  saving++;
   let r;
   try { r = await ask({ type: 'save_preset', id: to, data: value }); }
   catch (e) {
+    saving--;
     fail(tr("sonar.not_changed", "Not changed"))(e);
-    if (to === id && held === page) load().catch(() => {});
+    if (to === id && held === page && gen === edits) {
+      settledEdit = gen;
+      needsRecovery = gen;
+    }
+    maybeRecover();
     return;
   }
-  if (to !== id) return;
+  saving--;
+  if (to !== id || held !== page) { maybeRecover(); return; }
+  if (gen === edits) {
+    settledEdit = gen;
+    needsRecovery = 0;
+    if (coming === id) failed = 0;
+  } else {
+    maybeRecover();
+    return;
+  }
   ({ curve, changed, original } = r);
   for (const f of resets) f();
   eq.line?.();
@@ -581,7 +616,13 @@ const save = latest(async ([to, value]) => {
   current.tile = fresh;
 });
 // After a switch of the page, the controls of the channel before can stay for a moment. A change there is not saved.
-const edited = () => held === page && save([id, structuredClone(data)]);
+const edited = () => {
+  if (held !== page) return false;
+  const gen = ++edits;
+  needsRecovery = 0;
+  if (coming === id) failed = 0;
+  return save([id, structuredClone(data), gen]);
+};
 
 let eq = {};
 const TONES = [[tr("sonar.bass", "Bass"), 'bassBoostState'], [tr("sonar.voice", "Voice"), 'voiceClarityState'], [tr("sonar.treble", "Treble"), 'trebleBoostState']];

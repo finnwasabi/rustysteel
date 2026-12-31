@@ -643,3 +643,171 @@ test('a failed preset save reloads the real preset, and invalid EQ numbers do no
   assert.equal(asked('A'), getsBefore + 1, 'failed save_preset did not reload the real preset');
   assert.ok(T.toasts.some(t => t.includes('Not changed')));
 });
+
+test('a delayed recovery read after a failed preset save must not overwrite a newer edit', async () => {
+  await game();
+  // 1. Change Gain and reject that save, delay the recovery read
+  T.requestErrors.save_preset = 'disk full';
+  T.sliders.findLast(s => s.label === 'Gain').oninput(5);
+  await flush();
+  const recovery = last('A');
+  assert.equal(asked('A'), 2);
+  delete T.requestErrors.save_preset;
+
+  // 2. Change Frequency to 2000 Hz and let that save succeed
+  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
+  freq.value = '2000';
+  freq.valueAsNumber = 2000;
+  freq.onchange();
+  await flush();
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 2000);
+
+  // 3. Now the delayed recovery read answers with the old preset (100 Hz)
+  const old = settings('A');
+  recovery.resolve({ data: old, curve: [0, 0], changed: false, original: structuredClone(old) });
+  await flush();
+
+  // 4. Change Gain again: the preset write must still carry 2000 Hz, not 100 Hz
+  T.sliders.findLast(s => s.label === 'Gain').oninput(3);
+  await flush();
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 2000, 'delayed recovery overwrote the 2000 Hz edit');
+  assert.equal(T.saves.at(-1).data.generalGain, 3);
+});
+
+test('a newer failed write supersedes an earlier recovery and still recovers the real saved preset', async () => {
+  await game();
+  T.requestErrors.save_preset = 'disk full';
+  T.sliders.findLast(s => s.label === 'Gain').oninput(5);
+  await flush();
+  const recovery1 = last('A');
+  assert.equal(asked('A'), 2);
+
+  // Second edit also fails while recovery1 is still in flight
+  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
+  freq.value = '2000';
+  freq.valueAsNumber = 2000;
+  freq.onchange();
+  await flush();
+  const recovery2 = last('A');
+  assert.equal(asked('A'), 3);
+  delete T.requestErrors.save_preset;
+
+  // Stale recovery1 arrives first with a wrong marker, then recovery2 arrives with the real saved state
+  const wrong = settings('stale-1');
+  recovery1.resolve({ data: wrong, curve: [0, 0], changed: false, original: structuredClone(wrong) });
+  await flush();
+  const real = settings('real-saved');
+  real.parametricEQ.filter1.frequency = 100;
+  recovery2.resolve({ data: real, curve: [0, 0], changed: false, original: structuredClone(real) });
+  await flush();
+
+  assert.equal(await edit(2), 'A with the settings of real-saved');
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 100);
+});
+
+test('recovery stops after TRIES when unreachable, and a newer edit during refresh retry or presets event is never clobbered', async () => {
+  await game();
+  // Fail a save and let recovery fail repeatedly while backend stays unreachable
+  T.requestErrors.save_preset = 'offline';
+  T.sliders.findLast(s => s.label === 'Gain').oninput(5);
+  await flush();
+  for (let i = 0; i < 6; i++) {
+    last('A').reject('offline');
+    await flush();
+    await refresh();
+  }
+  assert.equal(asked('A'), 1 + TRIES, 'unreachable recovery must stop after TRIES');
+  delete T.requestErrors.save_preset;
+
+  // A new edit fails once, recovery fails once, then refresh starts a retry; while that retry is in flight, a newer edit succeeds
+  T.requestErrors.save_preset = 'busy';
+  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
+  await flush();
+  last('A').reject('busy');
+  await flush();
+  await refresh(); // starts retry get_preset
+  const retryRead = last('A');
+  delete T.requestErrors.save_preset;
+
+  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
+  freq.value = '3000';
+  freq.valueAsNumber = 3000;
+  freq.onchange();
+  await flush();
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 3000);
+
+  // Delayed retry answers with old 100 Hz data: must be discarded
+  const old = settings('old-retry');
+  retryRead.resolve({ data: old, curve: [0, 0], changed: false, original: structuredClone(old) });
+  await flush();
+
+  // Also test a presets event firing while a save is still in flight
+  let finishSave;
+  T.onSave = () => new Promise(resolve => { finishSave = () => resolve({ curve: [0, 0], changed: true, original: settings('A') }); });
+  T.sliders.findLast(s => s.label === 'Gain').oninput(6);
+  await flush();
+  const getsBeforeEvent = asked('A');
+  dispatchEvent(new Event('presets'));
+  await flush();
+  assert.equal(asked('A'), getsBeforeEvent, 'presets event must not read stale preset while save is in flight');
+  finishSave();
+  T.onSave = null;
+  await flush();
+
+  // Also test an in-flight presets reload that started before an edit and answers late
+  dispatchEvent(new Event('presets'));
+  await flush();
+  const lateEventRead = last('A');
+  T.sliders.findLast(s => s.label === 'Gain').oninput(7);
+  await flush();
+  lateEventRead.resolve({ data: old, curve: [0, 0], changed: false, original: structuredClone(old) });
+  await flush();
+
+  T.sliders.findLast(s => s.label === 'Gain').oninput(8);
+  await flush();
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 3000, 'late retry or presets reload overwrote the 3000 Hz edit');
+  assert.equal(T.saves.at(-1).data.generalGain, 8);
+});
+
+test('a failed save on preset A while switching to preset B does not disturb B', async () => {
+  const sonar = await game();
+  await choose(sonar, 'B');
+  assert.equal(asked('B'), 1);
+  T.requestErrors.save_preset = 'disk full';
+  T.sliders.findLast(s => s.label === 'Gain').oninput(5);
+  await flush();
+  delete T.requestErrors.save_preset;
+  assert.equal(asked('A'), 1, 'failed save on A must not recover A after switching to B');
+  assert.equal(asked('B'), 1, 'failed save on A must not restart B load');
+  answer('B');
+  await flush();
+  assert.equal(await edit(3), 'B with the settings of B');
+});
+
+test('out-of-order concurrent saves where the newer fails first and the older finishes second still recover', async () => {
+  await game();
+  const saves = [];
+  T.onSave = () => new Promise((resolve, reject) => saves.push({ resolve, reject }));
+  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
+  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
+  freq.value = '4000';
+  freq.valueAsNumber = 4000;
+  freq.onchange();
+  await flush();
+  assert.equal(saves.length, 2);
+
+  // Newer save fails first while older save is still in flight
+  saves[1].reject('disk full');
+  await flush();
+  assert.equal(asked('A'), 1, 'must wait until in-flight save finishes before recovering');
+
+  // Older save finishes (either succeeds or fails) -> now recovery must run
+  saves[0].reject('also failed');
+  T.onSave = null;
+  await flush();
+  assert.equal(asked('A'), 2, 'recovery did not start after all in-flight saves settled');
+  const saved = settings('recovered');
+  last('A').resolve({ data: saved, curve: [0, 0], changed: false, original: structuredClone(saved) });
+  await flush();
+  assert.equal(await edit(1), 'A with the settings of recovered');
+});
