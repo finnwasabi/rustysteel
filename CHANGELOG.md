@@ -8,6 +8,15 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Microphone errors on the Mic page are now shown in full with a button to open Audio settings, instead of being cut off.
 - The microphone boost readout in the mixer stays on one line at the smallest window size.
 
+## [0.13.13] - 2026-12-31
+
+### Changed
+- Simplified the Moments Capture menu around a single Record Screen / Stop & Save action. Remove the temporary desktop buffer button; automatic game/desktop clips and the Save Clip shortcut remain available.
+- Show a single local thumbnail for the selected display automatically on menu open or screen selection. No preview polling, disk image files, or previews during full video recording; clear obsolete results when the source changes or the menu closes.
+
+### Fixed
+- Correct the active recording panel's background, visual hierarchy, and redundant recording labels. Keep the recording and saving states clear in dark and light themes and on small windows.
+
 ## [0.13.12] - 2026-12-31
 
 ### Fixed

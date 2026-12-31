@@ -1,10 +1,9 @@
 import { t as tr } from './i18n.js';
-import { invoke, make, redraw, state, unseen } from './ui.js';
+import { invoke, make, state, unseen } from './ui.js';
 import { masterRecordingEnabled } from './recording.js';
-import { screenName, setCaptureDevice } from './capture-devices.js';
 
 const MAX_MONITORS = 16, MAX_BYTES = 240 * 240 * 4 + 54;
-let nextToken = Date.now() * 1000, inFlight = false;
+let nextToken = Date.now() * 1000, previous = Promise.resolve();
 export function decodeMonitorPreviews(raw, count) {
   if (!Number.isInteger(count) || count < 1 || count > MAX_MONITORS) throw Error('Invalid monitor count');
   const data = new Uint8Array(raw), view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -28,73 +27,58 @@ export function decodeMonitorPreviews(raw, count) {
   return frames;
 }
 
-// The normal device dropdown never snapshots anything. Only this explicit, local request does.
-export function monitorPreview(screens, selected, close, registerDispose = () => {}) {
-  const list = screens?.filter(([id]) => !!id).filter(([id], i, all) => all.findIndex(([other]) => other === id) === i).slice(0, MAX_MONITORS) ?? [];
-  const allowed = () => {
-    const phase = state.status?.screen_recording?.phase;
-    return !!state.config && phase !== 'saving' &&
-      masterRecordingEnabled(state.config.capture, state.status?.manual_desktop_capture || phase === 'recording');
-  };
-  const label = tr('monitor-preview.show', 'Preview screens');
-  const hideLabel = tr('monitor-preview.hide', 'Hide previews');
-  const privacy = make('p', { className: 'dim', textContent: tr('monitor-preview.privacy', 'One still of the visible content on each screen, only when requested. These stills are not saved separately. Visible previews may appear in an ongoing screen recording.') });
-  const message = make('p', { role: 'status', className: 'dim', hidden: true });
-  const cards = make('div', { className: 'monitor-preview-grid', hidden: true });
-  let epoch = 0, pending = 0, showing = false, urls = [], owner, lifetime;
+
+// Only the actual selected monitor (or Windows' current primary) gets one local still.
+// Never substitute a different monitor for an explicitly selected disconnected one.
+export function selectedMonitor(screens, selected) {
+  return (screens ?? []).find(([id, , , primary]) => id && (selected ? id === selected : primary));
+}
+export function monitorPreview(screens, selected, owner, registerDispose = () => {}) {
+  const monitor = selectedMonitor(screens, selected);
+  const allowed = () => !!state.config && !state.status?.screen_recording &&
+    masterRecordingEnabled(state.config.capture, state.status?.manual_desktop_capture);
+  const picture = make('div', { className: 'monitor-preview-picture' });
+  const message = make('span', { className: 'monitor-preview-caption', role: 'status', textContent: tr('monitor-preview.selected_loading', 'Loading preview…') });
+  const panel = make('div', { className: 'monitor-preview', hidden: !allowed() || !monitor }, picture, message);
+  let disposed = false, pending = 0, url;
+  const lifetime = new AbortController(), options = { signal: lifetime.signal };
   const clear = () => {
-    ++epoch; showing = false;
-    lifetime?.abort(); lifetime = undefined;
-    if (pending) { invoke('cancel_monitor_previews', { token: pending }).catch(() => {}); pending = 0; }
-    cards.replaceChildren(); cards.hidden = true;
-    for (const url of urls) URL.revokeObjectURL(url);
-    urls = [];
-    message.hidden = true; privacy.hidden = false;
-    button.textContent = label;
-    button.ariaExpanded = 'false';
+    if (disposed) return;
+    disposed = true; lifetime.abort();
+    if (pending) invoke('cancel_monitor_previews', { token: pending }).catch(() => {});
+    pending = 0;
+    picture.replaceChildren();
+    if (url) { URL.revokeObjectURL(url); url = undefined; }
+    panel.hidden = true;
   };
-  const button = make('button', { className: 'monitor-preview-toggle', textContent: label, type: 'button', ariaExpanded: 'false', disabled: !allowed() || !list.length,
-    onclick: async () => {
-      if (showing) { clear(); return; }
-      if (!allowed() || !list.length || inFlight || unseen()) return;
-      const pop = button.closest('[popover]');
-      if (!pop?.matches(':popover-open')) return;
-      owner = pop;
-      // Native hide/minimize may leave a WebView popover open. Dispose sensitive
-      // images and pending work on either lifecycle event, not just popover close.
-      lifetime = new AbortController();
-      const options = { signal: lifetime.signal };
-      owner.addEventListener('toggle', e => { if (e.newState === 'closed') clear(); }, options);
-      addEventListener('away', e => { if (e.detail) clear(); }, options);
-      addEventListener('blur', clear, options);
-      addEventListener('monitor-preview-clear', clear, options);
-      document.addEventListener('visibilitychange', () => { if (document.hidden) clear(); }, options);
-      const request = ++epoch, token = ++nextToken;
-      pending = token; inFlight = true;
-      showing = true; button.textContent = hideLabel; button.ariaExpanded = 'true';
-      message.hidden = false; privacy.hidden = true; message.textContent = tr('monitor-preview.loading', 'Taking one local snapshot per screen…');
-      try {
-        const result = decodeMonitorPreviews(await invoke('monitor_previews', { ids: list.map(([id]) => id), token }), list.length);
-        if (request !== epoch || !owner.matches(':popover-open') || !allowed() || unseen()) { if (request === epoch) clear(); return; }
-        const built = list.map(([id, w, h, primary], i) => {
-          const frame = result[i];
-          const name = screenName(id), chosen = selected ? id === selected : primary;
-          const image = frame ? make('img', { alt: '', src: URL.createObjectURL(new Blob([frame], { type: 'image/bmp' })) }) : make('span', { className: 'monitor-preview-unavailable', textContent: tr('monitor-preview.unavailable', 'Preview unavailable') });
-          if (frame) urls.push(image.src);
-          return make('button', { type: 'button', className: 'monitor-preview-card', ariaPressed: String(chosen), onclick: () => chosen || setCaptureDevice('screen', id, close) },
-            make('span', { className: 'monitor-preview-picture' }, image),
-            make('b', { textContent: name + (primary ? tr('capture-devices.main_indicator', ' (main)') : '') }),
-            make('span', { className: 'dim', textContent: `${w} × ${h}` }));
-        });
-        redraw(cards, ...built); cards.hidden = false;
-        message.textContent = tr('monitor-preview.static', 'Still images only. Cleared when you close this menu.');
-      } catch (_) {
-        if (request !== epoch) return;
-        if (!owner.matches(':popover-open') || !allowed() || unseen()) { clear(); return; }
-        message.textContent = tr('monitor-preview.failed', 'Screen previews are unavailable. You can still choose a screen above.');
-      } finally { inFlight = false; if (pending === token) pending = 0; }
-    } });
   registerDispose(clear);
-  return make('div', { className: 'monitor-previews' }, button,
-    privacy, message, cards);
+  if (panel.hidden) return panel;
+
+  const visible = () => !disposed && owner?.matches(':popover-open') && allowed() && !unseen();
+  owner.addEventListener('beforetoggle', e => { if (e.newState === 'closed') clear(); }, options);
+  addEventListener('away', e => { if (e.detail) clear(); }, options);
+  addEventListener('blur', clear, options);
+  addEventListener('monitor-preview-clear', clear, options);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clear(); }, options);
+  // Serialize with a cancelling request from the previous selection/open. An
+  // obsolete queued request checks the menu's lifetime before any native call.
+  previous = previous.catch(() => {}).then(async () => {
+    if (!visible()) { clear(); return; }
+    const token = ++nextToken;
+    pending = token;
+    try {
+      const [frame] = decodeMonitorPreviews(await invoke('monitor_previews', { ids: [monitor[0]], token }), 1);
+      if (!visible()) { clear(); return; }
+      if (!frame) throw Error('Unavailable');
+      url = URL.createObjectURL(new Blob([frame], { type: 'image/bmp' }));
+      picture.replaceChildren(make('img', { alt: '', src: url }));
+      message.textContent = tr('monitor-preview.selected_static', 'Preview only · not saved');
+    } catch (_) {
+      if (!visible()) { clear(); return; }
+      picture.replaceChildren();
+      picture.hidden = true;
+      message.textContent = tr('monitor-preview.unavailable', 'Preview unavailable');
+    } finally { if (pending === token) pending = 0; }
+  });
+  return panel;
 }
