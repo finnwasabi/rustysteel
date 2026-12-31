@@ -54,6 +54,8 @@ struct Knock {
     before: [[f32; FREQS]; 2],
     treble: [f32; 3],
     left: usize,
+    /// Most power of the voice range while the knock passes through the window
+    start: f32,
     /// Power of the lower voice range, smoothed, and its slowly rising minimum
     voice: f32,
     pause: f32,
@@ -214,6 +216,7 @@ impl Knock {
             before: [[1e-6; FREQS]; 2],
             treble: [1e-6; 3],
             left: 0,
+            start: 0.0,
             voice: 0.0,
             pause: 1.0,
         }
@@ -230,8 +233,16 @@ impl Knock {
         if treble > 10.0 * self.treble[0] && treble > share * bass && treble > 1e-3 {
             if self.left == 0 {
                 self.allowed = self.before[0];
+                self.start = 0.0;
             }
             self.left = 24; // 64 ms
+        }
+        if self.left > 20 {
+            self.start = self.start.max(bass);
+        } else if self.left > 0 && bass > self.start {
+            // After a key the voice range goes down, after a "p", "t" or "s" the vowel comes. Holding that back would
+            // swallow the start of the word.
+            self.left = 0;
         }
         self.before = [self.before[1], self.allowed];
         self.treble.rotate_left(1);
@@ -327,5 +338,26 @@ mod tests {
         assert!(knock > 15.0, "the knock went down by only {knock} dB");
         let vowel = part(&x, 96_000, 24_000) - part(&y, 96_000, 24_000);
         assert!(vowel.abs() < 0.5, "the vowel lost {vowel} dB");
+    }
+
+    /// A "p" or a "t": a click, and 15 ms later a vowel that comes up within 5 ms
+    #[test]
+    fn the_vowel_after_a_click_stays() {
+        let mut x = noise(48_000 * 2, 0.0005);
+        for (i, v) in noise(96, 0.3).iter().enumerate() {
+            x[48_000 + i][0] += v[0];
+        }
+        let start = 48_000 + 720;
+        for i in 0..24_000 {
+            let t = i as f32 / 48_000.0;
+            let v: f32 = (1..20).map(|h| (std::f32::consts::TAU * 150.0 * h as f32 * t).sin() / h as f32).sum();
+            x[start + i][0] += v * 0.05 * (t * 200.0).min(1.0);
+        }
+        let (with, without) = (run(&x, 0.0, 1.0), run(&x, 0.0, 0.0));
+        let part = |v: &[[f32; 1]], from: usize| level(&v[from..from + 960]);
+        let click = part(&without, 48_000) - part(&with, 48_000);
+        let lost = part(&without, start) - part(&with, start);
+        println!("click {click:.1} dB, start of the vowel {lost:.1} dB");
+        assert!(lost < 1.0, "the start of the vowel lost {lost} dB");
     }
 }
