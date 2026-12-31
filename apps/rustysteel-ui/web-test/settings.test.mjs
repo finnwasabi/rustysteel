@@ -100,6 +100,8 @@ test('device and screen failures stay local; updates and General remain availabl
   assert.equal(current(), 'Updates & Help');
   assert.ok(rows().includes('New versions'));
   assert.ok(rows().includes('RustySteel 0.13.5'));
+  assert.ok(rows().includes('Developed by'));
+  assert.ok(walk(panel()).some(n => n.textContent === 'Finn (@finnwasabi). Thanks to everyone who contributes.'));
   const refetch = walk(panel()).find(n => n.ariaLabel === 'Check for a newer version');
   assert.ok(find('Install'));
   assert.ok(refetch);
@@ -235,6 +237,8 @@ test('Vietnamese first-run Welcome preselects the detected language and saves it
     await settings.show('audio');
     assert.ok(T.nodes.some(n => n.textContent === 'Thiết bị phát'));
     await settings.show('updates');
+    assert.ok(rows().includes('Phát triển bởi'));
+    assert.ok(walk(panel()).some(n => n.textContent === 'Finn (@finnwasabi). Cảm ơn mọi người đã đóng góp cho dự án.'));
     assert.ok(T.buttons.some(b => b.ariaLabel === 'Kiểm tra bản cập nhật mới hơn'));
     const before = structuredClone(state.config);
     let reloaded = 0;

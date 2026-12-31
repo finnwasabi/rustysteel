@@ -11,7 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - An accessible refresh button beside Install in Settings > Updates & Help, so you can check for a newer version without installing the update already downloaded.
 
 ### Changed
-- Settings is organised into General, Audio, Capture, Shortcuts, and Updates & Help, with remembered navigation and independent device loading. Existing capture and audio preferences stay in place.
+- Settings is organised into General, Audio, Capture, Shortcuts, and Updates & Help, with remembered navigation and independent device loading. Existing capture and audio preferences stay in place. The About section credits the maintainer and contributors.
 - Game presets now switch as soon as you bring a game to the front. Thanks to [kspinfps](https://github.com/kspinfps) for this improvement.
 
 ### Fixed
