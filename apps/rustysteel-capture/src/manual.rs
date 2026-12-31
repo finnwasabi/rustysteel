@@ -713,7 +713,7 @@ pub fn run(
     }];
     let mut sounds = vec![];
     for ((name, ring), enc) in tracks.sound.iter().zip(encoders) {
-        sounds.push(Sound::new(heads.len(), *name, ring.clone(), enc, origin));
+        sounds.push(Sound::new(heads.len(), name, ring.clone(), enc, origin));
         heads.push(NewTrack {
             kind: Kind::Sound,
             scale: RATE as u32,
@@ -936,7 +936,7 @@ mod tests {
                         data: frames[vid].clone().into(),
                         time: v,
                         duration: SECOND / 25,
-                        key: vid % 25 == 0,
+                        key: vid.is_multiple_of(25),
                     });
                     vid += 1;
                 }
@@ -993,8 +993,10 @@ mod tests {
         assert!(!audio.stdout.is_empty());
         let peak = audio
             .stdout
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b).unsigned_abs())
             .max()
             .unwrap();
         assert!(peak < 100, "unexpected pre-/post-recording audio peak {peak}");

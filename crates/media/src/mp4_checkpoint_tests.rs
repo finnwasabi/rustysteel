@@ -70,7 +70,7 @@ impl Take {
     fn record(&mut self, count: usize) {
         for _ in 0..count {
             let i = self.seen[0].len();
-            self.write(0, 100 + i % 37, 1500, i % 30 == 0);
+            self.write(0, 100 + i % 37, 1500, i.is_multiple_of(30));
             self.write(1, 9 + i % 5, 1024, true);
         }
     }
@@ -79,7 +79,7 @@ impl Take {
     fn record_varied(&mut self, count: usize) {
         for _ in 0..count {
             let i = self.seen[0].len();
-            self.write(0, 1 + i * 37 % 211, 1000 + (i * 13 % 701) as u32, i % 25 == 0);
+            self.write(0, 1 + i * 37 % 211, 1000 + (i * 13 % 701) as u32, i.is_multiple_of(25));
             self.write(1, 1 + i * 17 % 53, 900 + (i % 200) as u32, true);
         }
     }
