@@ -87,7 +87,9 @@ impl Control {
         }
         let deadline = now.saturating_add(TAIL.as_millis() as i64 * (clock::SECOND / 1000));
         let _ = self.drain.set(Drain {
-            cutoff: cutoff.min(deadline),
+            // Even a future timestamp from the encoder must not authorize new
+            // sound after natural game end. Only the already-safe tail is read.
+            cutoff: cutoff.min(now),
             deadline,
         });
     }
@@ -854,7 +856,7 @@ mod tests {
         let c = Control::default();
         c.drain(now + 4 * clock::SECOND, now);
         let d = c.draining().unwrap();
-        assert_eq!((d.cutoff, d.due()), (now + ms(350), now + ms(350)));
+        assert_eq!((d.cutoff, d.due()), (now, now + ms(200)));
     }
 
     #[test]
@@ -949,10 +951,9 @@ mod tests {
         let cutoff = now + clock::SECOND * 3 / 10;
         control.drain(cutoff, now);
         run("Test", &Mutex::new(Source::Process(1)), &ring, &control, |_| panic!("nothing is opened"));
-        // Without a reader it does not wait, and the track is silent up to the cutoff.
-        let end = ring.lock().unwrap().end().unwrap();
-        assert!((cutoff - LENGTH..=cutoff + LENGTH).contains(&end));
-        assert!(heard(&ring).iter().all(|s| *s == [0; 2]));
+        // The reader did not exist before the cutoff, and a future requested
+        // timestamp cannot authorize samples after the natural end.
+        assert!(ring.lock().unwrap().end().is_none());
     }
 
     #[test]
@@ -971,7 +972,11 @@ mod tests {
                 Ok(None)
             });
             assert_eq!(opened, 1);
-            assert_eq!(ring.lock().unwrap().end().is_none(), hard);
+            if hard {
+                assert!(ring.lock().unwrap().end().is_none());
+            } else {
+                assert!(heard(&ring).iter().all(|s| *s == [0; 2]));
+            }
         }
     }
 
