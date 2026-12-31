@@ -44,7 +44,14 @@ addEventListener('dragover', e => { if (!ours(e)) return; e.preventDefault(); e.
 addEventListener('dragleave', e => { if (!e.relatedTarget) page.classList.remove('over'); });
 addEventListener('drop', e => { page.classList.remove('over'); if (!ours(e)) return; e.preventDefault(); e.stopImmediatePropagation(); drop([...e.dataTransfer.files]); }, true);
 
-const play = (id, quiet = false) => ask({ type: 'play_sound', id, quiet }).then(() => { stoppable = true; if (!page.hidden) paint(); return look(); }, fail(tr("board.sound_not_played", "Sound not played")));
+let sending = [];
+const play = (id, quiet = false) => {
+  const sent = ask({ type: 'play_sound', id, quiet });
+  const wait = sent.then(() => {}, () => {});
+  sending.push(wait);
+  wait.finally(() => { sending = sending.filter(p => p !== wait); });
+  return sent.then(() => { stoppable = true; if (!page.hidden) paint(); return look(); }, fail(tr("board.sound_not_played", "Sound not played")));
+};
 
 function options(anchor, id) {
   const n = sound(id);
@@ -63,7 +70,13 @@ function options(anchor, id) {
 async function remove(id) {
   const at = board().sounds.findIndex(n => n.id === id), n = board().sounds[at];
   if (!n) return;
-  if (playing.some(p => p[0] === id)) await play(id);
+  // playing can be old or a click can still be on its way, so ask again before a second play_sound.
+  if (stoppable || sending.length) {
+    while (sending.length) await Promise.allSettled(sending);
+    const heard = await ask({ type: 'board' }).then(r => r.playing, () => null);
+    if (!heard) await ask({ type: 'stop_sounds' }).then(look, e => { fail(tr("board.sounds_not_stopped", "Sounds not stopped"))(e); return look(); });
+    else if (heard.some(p => p[0] === id)) await play(id);
+  }
   if (await change(c => { c.board.sounds = c.board.sounds.filter(n => n.id !== id); }) === false) return;
   toast(tr("board.value_removed", "{name} removed", { name: n.name }), '', false, [tr("board.undo", "Undo"), () => change(c => { if (!c.board.sounds.some(o => o.id === id)) c.board.sounds.splice(at, 0, { ...n, key: owner(c, n.key) ? '' : n.key }); })]);
 }
@@ -120,7 +133,7 @@ function draw() {
   filled = now;
   const focus = document.activeElement, was = [...pads].find(p => p[1].contains(focus)), at = was && [...was[1].children].indexOf(focus);
   const all = board().sounds, extra = square('menu', tr("board.soundboard_menu", "Soundboard menu"), () => menu(extra, [[tr("board.settings", "Settings"), 'settings', setup]]));
-  const head = make('div', { className: 'head' }, make('h1', { textContent: tr("board.soundboard", "Soundboard") }), news, all.length > 0 && halt, make('button', { icon: 'plus', className: 'main', onclick: pick }, tr("board.add_sounds", "Add sounds")), extra);
+  const head = make('div', { className: 'head' }, make('h1', { textContent: tr("board.soundboard", "Soundboard") }), news, halt, make('button', { icon: 'plus', className: 'main', onclick: pick }, tr("board.add_sounds", "Add sounds")), extra);
   if (!all.length) {
     pads.clear();
     redraw(page, head, empty('board', tr("board.put_your_sounds_here", "Put your sounds here"), tr("board.drop_files_on_this_page_or_choose_them_a_click_or_a_key_then_plays_the", "Drop files on this page, or choose them. A click or a key then plays them into your microphone, and your friends hear them."),
@@ -145,6 +158,7 @@ function paint() {
     box.style.setProperty('--at', now.get(id) ?? 0);
   }
   halt.disabled = !stoppable;
+  halt.hidden = !board().sounds.length && !stoppable;
   news.textContent = !state.status?.sound ? tr("board.switch_the_channels_on_in_audio_so_that_others_hear_this", "Switch the channels on in Audio, so that others hear this")
     : used === true ? tr("board.your_microphone_is_in_use_others_hear_this", "Your microphone is in use, others hear this")
     : used === false ? tr("board.no_program_records_your_microphone_now_so_only_you_hear_this", "No program records your microphone now, so only you hear this")

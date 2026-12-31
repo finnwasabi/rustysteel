@@ -453,3 +453,261 @@ test('removing an already-gone sound does not throw', async () => {
   removeBtn.onclick();
   await tick();
 });
+
+const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+const clickRemove = () => {
+  pad0().children[1].onclick();
+  const pop = document.body.children.at(-1);
+  pop.querySelectorAll('button').find(b => b.className.includes('bad')).onclick();
+};
+const inOrder = steps => {
+  mock.askHandler = async req => {
+    const step = steps.shift();
+    assert.ok(step, `no answer left for ${req.type}`);
+    assert.equal(req.type, step.type, `expected ${step.type}, got ${req.type}`);
+    if (step.id) assert.equal(req.id, step.id);
+    if (step.error) throw step.error;
+    if (step.wait) return step.wait(req);
+    return step.reply ?? {};
+  };
+};
+
+test('last sound, play, failed poll, then remove sends stop and keeps Stop until idle', async () => {
+  await openIdle();
+  const steps = [];
+  inOrder(steps);
+
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', reply: { playing: [['s1', 0.2]], used: true } });
+  pad0().children[0].onclick();
+  await settle();
+  assert.equal(haltEl().disabled, false);
+  assert.equal(newsEl().textContent, TEXT_USED);
+
+  steps.push({ type: 'board', error: 'status failed' });
+  lastTimer().f();
+  await settle();
+  assert.equal(haltEl().disabled, false);
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.notEqual(newsEl().textContent, TEXT_USED);
+  assert.notEqual(newsEl().textContent, TEXT_UNUSED);
+
+  steps.push({ type: 'board', error: 'status failed' });
+  steps.push({ type: 'stop_sounds', reply: {} });
+  steps.push({ type: 'board', error: 'status failed' });
+  clickRemove();
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 1, 'remove must not call play_sound when status is unknown');
+  assert.ok(mock.requests.some(r => r.type === 'stop_sounds'), 'remove must send stop_sounds when the retry poll fails');
+  assert.equal(mock.config.board.sounds.length, 0);
+  assert.equal(haltEl().hidden, false, 'Stop must stay while the list is empty and playback may remain');
+  assert.equal(haltEl().disabled, false);
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.equal(steps.length, 0);
+  assert.ok(lastTimer(), 'polling must continue after the removal');
+
+  steps.push({ type: 'board', reply: { playing: [], used: false } });
+  lastTimer().f();
+  await settle();
+  assert.equal(haltEl().hidden, true, 'Stop leaves when a good answer says nothing plays and the list is empty');
+  assert.equal(newsEl().textContent, TEXT_UNUSED);
+});
+
+test('last sound remove after a failed poll still removes when stop_sounds is refused', async () => {
+  await openIdle();
+  const steps = [];
+  inOrder(steps);
+
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', reply: { playing: [['s1', 0.3]], used: true } });
+  pad0().children[0].onclick();
+  await settle();
+
+  steps.push({ type: 'board', error: 'status failed' });
+  lastTimer().f();
+  await settle();
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+
+  steps.push({ type: 'board', error: 'status failed' });
+  steps.push({ type: 'stop_sounds', error: 'cannot stop' });
+  steps.push({ type: 'board', error: 'status failed' });
+  clickRemove();
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 1);
+  assert.ok(mock.requests.some(r => r.type === 'stop_sounds'));
+  assert.equal(mock.config.board.sounds.length, 0, 'the sound is still removed when stopping is refused');
+  assert.equal(haltEl().hidden, false, 'Stop stays until a good answer says nothing plays');
+  assert.equal(haltEl().disabled, false);
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.equal(steps.length, 0);
+
+  steps.push({ type: 'board', reply: { playing: [], used: false } });
+  lastTimer().f();
+  await settle();
+  assert.equal(haltEl().hidden, true);
+  assert.equal(newsEl().textContent, TEXT_UNUSED);
+});
+
+test('last sound that already ended is not started again when removed after a failed poll', async () => {
+  await openIdle();
+  const steps = [];
+  inOrder(steps);
+
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', reply: { playing: [['s1', 0.4]], used: true } });
+  pad0().children[0].onclick();
+  await settle();
+
+  steps.push({ type: 'board', error: 'status failed' });
+  lastTimer().f();
+  await settle();
+  assert.equal(haltEl().disabled, false);
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+
+  let answerRetry;
+  steps.push({ type: 'board', wait: () => new Promise(r => { answerRetry = r; }) });
+  clickRemove();
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 1, 'must not start a sound that may already have ended');
+  assert.equal(mock.config.board.sounds.length, 1, 'removal waits for the retry status answer');
+  assert.equal(haltEl().hidden, false);
+  assert.equal(haltEl().disabled, false);
+  answerRetry({ playing: [], used: false });
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 1);
+  assert.equal(mock.requests.some(r => r.type === 'stop_sounds'), false);
+  assert.equal(mock.config.board.sounds.length, 0);
+  assert.equal(haltEl().hidden, false, 'Stop stays until a later good poll says nothing plays');
+  assert.ok(lastTimer(), 'polling must continue after the retry');
+  steps.push({ type: 'board', reply: { playing: [], used: false } });
+  lastTimer().f();
+  await settle();
+  assert.equal(haltEl().hidden, true, 'nothing is playing, so Stop leaves with the empty list');
+  assert.equal(newsEl().textContent, TEXT_UNUSED);
+  assert.equal(steps.length, 0);
+});
+
+test('a sound started and removed before the first answer is stopped without play_sound', async () => {
+  await openIdle();
+  const steps = [];
+  inOrder(steps);
+
+  let answerPlayLook;
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', wait: () => new Promise(r => { answerPlayLook = r; }) });
+  pad0().children[0].onclick();
+  await settle();
+  assert.equal(haltEl().disabled, false);
+  assert.equal(haltEl().hidden, false);
+
+  steps.push({ type: 'board', reply: { playing: [['s1', 0.1]], used: true } });
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', reply: { playing: [], used: false } });
+  clickRemove();
+  await settle();
+  answerPlayLook({ playing: [], used: false });
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 2, 'remove must stop the sound that may still be playing');
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound')[1].id, 's1');
+  assert.equal(mock.config.board.sounds.length, 0);
+  assert.equal(haltEl().hidden, true);
+  assert.equal(steps.length, 0);
+});
+
+test('remove decides on its own board answer when a newer look overtook it', async () => {
+  await openIdle();
+  const steps = [];
+  inOrder(steps);
+
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', reply: { playing: [['s1', 0.2]], used: true } });
+  pad0().children[0].onclick();
+  await settle();
+
+  steps.push({ type: 'board', error: 'status failed' });
+  lastTimer().f();
+  await settle();
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+
+  let answerRemove, answerLook;
+  steps.push({ type: 'board', wait: () => new Promise(r => { answerRemove = r; }) });
+  clickRemove();
+  await settle();
+  steps.push({ type: 'board', wait: () => new Promise(r => { answerLook = r; }) });
+  board.show();
+  await settle();
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', reply: { playing: [], used: true } });
+  answerRemove({ playing: [['s1', 0.4]], used: true });
+  await settle();
+  answerLook({ playing: [], used: false });
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 2, 'remove must stop from its own answer, not the empty module playing list');
+  assert.equal(mock.config.board.sounds.length, 0);
+  assert.ok(lastTimer(), 'the newer look must keep polling');
+  assert.equal(haltEl().hidden, true);
+  assert.equal(steps.length, 0);
+});
+
+test('an open menu on an empty list keeps its place when the sound ends', async () => {
+  await openIdle();
+  mock.askHandler = async req => {
+    if (req.type === 'play_sound') return {};
+    if (req.type === 'stop_sounds') return {};
+    return { playing: [['s1', 0.5]], used: true };
+  };
+  pad0().children[0].onclick();
+  await settle();
+  mock.askHandler = async () => { throw 'status failed'; };
+  lastTimer().f();
+  await settle();
+  mock.askHandler = async req => {
+    if (req.type === 'board') throw 'status failed';
+    if (req.type === 'stop_sounds') return {};
+    return {};
+  };
+  clickRemove();
+  await settle();
+  assert.equal(mock.config.board.sounds.length, 0);
+  assert.equal(haltEl().hidden, false);
+
+  const head = pageEl().children[0];
+  const menuBtn = head.querySelectorAll('button').find(b => b.ariaLabel === tr('board.soundboard_menu', 'Soundboard menu'));
+  menuBtn.onclick();
+  mock.askHandler = async () => ({ playing: [], used: false });
+  lastTimer().f();
+  await settle();
+  assert.equal(pageEl().children[0], head, 'the open menu must keep its place when Stop hides');
+  assert.equal(haltEl().hidden, true);
+  assert.equal(newsEl().textContent, TEXT_UNUSED);
+});
+
+test('remove waits for a click that is still stopping the sound and does not start it again', async () => {
+  await openIdle();
+  const steps = [];
+  inOrder(steps);
+
+  steps.push({ type: 'play_sound', id: 's1', reply: {} });
+  steps.push({ type: 'board', reply: { playing: [['s1', 0.2]], used: true } });
+  pad0().children[0].onclick();
+  await settle();
+  assert.equal(pad0().classList.contains('on'), true);
+
+  let answerStop;
+  steps.push({ type: 'play_sound', id: 's1', wait: () => new Promise(r => { answerStop = r; }) });
+  pad0().children[0].onclick();
+  await settle();
+  clickRemove();
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 2, 'remove must wait for the click that is still on its way');
+  assert.equal(mock.config.board.sounds.length, 1);
+
+  steps.push({ type: 'board', reply: { playing: [], used: true } });
+  steps.push({ type: 'board', reply: { playing: [], used: false } });
+  answerStop({});
+  await settle();
+  assert.equal(mock.requests.filter(r => r.type === 'play_sound').length, 2, 'remove must not send play_sound again after the click already stopped it');
+  assert.equal(mock.config.board.sounds.length, 0);
+  assert.ok(lastTimer(), 'polling must continue after the removal');
+  assert.equal(steps.length, 0);
+});
