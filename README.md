@@ -99,6 +99,22 @@ A separate paired run of the same fixture compared v0.13.5 with candidate source
 
 Six clips passed the same frame validation. Unpaced synthetic submission throughput changed from 4,568.52 to 4,514.97/s (−1.17%, overlapping repeat ranges), with scene-only baseline 4,556.23/s. Paused recorder CPU 0.023% in both cases; private memory 2.032→2.036 MB. Offline 10 ms DSP blocks: stereo EQ + surround 38.7→38.6 µs; 8-channel EQ + surround 115.2→115.4 µs. These small differences do not indicate a material regression in this fixture; no actual-game FPS, whole-app idle, physical audio latency, or Video Encode utilization claim.
 
+### 0.13.8 candidate (31 December 2026)
+
+Same guarded synthetic scene, three alternating runs of v0.13.7 and candidate `a844c04` (microphone continuity and capture controls), 1080p60 H.264, 20 Mbps, 60-second clips. This measurement precedes the small clip-review/save-state follow-up; no actual game or personal screen/audio was captured.
+
+| | 0.13.7 | 0.13.8 candidate |
+|---|---:|---:|
+| Recorder CPU (one core, cycle-based) | 3.249% | 3.270% |
+| Recorder private memory (end of sample) | 211.24 MB | 211.46 MB |
+| Recorder GPU 3D engine | 1.009% | 1.071% |
+| Recorder dedicated GPU memory | 74.01 MB | 74.01 MB |
+| Saved clip frame rate | 60.000 FPS | 60.000 FPS |
+
+All six clips passed frame-marker validation (zero adjacent duplicate markers). Unpaced synthetic submission rate was 5,104/s without recording, 5,060/s vs 5,038/s with recording (-0.44% between candidates); it is not game or displayed FPS. Paused recorder CPU was 0.024% of one core in both, private memory 1.966 vs 1.962 MB. Offline DSP median per 10 ms block: stereo EQ + surround 38.4 vs 38.8 µs; 8-channel 115.8 vs 114.4 µs. GPU 3D values use valid sampled counters, while the Video Encode counter was unavailable. No material regression was observed in the synthetic workload; this does not replace real-game, hardware microphone or whole-app testing.
+
+Separate synthetic microphone tests reduced the transient from an intentionally dropped 10 ms packet by 94.7–97.1%, without adding buffered samples. In a paired offline CPU test, exclusive-mode processing used 0.2865% of one core both before and after, with shared-mode results within one observed timer quantum. These are fixture measurements, not real meeting audio quality or physical latency.
+
 ## Install
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
@@ -271,6 +287,22 @@ Mình đo lại cùng phép thử, lần này so trực tiếp 0.13.5 với mã 
 | Tốc độ khung hình clip đã lưu | 60,000 FPS | 60,000 FPS |
 
 Cả sáu clip đều qua cùng phép kiểm tra khung hình. Tốc độ gửi khung hình mô phỏng giảm từ 4.568,52 xuống 4.514,97 lần/giây (−1,17%, khoảng dao động các lượt đo có phần giao nhau), khi không ghi là 4.556,23 lần/giây. CPU khi tạm dừng ghi hình đều là 0,023%; bộ nhớ riêng 2,032→2,036 MB. Xử lý âm thanh ngoại tuyến mỗi khối 10 ms: EQ + surround stereo 38,7→38,6 µs, EQ + surround 8 kênh 115,2→115,4 µs. Chênh lệch nhỏ này chưa cho thấy suy giảm hiệu năng đáng kể trong phép thử. Chưa đo FPS game thật, toàn app khi nghỉ, độ trễ âm thanh thật hay mức sử dụng Video Encode.
+
+### Ứng viên 0.13.8 (31/12/2026)
+
+Cùng cảnh mô phỏng và cơ chế bảo vệ quyền riêng tư, đo xen kẽ ba lượt mỗi bản: v0.13.7 và ứng viên `a844c04` (ổn định mic, cải thiện điều khiển ghi hình), H.264 1080p60, 20 Mbps, clip 60 giây. Phép đo trước bản chỉnh nhỏ về danh sách xem lại và trạng thái lưu clip; không thu hình hay âm thanh cá nhân, không chạy game thật.
+
+| | 0.13.7 | Ứng viên 0.13.8 |
+|---|---:|---:|
+| CPU ghi hình (một nhân, tính theo chu kỳ) | 3,249% | 3,270% |
+| Bộ nhớ riêng của tiến trình (cuối lượt đo) | 211,24 MB | 211,46 MB |
+| GPU 3D của tiến trình ghi hình | 1,009% | 1,071% |
+| VRAM riêng của tiến trình | 74,01 MB | 74,01 MB |
+| Tốc độ khung hình clip đã lưu | 60,000 FPS | 60,000 FPS |
+
+Cả sáu clip qua kiểm tra mã khung hình, không có khung liên tiếp trùng mã. Tốc độ gửi khung hình mô phỏng khi không ghi là 5.104 lần/giây, khi ghi là 5.060 so với 5.038 (-0,44% giữa hai bản); đây không phải FPS game hoặc FPS hiển thị. Khi tạm dừng ghi, CPU tiến trình là 0,024% một nhân ở cả hai bản; bộ nhớ riêng 1,966 so với 1,962 MB. DSP ngoại tuyến mỗi khối 10 ms: EQ + surround stereo 38,4 so với 38,8 µs; 8 kênh 115,8 so với 114,4 µs. GPU 3D tính từ các mẫu hợp lệ; bộ đếm Video Encode không khả dụng. Chưa thấy suy giảm đáng kể trong phép thử này; kết quả không thay thế đo game thật, mic thật hoặc toàn bộ app.
+
+Phép thử mic bằng tín hiệu mô phỏng riêng cho thấy mức đột biến do mất có chủ đích một gói 10 ms giảm 94,7–97,1%, không thêm mẫu vào bộ đệm. CPU xử lý mic chế độ exclusive là 0,2865% một nhân ở cả hai bản; chênh lệch chế độ shared nằm trong một bước đo thời gian. Đây là số đo mô phỏng, không phải chất lượng cuộc họp hay độ trễ mic vật lý.
 
 ## Cài đặt
 
