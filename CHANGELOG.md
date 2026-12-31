@@ -8,6 +8,16 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - Sliders and pickers revert at once when a save fails, stay steady while dragging or typing, and refuse non-numeric typed values.
 - Failed preset saves reload the real preset, invalid EQ numbers are ignored, and the voice changer updates its shortcut and lets you retry a failed voice list.
 
+## [0.13.14] - 2026-12-31
+
+### Fixed
+- AI noise cancelling no longer brings back a trace of the previous voice after silence.
+- Switching microphone noise filters no longer drops the end of a packet.
+- Microphone errors on the Mic page are now shown in full with a button to open Audio settings, instead of being cut off.
+- The microphone boost readout in the mixer stays on one line at the smallest window size.
+
+The noise-filter fixes were verified using generated audio; they do not establish a fix for sustained microphone crackling.
+
 ## [0.13.13] - 2026-12-31
 
 ### Changed
