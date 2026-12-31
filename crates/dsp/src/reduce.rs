@@ -100,6 +100,10 @@ impl<const N: usize> Reducer<N> {
         self.knock = Knock::new();
     }
 
+    pub(crate) fn pending(&self) -> usize {
+        self.filled
+    }
+
     /// Takes any number of frames, and gives blocks of `HOP` whenever one is ready. Both amounts go from 0 to 1.
     pub fn process(&mut self, input: &[[f32; N]], steady: f32, knock: f32, mut out: impl FnMut(&[[f32; N]; HOP])) {
         for f in input {
