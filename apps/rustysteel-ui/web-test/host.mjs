@@ -28,7 +28,7 @@ export function restart() {
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
     requests: [], commands: [], questions: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
-    responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
+    previewResult: null, responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
   globalThis.localStorage = {};
   document.activeElement = null;
@@ -83,6 +83,7 @@ export const unseen = () => false;
 export const question = async options => { T.questions.push(options); return T.confirm; };
 export const invoke = async (name, args) => {
   T.commands.push([name, args]);
+  if (name === 'monitor_previews') return T.previewResult?.(args);
   if (name === 'screens') {
     if (T.screens instanceof Error) throw T.screens;
     return T.screens;

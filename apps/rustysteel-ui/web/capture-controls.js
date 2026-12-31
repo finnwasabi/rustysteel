@@ -5,6 +5,8 @@ import { ask, change, choose, fail, make, once, popover, question, redraw, refre
 import { automaticCaptureAfterStop, captureLabel, masterRecordingEnabled, recordingActive, setRecordingSource } from './recording.js';
 import { clipMicValue, micOptions, readCaptureScreens, readClipInputs, screenOptions, setCaptureDevice } from './capture-devices.js';
 
+import { monitorPreview } from './monitor-previews.js';
+
 export async function setRecordingEnabled(enabled) {
   try {
     await ask({ type: 'set_recording_enabled', enabled });
@@ -46,7 +48,7 @@ function capturePicker(anchor) {
       const choices = options(list);
       const select = choose(label, choices, value, next => setCaptureDevice(kind, next, close));
       select.title = choices.find(([id]) => id === value)?.[1] || label;
-      redraw(slot, select, ...error ? [make('p', { role: 'status', className: 'dim', textContent: kind === 'screen' ? tr("capture-devices.screens_failed", "Screens could not be loaded.") : tr("capture-devices.inputs_failed", "Microphone inputs could not be loaded.") })] : []);
+      redraw(slot, select, ...kind === 'screen' && list?.length ? [monitorPreview(list, value, close)] : [], ...error ? [make('p', { role: 'status', className: 'dim', textContent: kind === 'screen' ? tr("capture-devices.screens_failed", "Screens could not be loaded.") : tr("capture-devices.inputs_failed", "Microphone inputs could not be loaded.") })] : []);
     };
     get().then(list => render(list, false), () => render(undefined, true));
     return make('div', { className: 'capture-screen capture-device' }, icon(iconName),

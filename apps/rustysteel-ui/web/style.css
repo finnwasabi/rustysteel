@@ -713,3 +713,14 @@ dialog.board input.keys { width: 160px; margin: 0; }
 .tuning-review-actions { margin-top: 16px; justify-content: flex-end; }
 .tune > .tuning-preview-actions { flex: 0 0 auto; }
 @media (max-width: 850px) { .tune { flex-wrap: wrap; gap: 10px; } .tune > .tuning-preview-actions { margin-left: auto; } }
+/* On-demand thumbnails: no expanded UI until the user explicitly asks. */
+.monitor-previews { display: grid; gap: 5px; min-width: 0; }
+.monitor-previews [hidden] { display: none !important; }
+.monitor-previews .monitor-preview-toggle { min-height: 30px; width: fit-content; padding: 4px 8px; border: 1px solid var(--line); background: var(--raised); }
+.monitor-previews .monitor-preview-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+.monitor-previews .monitor-preview-card { display: grid; height: auto; min-width: 0; padding: 5px; gap: 4px; text-align: start; white-space: normal; border: 1px solid var(--line); background: var(--raised); align-content: start; justify-items: stretch; }
+.monitor-previews .monitor-preview-card[aria-pressed="true"] { border-color: var(--ink); }
+.monitor-previews .monitor-preview-card:focus-visible,.monitor-previews .monitor-preview-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.monitor-preview-picture { display: grid; place-items: center; width: 100%; min-height: 0; aspect-ratio: 16/9; overflow: hidden; background: var(--paper); border-radius: 4px; }
+.monitor-preview-picture img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.monitor-preview-unavailable { padding: 4px; text-align: center; color: var(--dim); }

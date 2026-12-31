@@ -4,6 +4,7 @@ mod carry;
 mod editor;
 mod levels;
 mod library;
+mod monitor_previews;
 mod noises;
 mod share;
 
@@ -500,6 +501,8 @@ fn main() {
             levels::no_levels,
             clips,
             screens,
+            monitor_previews::monitor_previews,
+            monitor_previews::cancel_monitor_previews,
             clip_details,
             edit_clip,
             delete_clip,
