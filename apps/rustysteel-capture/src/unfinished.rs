@@ -2,7 +2,23 @@
 //! middle, nobody would ever find what is left.
 use rustysteel_common::log;
 use rustysteel_media::mp4::Mp4;
-use std::{io, path::Path, time::Duration};
+use std::{
+    fs::File,
+    io,
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::Path,
+    time::Duration,
+};
+use windows::Win32::{
+    Foundation::{GENERIC_READ, HANDLE},
+    Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ,
+    },
+};
 
 pub const ENDING: &str = "part.mp4";
 /// Nothing is written for that long.
@@ -47,21 +63,57 @@ fn judge(read: io::Result<()>) -> Left {
     }
 }
 
+/// Delete the same verified damaged file by its handle, not a path that might
+/// now refer to something else. The handle prevents a writer or rename racing us.
+fn remove_broken(file: &File) -> io::Result<()> {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the live file handle has DELETE access, and the initialized descriptor lives through the call.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(Into::into)
+}
+
+fn old_regular(m: std::fs::Metadata) -> bool {
+    m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > OLD))
+}
+
 /// Takes away what is left of clips that were never finished. One that is whole only lacks its name, and gets it. One that cannot
 /// be read now stays for the next time.
 pub fn tidy(folder: &Path) {
     for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = file.file_name();
-        let old = |m: std::fs::Metadata| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > OLD));
-        if !name.to_str().is_some_and(ours) || !file.metadata().is_ok_and(old) {
+        if !name.to_str().is_some_and(ours) || !file.metadata().is_ok_and(old_regular) {
             continue;
         }
         let path = file.path();
         let clip = path.with_extension("").with_extension("mp4");
+        // Deny writers and renames during validation. A reparse point is opened
+        // as itself, never followed, and is rejected by the second metadata check.
+        let Ok(guard) = File::options()
+            .read(true)
+            .access_mode(GENERIC_READ.0 | DELETE.0)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&path)
+        else {
+            continue;
+        };
+        if !guard.metadata().is_ok_and(old_regular) {
+            continue;
+        }
         let (done, r) = match judge(Mp4::open(&path).and_then(|m| m.picture().map(|_| ()))) {
             Left::Whole if clip.exists() => continue,
-            Left::Whole => ("finished", std::fs::rename(&path, &clip)),
-            Left::Broken => ("removed", std::fs::remove_file(&path)),
+            Left::Whole => {
+                drop(guard);
+                ("finished", crate::publish_recording(&path, &clip))
+            }
+            Left::Broken => ("removed", remove_broken(&guard)),
             Left::Unknown(e) => {
                 log!("{} was left behind and cannot be read now, so it stays: {e}", path.display());
                 continue;
