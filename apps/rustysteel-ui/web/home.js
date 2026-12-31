@@ -5,7 +5,7 @@ import { icon } from './icons.js';
 import { pick, presets, tile } from './presets.js';
 
 let chosen; // `exe` of the profile on show, '' is the desktop
-let drawn;
+let drawn, drawRun = 0;
 
 const pictures = new Map();
 /// The icon of a program, or its first letter while there is none
@@ -20,21 +20,31 @@ function picture(game) {
   return box;
 }
 
-export function show() { drawn = undefined; draw(); }
+export function show() { drawn = undefined; draw().catch(fail(tr("home.profiles_not_loaded", "Profiles not loaded"))); }
 
 const profile = (c, exe) => c.sound.profiles.games.find(g => g.exe === exe);
 
 async function draw() {
   if ($('home').hidden || !state.config) return;
+  const p0 = state.config.sound.profiles, live0 = state.status.profile || '';
+  if (chosen === undefined || (chosen && !profile(state.config, chosen))) chosen = live0;
+  const now0 = JSON.stringify([p0, live0, chosen, state.config.sound.game.preset]);
+  if (now0 === drawn) return;
+  const mine = ++drawRun;
+  const all = await presets(1);
+  if (mine !== drawRun || $('home').hidden || !state.config) return;
   const p = state.config.sound.profiles, live = state.status.profile || '';
   if (chosen === undefined || (chosen && !profile(state.config, chosen))) chosen = live;
   const now = JSON.stringify([p, live, chosen, state.config.sound.game.preset]);
   if (now === drawn) return;
   drawn = now;
-  const all = await presets(1);
   const games = [{ name: tr("home.desktop", "Desktop"), exe: '', preset: p.desktop, key: p.desktop_key }, ...p.games];
-  const g = games.find(g => g.exe === chosen), preset = all.find(x => x.id === g.preset);
-  const set = edit => change(c => { chosen ? edit(profile(c, chosen)) : edit({ set preset(v) { c.sound.profiles.desktop = v; }, set key(v) { c.sound.profiles.desktop_key = v; } }); });
+  const g = games.find(g => g.exe === chosen) || games[0], preset = all.find(x => x.id === g.preset);
+  const exe = g.exe;
+  const set = edit => change(c => {
+    if (!exe) edit({ set preset(v) { c.sound.profiles.desktop = v; }, set key(v) { c.sound.profiles.desktop_key = v; } });
+    else { const target = profile(c, exe); if (target) edit(target); }
+  });
   const inUse = g.preset && g.preset === state.config.sound.game.preset;
 
   redraw($('home'),
@@ -42,7 +52,7 @@ async function draw() {
     make('p', { className: 'lead', textContent: tr("home.start_a_game_and_its_preset_goes_on_the_game_channel_by_itself_leave_i", "Start a game and its preset goes on the Game channel by itself. Leave it and the desktop preset comes back.") }),
     make('div', { className: 'box row profiles' }, make('div', {}, make('h3', { textContent: tr("home.follow_the_game_i_play", "Follow the game I play") }), make('p', { textContent: tr("home.looking_at_another_window_during_a_game_changes_nothing", "Looking at another window during a game changes nothing.") })),
       toggle(tr("home.follow_the_game_i_play", "Follow the game I play"), p.enabled, v => change(c => { c.sound.profiles.enabled = v; }))),
-    make('div', { className: 'games', role: 'group', ariaLabel: tr("home.profiles", "Profiles") }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { chosen = x.exe; draw(); } },
+    make('div', { className: 'games', role: 'group', ariaLabel: tr("home.profiles", "Profiles") }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { chosen = x.exe; draw().catch(fail(tr("home.profiles_not_loaded", "Profiles not loaded"))); } },
       picture(x), text('cut', x.name), text('status', ...p.enabled && x.exe === live ? [make('i', { className: 'dot on' }), tr("home.live", "Live")] : []))),
       make('button', { className: 'add', onclick: add, icon: 'plus' }, text('', tr("home.add_a_game", "Add a game")))),
     make('div', { className: 'box profile', data: { channel: 'game' } },
@@ -53,14 +63,18 @@ async function draw() {
         make('div', {}, make('p', { className: 'dim', textContent: tr("home.preset_for_the_game_channel", "Preset for the Game channel") }), make('h2', { textContent: preset?.name || (g.exe ? tr("home.no_preset", "No preset") : tr("home.the_one_from_before_the_game", "The one from before the game")) }),
           make('div', { className: 'buttons' },
             make('button', { className: 'main', textContent: tr("home.choose_preset", "Choose preset"), onclick: async () => { const id = await pick(1, g.preset, g.exe ? tr("home.no_preset", "No preset") : tr("home.the_one_from_before_the_game", "The one from before the game")); if (id !== undefined) set(t => { t.preset = id; }); } }))),
-        make('label', { className: 'stack' }, text('dim', tr("home.key_to_switch_by_hand", "Key to switch by hand")), hotkey(tr("home.key_for_value", "Key for {name}", { name: g.name }), () => (g.exe ? profile(state.config, g.exe) : { key: state.config.sound.profiles.desktop_key })?.key, (c, v) => { g.exe ? profile(c, g.exe).key = v : c.sound.profiles.desktop_key = v; })))));
+        make('label', { className: 'stack' }, text('dim', tr("home.key_to_switch_by_hand", "Key to switch by hand")), hotkey(tr("home.key_for_value", "Key for {name}", { name: g.name }), () => (exe ? profile(state.config, exe) : { key: state.config.sound.profiles.desktop_key })?.key, (c, v) => { if (!exe) c.sound.profiles.desktop_key = v; else { const target = profile(c, exe); if (target) target.key = v; } })))));
 }
 
 async function remove() {
   const g = profile(state.config, chosen);
+  if (!g) return;
   if (await question({ title: tr("home.remove_value_2", "Remove {name}?", { name: g.name }), detail: tr("home.the_game_keeps_working_but_it_no_longer_changes_your_preset_the_preset", "The game keeps working, but it no longer changes your preset. The preset itself stays."), action: tr("home.remove_profile", "Remove profile"), bad: true })) {
+    const saved = await change(c => { c.sound.profiles.games = c.sound.profiles.games.filter(x => x.exe !== g.exe); });
+    if (saved === false) return;
     chosen = '';
-    await change(c => { c.sound.profiles.games = c.sound.profiles.games.filter(x => x.exe !== g.exe); });
+    const pic = pictures.get(g.exe);
+    if (pic) { pictures.delete(g.exe); pic.then(src => src && URL.revokeObjectURL(src)); }
     await draw();
     // Its button is gone, and the keyboard would begin at the top of the window.
     if (document.activeElement === document.body) $('home').querySelector('.games button').focus();
