@@ -1377,6 +1377,10 @@ impl Sound {
         })
     }
 
+    pub fn check_delete(&self, id: &str) -> io::Result<()> {
+        presets::check_delete(&self.presets, id)
+    }
+
     pub fn delete(&self, id: &str) -> io::Result<()> {
         presets::delete(&self.presets, id)
     }

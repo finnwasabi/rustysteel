@@ -252,10 +252,16 @@ pub fn add(dir: &Path, name: &str, channel: u32, data: serde_json::Value) -> io:
     Ok(new)
 }
 
-pub fn delete(dir: &Path, id: &str) -> io::Result<()> {
+/// Says why a preset cannot be deleted, before anything lets go of it.
+pub fn check_delete(dir: &Path, id: &str) -> io::Result<()> {
     if read(dir, id)?.built_in {
         return Err(io::Error::other("presets from SteelSeries cannot be deleted"));
     }
+    Ok(())
+}
+
+pub fn delete(dir: &Path, id: &str) -> io::Result<()> {
+    check_delete(dir, id)?;
     fs::remove_file(file(dir, id)?)
 }
 

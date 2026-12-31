@@ -139,16 +139,30 @@ fn keep(dir: &Path, kind: &str, data: &[u8]) -> io::Result<String> {
 
 /// Removes pictures that no clip uses any more, such as texts that were drawn for an export. Young ones may still be needed.
 pub fn tidy() {
-    // Without the notes every sticker would look unused.
-    let Ok(used) = clips::try_notes(&data_dir()).and_then(|n| Ok(serde_json::to_string(&n)?)) else {
-        return;
-    };
-    for file in fs::read_dir(stickers()).into_iter().flatten().flatten() {
-        let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if age.is_some_and(|a| a.as_secs() > 86_400) && !used.contains(&*file.file_name().to_string_lossy()) {
-            let _ = fs::remove_file(file.path());
-        }
+    let done = tidy_with(&data_dir(), |path| {
+        let _ = fs::remove_file(path);
+    });
+    if let Err(e) = done {
+        rustysteel_common::log!("all stickers are kept: {e}");
     }
+}
+
+/// Without all of the notes a sticker may only look unused, so then none goes.
+fn tidy_with(dir: &Path, mut remove: impl FnMut(&Path)) -> io::Result<()> {
+    let files: Vec<_> = fs::read_dir(dir.join("stickers")).into_iter().flatten().flatten().collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    clips::with_all_notes(dir, |notes| {
+        let used = serde_json::to_string(notes)?;
+        for file in files {
+            let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if age.is_some_and(|a| a.as_secs() > 86_400) && !used.contains(&*file.file_name().to_string_lossy()) {
+                remove(&file.path());
+            }
+        }
+        Ok(())
+    })
 }
 
 // Exports
@@ -380,6 +394,48 @@ mod tests {
         assert_eq!(left, [names[0].as_str()], "nothing else stays");
         assert_eq!(fs::read(dir.join(&names[0])).unwrap(), png);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stickers_go_only_when_the_notes_are_complete() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-tidy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pictures = dir.join("stickers");
+        fs::create_dir_all(&pictures).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+        for name in ["aa.png", "bb.png", "young.png"] {
+            fs::write(pictures.join(name), "x").unwrap();
+            if name != "young.png" {
+                let f = fs::File::options().write(true).open(pictures.join(name)).unwrap();
+                f.set_modified(old).unwrap();
+            }
+        }
+        // Only says what would go.
+        let unused = || {
+            let mut all = vec![];
+            tidy_with(&dir, |p| all.push(p.file_name().unwrap().to_owned())).map(|()| all)
+        };
+        let note = || {
+            clips::edit(&dir, Path::new("a.mp4"), |n| {
+                n.edit = serde_json::json!({ "stickers": [{ "path": "aa.png" }] });
+            })
+            .unwrap();
+        };
+        assert!(unused().is_err(), "there are no notes");
+        note();
+        assert_eq!(unused().unwrap(), ["bb.png"]);
+        for other in ["clips.broken-1.json", "clips.part"] {
+            fs::write(dir.join(other), "{ half").unwrap();
+            assert!(unused().is_err(), "{other}");
+            fs::remove_file(dir.join(other)).unwrap();
+        }
+        assert_eq!(unused().unwrap(), ["bb.png"]);
+        fs::write(dir.join("clips.json"), "{ half").unwrap();
+        assert!(unused().is_err(), "the notes are broken");
+        note();
+        assert!(clips::try_notes(&dir).is_ok());
+        assert!(unused().is_err(), "the new notes do not know what the broken ones did");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

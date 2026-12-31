@@ -209,6 +209,24 @@ fn how_to_save(c: &config::Capture, general: &config::General) -> String {
     }
 }
 
+/// Takes a preset out of everything that names it.
+fn forget_preset(s: &mut config::Sound, id: &str) {
+    for c in [&mut s.game, &mut s.mic, &mut s.chat, &mut s.media, &mut s.aux] {
+        if c.preset == id {
+            c.preset.clear();
+        }
+    }
+    for p in s.profiles.games.iter_mut().map(|g| &mut g.preset).chain([&mut s.profiles.desktop]) {
+        if p == id {
+            p.clear();
+        }
+    }
+    // Empty and not `None`, or the preset of the game would stay on after the game.
+    if s.profiles.before.as_deref() == Some(id) {
+        s.profiles.before = Some(String::new());
+    }
+}
+
 /// Watches for Sonar next to our own sound, and says so once each time.
 #[derive(Default)]
 struct Both {
@@ -841,22 +859,14 @@ impl App {
         Ok(())
     }
 
+    /// The file goes last, so that settings which cannot be saved never name a preset that is gone.
     fn delete_preset(&self, id: &str) -> std::io::Result<()> {
-        lock(&self.sound).delete(id)?;
+        lock(&self.sound).check_delete(id)?;
         self.update(|config| {
-            let s = &mut config.sound;
-            for c in [&mut s.game, &mut s.mic, &mut s.chat, &mut s.media, &mut s.aux] {
-                if c.preset == id {
-                    c.preset.clear();
-                }
-            }
-            for p in s.profiles.games.iter_mut().map(|g| &mut g.preset).chain([&mut s.profiles.desktop]) {
-                if p == id {
-                    p.clear();
-                }
-            }
+            forget_preset(&mut config.sound, id);
             Ok(())
-        })
+        })?;
+        lock(&self.sound).delete(id)
     }
 
     /// Looks for games for as long as this process runs.
@@ -2068,7 +2078,7 @@ impl App {
 
     /// Writes down what happened in a clip and why it was made. An automatic one, which has a `title`, sends the oldest of them away
     /// when there are more than `keep`.
-    fn note_clip(&self, path: &str, title: Option<String>, marks: Vec<clips::Mark>, keep: u32) {
+    fn note_clip(self: &Arc<Self>, path: &str, title: Option<String>, marks: Vec<clips::Mark>, keep: u32) {
         let auto = title.is_some();
         if !auto && marks.is_empty() {
             return;
@@ -2085,14 +2095,16 @@ impl App {
         if !auto || keep == 0 {
             return;
         }
-        let old = clips::too_many(&self.dir, keep as usize);
-        // On its own thread, because the shell can take its time.
+        let app = self.clone();
+        // On its own thread, because the shell can take its time. Until a clip has its turn the user may star it, or want more kept.
         named("old clips", move || {
-            for clip in old {
-                match clips::recycle(&clip) {
-                    Ok(()) => log!("old automatic clip moved to the recycle bin: {}", clip.display()),
-                    Err(e) => log!("{}: {e}", clip.display()),
-                }
+            let keep = || lock(&app.config).capture.auto.keep;
+            let done = clips::prune(&app.dir, keep, |clip| match clips::recycle(clip) {
+                Ok(()) => log!("old automatic clip moved to the recycle bin: {}", clip.display()),
+                Err(e) => log!("{}: {e}", clip.display()),
+            });
+            if let Err(e) = done {
+                log!("old automatic clips stay: {e}");
             }
         });
     }
@@ -2773,7 +2785,7 @@ mod tests {
     #[test]
     fn what_happened_is_noted_for_every_clip() {
         let dir = std::env::temp_dir().join(format!("rustysteel-marks-{}", std::process::id()));
-        let app = App::new(dir.clone(), Config::default(), None);
+        let app = Arc::new(App::new(dir.clone(), Config::default(), None));
         let marks = vec![clips::Mark {
             kind: "kill".into(),
             name: "Kill".into(),
@@ -2786,6 +2798,47 @@ mod tests {
         let notes = clips::notes(&dir);
         assert!(!notes["key.mp4"].auto && notes["key.mp4"].marks == marks, "it must never be cleared away");
         assert!(notes["auto.mp4"].auto && notes["auto.mp4"].title == "Ace" && notes["auto.mp4"].marks == marks);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_preset_is_named_nowhere() {
+        let mut s = config::Sound::default();
+        for c in [&mut s.game, &mut s.mic, &mut s.aux] {
+            c.preset = "own-1".into();
+        }
+        s.chat.preset = "own-2".into();
+        s.profiles.desktop = "own-1".into();
+        s.profiles.before = Some("own-1".into());
+        forget_preset(&mut s, "own-1");
+        let mut want = config::Sound::default();
+        want.chat.preset = "own-2".into();
+        want.profiles.before = Some(String::new());
+        assert_eq!(s, want);
+        forget_preset(&mut s, "own-1");
+        assert_eq!(s, want);
+    }
+
+    #[test]
+    fn a_preset_stays_when_the_settings_cannot_let_go_of_it() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-delete-preset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Settings cannot be saved while a folder has the name of the new file.
+        std::fs::create_dir_all(dir.join("config.part")).unwrap();
+        std::fs::create_dir_all(dir.join("presets")).unwrap();
+        for (id, built_in) in [("own-1", false), ("sonar-1", true)] {
+            let text = format!(r#"{{"name":"Synthetic","channel":1,"favourite":false,"built_in":{built_in},"data":{{}}}}"#);
+            let file = dir.join("presets").join(format!("{id}.json"));
+            std::fs::write(&file, &text).unwrap();
+            let mut config = Config::default();
+            config.sound.game.preset = id.into();
+            config.sound.profiles.before = Some(id.into());
+            let app = App::new(dir.clone(), config.clone(), None);
+            let e = app.delete_preset(id).unwrap_err().to_string();
+            assert_eq!(e.contains("cannot be deleted"), built_in, "{e}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert_eq!(app.config(), config);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
