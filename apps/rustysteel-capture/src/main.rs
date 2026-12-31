@@ -323,14 +323,18 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             audio::MIC_OFF.store(off, Relaxed);
             main.ask(&Request::TellLocalized {
                 title: if off {
-                    Message::new("native.capture.mic_off", "Microphone not recorded", &[])
+                    Message::new("native.capture.mic_off", "Clip microphone muted", &[])
                 } else {
-                    Message::new("native.capture.mic_on", "Microphone recorded", &[])
+                    Message::new("native.capture.mic_on", "Clip microphone unmuted", &[])
                 },
                 detail: if off {
-                    Message::new("native.capture.mic_off_detail", "Clips go on without your voice", &[])
+                    Message::new(
+                        "native.capture.mic_off_detail",
+                        "New microphone audio is muted; earlier buffered audio is kept.",
+                        &[],
+                    )
                 } else {
-                    Message::new("native.capture.mic_on_detail", "Your voice is in the clips again", &[])
+                    Message::new("native.capture.mic_on_detail", "New microphone audio is included again.", &[])
                 },
             })?;
         }
@@ -447,7 +451,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
             main.ask(&Request::Recording { game: None })?;
             reported_source = false;
         }
-        if source_dirty && picture_type.is_some() && over.is_none() && focus_loss.is_none() {
+        if source_dirty && picture_type.is_some() && over.is_none() && focus_loss.is_none() && !excluded.load(Relaxed) {
             let status = screen_game.as_ref().map_or_else(|| name.clone(), |g| format!("Screen ({})", g.name));
             main.ask(&Request::Recording { game: Some(status) })?;
             reported_source = true;
