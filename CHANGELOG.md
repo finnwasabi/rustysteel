@@ -4,6 +4,17 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.9] - 2026-12-31
+
+### Added
+- Compare a new Studio Voice correction against the current tuning using the same local test sample, then apply or discard it explicitly. Existing tuning remains unchanged until you apply a new one.
+
+### Changed
+- The Mic page shows the base preset and personalized voice correction separately, including its active state and gain. Enable or disable saved tuning directly on the Preset page without changing the base preset.
+
+### Fixed
+- Ordinary microphone recording and monitor settings remain separate from voice-calibration audition. Stale calibration actions and disconnected routes cannot overwrite an existing saved tuning.
+
 ## [0.13.8] - 2026-12-31
 
 ### Changed
