@@ -85,11 +85,11 @@ All six clips passed H.264/1080p60 validation with no consecutive duplicate synt
 
 With capture paused, recorder-only CPU was 0.024% vs 0.022% of one core and private memory 2.032 vs 2.036 MB (medians of three samples each). An offline DSP fixture (6,000 iterations per case, three runs) measured stereo EQ + surround at 38.5 µs per 10 ms block for both versions and 8-channel EQ + surround at 114.7 vs 114.4 µs. These are isolated component checks, not whole-app idle or physical audio latency.
 
-### Next-version candidate (31 December 2026)
+### 0.13.6 candidate (31 December 2026)
 
 A separate paired run of the same fixture compared v0.13.5 with candidate source commit `3b1312a` (update refresh, Settings reorganisation, EN/VI localization and faster foreground preset switching). Three repeats each, freshly measured together. Do not compare absolute scene throughput across the two sessions.
 
-| | 0.13.5 | Candidate |
+| | 0.13.5 | 0.13.6 candidate |
 |---|---:|---:|
 | Recorder CPU (one core, cycle-based) | 3.193% | 3.219% |
 | Recorder private memory (end of sample) | 209.93 MB | 212.25 MB |
@@ -258,11 +258,11 @@ Cả sáu clip đều đúng H.264/1080p60, không có hai khung hình mô phỏ
 
 Khi tạm dừng ghi hình, CPU riêng tiến trình là 0,024% so với 0,022% của một nhân; bộ nhớ riêng là 2,032 so với 2,036 MB (trung vị ba lượt mỗi bản). Phép thử xử lý âm thanh ngoại tuyến (6.000 vòng mỗi trường hợp, ba lượt) đo EQ + surround stereo ở mức 38,5 µs mỗi khối 10 ms cho cả hai bản; EQ + surround 8 kênh là 114,7 so với 114,4 µs. Đây là phép thử riêng từng thành phần, không phải mức idle toàn app hay độ trễ âm thanh thực tế.
 
-### Bản thử nghiệm kế tiếp (31/12/2026)
+### Ứng viên 0.13.6 (31/12/2026)
 
 Mình đo lại cùng phép thử, lần này so trực tiếp 0.13.5 với mã nguồn bản thử nghiệm `3b1312a` (làm mới bản cập nhật, chia mục Cài đặt, ngôn ngữ Anh/Việt và chuyển preset nhanh hơn theo game). Ba lượt mỗi bản, đo xen kẽ trong cùng đợt. Không so trực tiếp số khung hình mô phỏng tuyệt đối giữa hai đợt đo.
 
-| | 0.13.5 | Bản thử nghiệm |
+| | 0.13.5 | Ứng viên 0.13.6 |
 |---|---:|---:|
 | CPU ghi hình (một nhân, tính theo chu kỳ) | 3,193% | 3,219% |
 | Bộ nhớ riêng của tiến trình (cuối lượt đo) | 209,93 MB | 212,25 MB |
