@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- The clip editor, the Clips page and the game profiles on Home keep all their buttons in reach with a large Windows text size or on a small screen.
+
 ## [0.13.15] - 2026-12-31
 
 ### Fixed

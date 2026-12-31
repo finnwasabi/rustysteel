@@ -47,8 +47,18 @@ textarea::placeholder { color: var(--dim); }
 #viewer .controls .left output { width: 40px; font-size: 13px; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
 #viewer .controls .right { justify-content: flex-end; gap: 8px; }
 #viewer .controls .play { width: 44px; height: 44px; border-radius: 22px; margin: 0 6px; padding: 0; }
+@media (max-width: 960px) {
+  #viewer .controls { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; padding: 8px 12px; }
+  #viewer .controls > div { flex-wrap: wrap; }
+  #viewer .controls .left { justify-content: flex-start; }
+  #viewer .controls .right { margin-left: auto; }
+}
 
 .timeline { grid-column: 1 / -1; display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 0 16px; padding: 0 20px 16px; max-height: 42vh; overflow: hidden auto; }
+@media (max-width: 760px) {
+  #viewer { grid-template-columns: minmax(0, 1fr) 240px; }
+  .timeline { grid-template-columns: 248px minmax(0, 1fr); gap: 0 12px; padding: 0 12px 12px; }
+}
 .timeline .names, .timeline .lanes { display: grid; align-content: start; gap: 6px; grid-template-rows: 24px 40px; }
 .timeline .names > .number { align-self: center; }
 .timeline .name, .timeline .lane:not(.clip-lane) { height: 48px; }
