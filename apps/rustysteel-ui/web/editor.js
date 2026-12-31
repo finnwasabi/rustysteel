@@ -2,7 +2,7 @@ import { currentLanguage, t as tr } from './i18n.js';
 // The player and editor of one clip. Its order is the one of SteelSeries Moments: facts on top, the video, what belongs to the
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
-import { choose, fail, invoke, make, menu, popover, redraw, segments, shutPopup, slider, square, text, toast } from './ui.js';
+import { choose, fail, invoke, make, menu, popover, redraw, segments, shutPopup, slider, square, text, toast, unseen } from './ui.js';
 import { address, clock, details, discard, edit, fill, found, lost, megabytes, reach, retitle, reveal, saved, star } from './moments.js';
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, lettering, saveTrim, share, siteName } from './share.js';
@@ -33,7 +33,7 @@ export async function play(c) {
   e.gains ||= [];
   e.muted ||= [];
   e.items ||= [];
-  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false, broken = false;
+  let fps = 60, seconds = 0, info = { width: 1920, height: 1080, sounds: [] }, chosen, sound, dirty, closed = false, broken = false, retry, abortPictures, last = -1, raf = 0;
 
   const video = make('video', { crossOrigin: 'anonymous', src: address('video', c.id), autoplay: true, muted: true });
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
@@ -66,7 +66,9 @@ export async function play(c) {
 
   // Playing
 
-  const jump = s => { video.currentTime = limit(s, 0, Math.max(0, seconds - 0.5 / fps)); paint(); };
+  // Whether the end of the trim stopped the player, or "Go to end" took it there. Each seek ends that.
+  let atTrimEnd = false;
+  const jump = s => { atTrimEnd = false; video.currentTime = limit(s, 0, Math.max(0, seconds - 0.5 / fps)); last = video.currentTime; paint(); };
   const number = () => Math.floor(video.currentTime * fps + 0.01);
   // The middle of a picture, so that rounding never shows the one beside it
   const frame = n => { video.pause(); jump((number() + n + 0.5) / fps); };
@@ -75,12 +77,18 @@ export async function play(c) {
   const toggle = () => {
     if (video.error) { tries = 0; ran = true; return again(); }
     if (!video.paused) return video.pause();
-    if (video.currentTime >= end() - 1.5 / fps) jump(e.from);
+    // At the end it starts again at the start of the trim. Past the trim it plays on from there.
+    const t = video.currentTime, atClipEnd = seconds > 0 && (video.ended || t >= seconds - 1.5 / fps);
+    if (atClipEnd || e.to && (atTrimEnd || t >= e.to - 0.5 / fps - 1e-4 && t < e.to)) jump(e.from);
     start();
   };
   const swap = (b, name, label) => { b.replaceChildren(icon(name)); b.ariaLabel = b.title = label; };
   const go = square('pause', tr("editor.pause", "Pause"), toggle, 'play main');
-  video.onplay = video.onpause = () => swap(go, video.paused ? 'play' : 'pause', video.paused ? tr("editor.play", "Play") : tr("editor.pause", "Pause"));
+  video.onplay = () => { ran = true; swap(go, 'pause', tr("editor.pause", "Pause")); wake(); };
+  video.onpause = () => { swap(go, 'play', tr("editor.play", "Play")); if (!closed) tick(); wake(); };
+  video.onended = () => { if (!closed) tick(); wake(); };
+  // Draws where the seek really ended, unless a newer one is on its way.
+  video.onseeked = () => { if (!closed && !video.seeking) { last = video.currentTime; paint(); } };
   const loud = slider({ least: 0, most: 1, step: 0.02, value: player.volume, label: tr("editor.volume_of_the_player", "Volume of the player"), write: percent, oninput: v => { player.volume = v; player.muted = false; level(); } });
   const mute = square('sound', tr("editor.mute_playback", "Mute playback"), () => { player.muted = !player.muted; level(); });
   const level = () => {
@@ -110,7 +118,7 @@ export async function play(c) {
     if (!gone && code === DECODE) {
       if (now - failed > 10000) tries = 0;
       failed = now;
-      if (tries < PAUSES.length) return setTimeout(() => { if (!closed && video.error) again(); }, PAUSES[tries++]);
+      if (tries < PAUSES.length) { clearTimeout(retry); retry = setTimeout(() => { if (!closed && video.error) again(); }, PAUSES[tries++]); return; }
       return toast(tr("editor.this_clip_stopped_playing", "This clip stopped playing"), tr("editor.windows_could_not_decode_it_press_play_to_try_again", "Windows could not decode it. Press play to try again."), true);
     }
     if (!gone) return toast(tr("editor.this_clip_cannot_be_played", "This clip cannot be played"), tr("editor.the_file_is_broken_or_windows_cannot_play_its_format", "The file is broken, or Windows cannot play its format."), true);
@@ -354,19 +362,37 @@ export async function play(c) {
   /// Small pictures along the clip, taken with a second player that nobody sees.
   async function pictures() {
     const w = lanes.clientWidth, h = 36, one = h * info.width / info.height, n = Math.ceil(w / one), c = strip.getContext('2d');
+    if (!w || !Number.isFinite(n) || n <= 0) return;
     strip.width = w;
     strip.height = h;
     const v = make('video', { muted: true, preload: 'auto', src: address('video', c0.id) });
+    let seekTimer, cancelSeek;
+    const release = () => {
+      clearTimeout(seekTimer);
+      v.onseeked = v.onerror = null;
+      v.removeAttribute('src');
+      v.load();
+      cancelSeek?.();
+      cancelSeek = undefined;
+    };
+    abortPictures = release;
     try {
       for (let i = 0; i < n && !closed; i++) {
-        const done = new Promise((ok, no) => { v.onseeked = ok; v.onerror = no; setTimeout(no, 5000); });
+        const done = new Promise((ok, no) => {
+          cancelSeek = no;
+          v.onseeked = ok;
+          v.onerror = no;
+          seekTimer = setTimeout(no, 5000);
+        });
         v.currentTime = Math.min(seconds - 0.05, (i + 0.5) * one / w * seconds);
         await done;
+        clearTimeout(seekTimer);
+        if (closed) break;
         c.drawImage(v, i * one, 0, one, h);
       }
     } catch { /* The lane stays empty. */ }
-    v.removeAttribute('src');
-    v.load();
+    if (abortPictures === release) abortPictures = undefined;
+    release();
   }
   const c0 = c;
 
@@ -460,6 +486,10 @@ export async function play(c) {
     shutPopup();
     flush();
     closed = true;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    clearTimeout(retry);
+    abortPictures?.();
     video.pause();
     video.removeAttribute('src');
     video.load();
@@ -467,6 +497,8 @@ export async function play(c) {
     outside.disconnect();
     themed.disconnect();
     removeEventListener('shared', onShared);
+    removeEventListener('away', wake);
+    document.removeEventListener('visibilitychange', wake);
     box.remove();
     document.getElementById('moments').inert = !document.getElementById('gone')?.hidden;
   }
@@ -477,7 +509,7 @@ export async function play(c) {
     make('header', {}, nav('previous', tr("editor.previous_clip", "Previous clip"), -1), nav('next', tr("editor.next_clip", "Next clip"), 1), text('', c.date.toLocaleString(currentLanguage(), { dateStyle: 'medium', timeStyle: 'short' })), quality, text('', megabytes(c.size)), make('button', { className: 'plain path', title: tr("editor.open_file_location", "Open file location"), onclick: () => reveal(c) }, text('cut dim', c.path)), square('close', tr("editor.close", "Close"), back)),
     screen, fold, aside,
     make('div', { className: 'controls' }, make('div', { className: 'left' }, loud, loud.out),
-      make('div', {}, snapshot, mute, square('back', tr("editor.go_to_start", "Go to start"), () => jump(e.from)), square('stepback', tr("editor.step_back_one_frame", "Step back one frame (,)"), () => frame(-1)), go, square('step', tr("editor.step_forward_one_frame", "Step forward one frame (.)"), () => frame(1)), square('forward', tr("editor.go_to_end", "Go to end"), () => { video.pause(); jump(end() - 0.5 / fps); }), full),
+      make('div', {}, snapshot, mute, square('back', tr("editor.go_to_start", "Go to start"), () => jump(e.from)), square('stepback', tr("editor.step_back_one_frame", "Step back one frame (,)"), () => frame(-1)), go, square('step', tr("editor.step_forward_one_frame", "Step forward one frame (.)"), () => frame(1)), square('forward', tr("editor.go_to_end", "Go to end"), () => { video.pause(); jump(end() - 0.5 / fps); atTrimEnd = true; }), full),
       make('div', { className: 'right' }, saveButton, make('button', { className: 'main', icon: 'share', onclick: shareIt }, tr("editor.share_clip", "Share clip")), more)),
     timeline);
   box.leave = leave;
@@ -501,16 +533,27 @@ export async function play(c) {
   shape();
   box.focus();
   // The usual event comes four times a second, which looks lame on a short clip.
-  let last = -1;
-  const smooth = () => {
-    if (closed) return;
+  const tick = () => {
     if (!video.error) ran = !video.paused;
     // The end of the trim stops the player, unless the user went past it.
-    if (!video.paused && e.to && last < e.to && video.currentTime >= e.to - 0.5 / fps && last >= 0) { video.pause(); jump(e.to - 0.5 / fps); }
+    if (!video.paused && e.to && last < e.to && video.currentTime >= e.to - 0.5 / fps && last >= 0) { video.pause(); jump(e.to - 0.5 / fps); atTrimEnd = true; }
     if (video.currentTime !== last) { last = video.currentTime; paint(); }
-    requestAnimationFrame(smooth);
   };
-  smooth();
+  const smooth = () => {
+    raf = 0;
+    if (closed || video.paused || unseen()) return;
+    tick();
+    if (!closed && !video.paused && !unseen()) raf = requestAnimationFrame(smooth);
+  };
+  const wake = () => {
+    if (closed || video.paused || unseen()) { cancelAnimationFrame(raf); raf = 0; return; }
+    if (!raf) raf = requestAnimationFrame(smooth);
+  };
+  video.ontimeupdate = () => { if (!closed && unseen()) tick(); };
+  addEventListener('away', wake);
+  document.addEventListener('visibilitychange', wake);
+  tick();
+  wake();
 
   try {
     const [d, t] = await Promise.all([details(c.id), invoke('clip_tracks', { id: c.id }), lettering]);

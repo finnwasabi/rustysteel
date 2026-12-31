@@ -20,27 +20,49 @@ export async function show(section) {
     if (section === 'quality' && !$('moments').hidden) top.querySelector('.facts')?.click();
   } catch (e) { fail(tr("moments.clips_not_loaded", "Clips not loaded"))(e); }
 }
-let listed; // what the last look has found
+let listed, loadRun = 0, loadApplied = 0, activeLoad; // what the last look has found
 /// `quiet` draws nothing anew when nothing has changed.
 export async function load(quiet = false) {
-  let next, before;
-  // A note that was saved meanwhile may be missing in the answer.
-  do { before = edits; next = await invoke('clips'); } while (before !== edits);
-  const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
-  listed = now;
-  // The same clip stays the same object, because an open editor or dialog holds on to it.
-  const old = new Map(library.clips.map(c => [c.id, c]));
-  const time = clipTime();
-  next.clips = next.clips.map(n => {
-    const c = old.get(n.id);
-    if (!c) return Object.assign(n, read(n, time));
-    for (const k in c) if (!(k in n)) delete c[k];
-    return Object.assign(c, n, read(n, time));
-  });
-  library = next;
-  loaded = true;
-  bar();
-  if (!quiet || !same) fill();
+  const mine = ++loadRun;
+  const work = (async () => {
+    let next, before, tries = 0;
+    // A save or delete meanwhile, also while it waits, may be missing in the answer. Then it asks again, but not for ever.
+    do {
+      before = edits; next = await invoke('clips');
+      // An overtaken load waits for the newest one so callers see the fresh list,
+      // while a failed newer load does not throw away an older good answer.
+      while (activeLoad && activeLoad !== work && loadApplied < mine) {
+        const other = activeLoad;
+        try { await other; } catch {}
+        if (activeLoad === other) break;
+      }
+      if (loadApplied >= mine) {
+        if (!quiet) fill();
+        return;
+      }
+    } while (before !== edits && ++tries < 10);
+    if (before !== edits) return;
+    loadApplied = mine;
+    const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
+    listed = now;
+    // The same clip stays the same object, because an open editor or dialog holds on to it.
+    const old = new Map(library.clips.map(c => [c.id, c]));
+    const keep = new Set(next.clips.map(n => n.id));
+    for (const id of known.keys()) if (!keep.has(id)) known.delete(id);
+    const time = clipTime();
+    next.clips = next.clips.map(n => {
+      const c = old.get(n.id);
+      if (!c) return Object.assign(n, read(n, time));
+      for (const k in c) if (!(k in n)) delete c[k];
+      return Object.assign(c, n, read(n, time));
+    });
+    library = next;
+    loaded = true;
+    bar();
+    if (!quiet || !same) fill();
+  })();
+  activeLoad = work;
+  try { await work; } finally { if (activeLoad === work) activeLoad = undefined; }
 }
 // Clips come and go in the Explorer, too. What is open keeps its place, and the next look comes with the next focus.
 addEventListener('focus', () => { if (loaded && !$('moments').hidden && !document.querySelector('.pop:popover-open, dialog[open]')) load(true).catch(() => {}); });
@@ -57,18 +79,18 @@ function read(c, time = clipTime()) {
 export const megabytes = b => b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} kB` : b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`;
 /// Lengths are a little short of the full second at times.
 export const clock = t => { const s = t + 0.01; return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
-const midnights = d => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+const midnights = (d, today = new Date().setHours(0, 0, 0, 0)) => Math.round((today - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
 const relative = new Intl.RelativeTimeFormat(currentLanguage(), { numeric: 'auto' });
-export function ago(date) {
+export function ago(date, now = Date.now(), today = new Date().setHours(0, 0, 0, 0)) {
   // From a day on it goes by the calendar, so that it says the same as the heading above the clips.
-  const past = (Date.now() - date) / 1000, s = past < 86400 ? past : midnights(date) * 86400;
+  const past = (now - date) / 1000, s = past < 86400 ? past : midnights(date, today) * 86400;
   for (const [unit, n] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n) return relative.format(-Math.floor(s / n), unit);
   return tr("moments.just_now", "just now");
 }
-const day = (d, short, full) => {
+const day = (d, short, full, today, year) => {
   if (isNaN(d)) return d.toString();
-  const days = midnights(d);
-  return days === 0 ? tr("moments.today", "Today") : days === 1 ? tr("moments.yesterday", "Yesterday") : (d.getFullYear() === new Date().getFullYear() ? short : full).format(d);
+  const days = midnights(d, today);
+  return days === 0 ? tr("moments.today", "Today") : days === 1 ? tr("moments.yesterday", "Yesterday") : (d.getFullYear() === year ? short : full).format(d);
 };
 
 $('moments').append(make('div', { className: 'capture' }), make('div', { className: 'lib' }), make('div', { className: 'clips' }));
@@ -152,7 +174,7 @@ const filters = make('button', { icon: 'filter', onclick: () => popover(filters,
   make('label', { className: 'stack' }, text('dim', tr("moments.tag", "Tag")), choose(tr("moments.tag", "Tag"), [['', tr("moments.all_tags", "All tags")], ...[...new Set(library.clips.flatMap(c => c.tags || []))].sort().map(t => [t, t])], view.tag, v => { view.tag = v; fill(); })),
   make('label', { className: 'stack' }, text('dim', tr("moments.state", "State")), choose(tr("moments.state", "State"), [['', tr("moments.all", "All")], ...Object.entries(STATES).map(([k, [n]]) => [k, n])], view.state, v => { view.state = v; fill(); })),
   make('label', { className: 'row' }, make('div', {}, make('h3', { textContent: tr("moments.only_with_a_star", "Only with a star") })), toggle(tr("moments.only_with_a_star", "Only with a star"), view.starred, v => { view.starred = v; fill(); }))) }, tr("moments.filter", "Filter"));
-head.append(make('h2', {}, tr("moments.all_clips", "All clips "), count), make('button', { icon: 'media', onclick: () => { picking = true; fill(); } }, tr("moments.create_montage", "Create montage")), search(tr("moments.search_clips", "Search clips"), v => { view.wanted = v; fill(); }), filters,
+head.append(make('h2', {}, tr("moments.all_clips", "All clips "), count), make('button', { icon: 'media', onclick: () => { picking = true; tools(); } }, tr("moments.create_montage", "Create montage")), search(tr("moments.search_clips", "Search clips"), v => { view.wanted = v; fill(); }), filters,
   choose(tr("moments.order", "Order"), [['new', tr("moments.newest", "Newest")], ['old', tr("moments.oldest", "Oldest")], ['big', tr("moments.largest", "Largest")]], view.sort, v => { view.sort = v; fill(); }),
   segments(tr("moments.layout", "Layout"), [['0', tr("moments.grid", "Grid"), 'grid'], ['1', tr("moments.list", "List"), 'list']], view.rows ? '1' : '0', v => { view.rows = v === '1'; localStorage.rows = v; fill(); }));
 
@@ -183,11 +205,12 @@ export const saved = async () => { while (saving.size) await Promise.allSettled(
 export const edit = (c, what) => {
   edits++;
   // One after the other, so an older save cannot overwrite a newer one on disk or in memory.
-  const work = durable(editQueue = editQueue.then(() => invoke('edit_clip', { id: c.id, what }).then(() => {
+  // The save counts as done before the clip changes, so no older look is put over it.
+  const work = durable(editQueue = editQueue.then(() => invoke('edit_clip', { id: c.id, what }).finally(() => { edits++; listed = undefined; }).then(() => {
     Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] });
     Object.assign(c, read(c));
     return true;
-  }, e => { fail(tr("moments.not_saved", "Not saved"))(e); return false; }).finally(() => { edits++; })));
+  }, e => { fail(tr("moments.not_saved", "Not saved"))(e); return false; })));
   saving.add(work);
   const done = () => saving.delete(work);
   work.then(done, done);
@@ -205,7 +228,10 @@ export async function discard(c) {
     toast(tr("moments.this_clip_was_gone_already", "This clip was gone already"), tr("moments.its_file_was_deleted_or_moved", "Its file was deleted or moved."));
     return true;
   }
+  edits++;
+  known.delete(c.id);
   library.clips = library.clips.filter(x => x !== c);
+  listed = undefined;
   toast(tr("moments.clip_deleted", "Clip deleted"), tr("moments.you_can_still_get_it_back_from_the_recycle_bin", "You can still get it back from the recycle bin."));
   fill();
   return true;
@@ -235,17 +261,18 @@ function tools() {
   choosing.hidden = !picking && !n;
   grid.classList.toggle('picking', !choosing.hidden);
   if (choosing.hidden) return;
-  const stop = () => { picking = false; picked.clear(); fill(); };
+  const syncPicked = () => { for (const box of grid.children) if (box.dataset?.id) box.classList.toggle('picked', picked.has(box.dataset.id)); };
+  const stop = () => { picking = false; picked.clear(); syncPicked(); tools(); };
   const join = make('button', { className: 'main', icon: 'media', disabled: n < 2 || n > 50, title: n > 50 ? tr("moments.not_more_than_50_clips", "Not more than 50 clips") : '', onclick: async () => { const made = await montage(all); if (made) { stop(); play(made); } } }, tr("moments.create_montage", "Create montage"));
   choosing.replaceChildren(text('', n ? trCount("moments.value_value_selected_value", n === 1 ? "{n} clip selected, {size}" : "{n} clips selected, {size}", n, { size: megabytes(all.reduce((s, c) => s + c.size, 0)) }) : tr("moments.select_2_or_more_clips_to_create_a_montage", "Select 2 or more clips to create a montage.")),
-    make('button', { textContent: tr("moments.select_all", "Select all"), onclick: () => { for (const c of found()) picked.add(c.id); fill(); } }),
+    make('button', { textContent: tr("moments.select_all", "Select all"), onclick: () => { for (const c of found()) picked.add(c.id); syncPicked(); tools(); } }),
     make('button', { icon: 'star', disabled: !n, onclick: async () => { const starred = !all.every(c => c.starred); for (const c of all) await edit(c, { starred }); fill(); } }, tr("moments.star", "Star")),
     make('button', { icon: 'bin', disabled: !n, onclick: async () => {
       if (!await question({ title: trCount("moments.delete_value_value", n === 1 ? "Delete {n} clip?" : "Delete {n} clips?", n), detail: tr("moments.they_go_to_the_recycle_binvalue", "They go to the recycle bin{detail}.", { detail: all.some(c => c.gg) ? tr("moments.and_steelseries_moments_loses_its_own_too", ", and SteelSeries Moments loses its own too") : '' }), action: tr("moments.delete", "Delete"), bad: true })) return;
       let gone = 0;
-      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; library.clips = library.clips.filter(x => x !== c); picked.delete(c.id); } catch (e) { if (await lost(c)) gone++; else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
-      if (gone) toast(trCount("moments.value_value_deleted", gone === 1 ? "{n} clip deleted" : "{n} clips deleted", gone), tr("moments.you_can_still_get_them_back_from_the_recycle_bin", "You can still get them back from the recycle bin."));
-      stop();
+      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; edits++; known.delete(c.id); library.clips = library.clips.filter(x => x !== c); picked.delete(c.id); } catch (e) { if (await lost(c)) gone++; else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
+      if (gone) { listed = undefined; toast(trCount("moments.value_value_deleted", gone === 1 ? "{n} clip deleted" : "{n} clips deleted", gone), tr("moments.you_can_still_get_them_back_from_the_recycle_bin", "You can still get them back from the recycle bin.")); }
+      picking = false; picked.clear(); fill();
     } }, tr("moments.delete", "Delete")), join, square('close', tr("moments.stop_selecting", "Stop selecting"), stop));
 }
 
@@ -263,18 +290,20 @@ export function fill() {
   grid.className = `clips${view.rows ? ' rows' : ''}`;
   const short = new Intl.DateTimeFormat(currentLanguage(), { day: 'numeric', month: 'long' });
   const full = new Intl.DateTimeFormat(currentLanguage(), { day: 'numeric', month: 'long', year: 'numeric' });
+  const nowTime = Date.now(), todayDate = new Date(nowTime), year = todayDate.getFullYear(), today = todayDate.setHours(0, 0, 0, 0);
+  lengths.disconnect();
   let last;
   grid.replaceChildren(...all.map(c => {
-    const group = view.sort === 'big' ? '' : `${day(c.date, short, full)}, ${c.game}`, first = group !== last;
+    const group = view.sort === 'big' ? '' : `${day(c.date, short, full, today, year)}, ${c.game}`, first = group !== last;
     last = group;
     const img = make('img', { crossOrigin: 'anonymous', loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
     // Windows needs a moment before it has a picture of a new clip.
-    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return invoke('clip_tracks', { id: c.id }).catch(() => img.after(make('span', { className: 'broken', icon: 'alert' }, tr("moments.cannot_be_read", "Cannot be read")))); setTimeout(() => { img.src += '?'; }, 1500); };
+    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return invoke('clip_tracks', { id: c.id }).catch(() => img.isConnected && img.after(make('span', { className: 'broken', icon: 'alert' }, tr("moments.cannot_be_read", "Cannot be read")))); setTimeout(() => { if (img.isConnected) img.src += '?'; }, 1500); };
     img.onload = () => img.classList.remove('none');
     const more = square('more', tr("moments.more_for_value", "More for {name}", { name: c.label }), () => menu(more, [[tr("moments.share_to", "Share to..."), 'share', () => details(c.id).then(d => share(c, d.seconds)).then(fill)], [tr("moments.export", "Export"), 'bring', () => details(c.id).then(d => exportClip(c, d.seconds))], [tr("moments.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("moments.not_opened", "Not opened")))], [tr("moments.rename", "Rename"), 'rename', () => retitle(c)], [tr("moments.open_file_location", "Open file location"), 'folder', () => reveal(c)], null, [tr("moments.delete", "Delete"), 'bin', () => discard(c), { bad: true }]]));
     const box = make('article', { className: 'clip', data: { id: c.id } }, make('div', { className: 'day cut', textContent: first ? group : '' }), make('div', { className: 'shot' }, img, make('span', { className: 'badge' }), make('time')),
       make('button', { className: 'open', ariaLabel: tr("moments.open_value", "Open {name}", { name: c.label }), draggable: true, onclick: () => picking || picked.size ? pick(c, box) : play(c), ondragstart: grabClip(c) }), make('button', { className: 'tick', icon: 'check', ariaLabel: tr("moments.select_value", "Select {name}", { name: c.label }), title: tr("moments.select", "Select"), onclick: () => pick(c, box) }),
-      make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date)}, ${megabytes(c.size)}${c.shared?.length ? tr("moments.shared_on_value", ", shared on {site}", { site: siteName(c.shared.at(-1).site) }) : ''}`)), make('div', { className: 'side' }, star(c), square('share', tr("moments.share_value", "Share {name}", { name: c.label }), () => details(c.id).then(d => share(c, d.seconds)).then(fill)), more)));
+      make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date, nowTime, today)}, ${megabytes(c.size)}${c.shared?.length ? tr("moments.shared_on_value", ", shared on {site}", { site: siteName(c.shared.at(-1).site) }) : ''}`)), make('div', { className: 'side' }, star(c), square('share', tr("moments.share_value", "Share {name}", { name: c.label }), () => details(c.id).then(d => share(c, d.seconds)).then(fill)), more)));
     box.classList.toggle('picked', picked.has(c.id));
     lengths.observe(box);
     return box;
