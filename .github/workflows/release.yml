@@ -33,6 +33,17 @@ jobs:
       - run: cargo build --release --workspace --locked
       - name: Build the installer
         run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer\rustysteel.iss'
+      # The exact file that gets signed below, on a runner that is thrown away. A failure stops the release before the key is used.
+      # The upgrade is onto the same version only. One from an older release would need its installer downloaded and verified
+      # here, and run in the job that signs, so that is not covered.
+      - name: Install, upgrade and uninstall
+        timeout-minutes: 10
+        run: |
+          $setup = "$env:GITHUB_WORKSPACE\target\installer\$env:SETUP"
+          $hash = (Get-FileHash $setup).Hash
+          installer\test.ps1 -Scratch "$env:RUNNER_TEMP\rustysteel" -Setup $setup
+          if ($LASTEXITCODE) { throw 'the installer did not pass its test' }
+          if ((Get-FileHash $setup).Hash -ne $hash) { throw 'the test changed the installer' }
       - run: cargo install rsign2 --version 0.7.0 --locked
       - name: Sign
         env:
