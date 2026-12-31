@@ -19,7 +19,7 @@ use rustysteel_audio::{
 use rustysteel_common::{
     clips,
     config::{self, Config},
-    ipc::{Conn, MicAction, Request, Response, Role, ScreenRecordingPhase, ScreenRecordingResult, Server, Source, Status, TuneReviewAction, Update},
+    ipc::{Conn, MicAction, Request, Response, Role, ScreenRecordingResult, Server, Source, Status, TuneReviewAction, Update},
     locale, log, named, processes,
 };
 use std::{
@@ -1300,18 +1300,17 @@ impl App {
         lock(&self.screen_record).status()
     }
 
-    /// A single authoritative, read-only permission check instead of racing
-    /// separate config/status snapshots. It does not start a recorder.
-    fn screen_preview_allowed(&self, role: Option<Role>) -> bool {
+    /// Return the selected display under the same locks as preview permission.
+    /// Full-video sessions never take a preview, even while starting or saving.
+    fn preview_screen(&self, role: Option<Role>) -> Option<String> {
         if role != Some(Role::Ui) || self.away.load(SeqCst) || self.stopping.load(SeqCst) {
-            return false;
+            return None;
         }
         let cfg = lock(&self.config);
-        let full = lock(&self.screen_record).status().map(|s| s.phase);
-        if full == Some(ScreenRecordingPhase::Saving) {
-            return false;
+        if lock(&self.screen_record).active() || !(cfg.capture.enabled || self.manual_desktop.load(SeqCst)) {
+            return None;
         }
-        cfg.capture.enabled || self.manual_desktop.load(SeqCst) || full == Some(ScreenRecordingPhase::Recording)
+        Some(cfg.capture.screen.clone())
     }
 
     fn screen_command(&self, role: Option<Role>, pid: u32, known: &mut Option<(u64, bool)>) -> Option<Response> {
@@ -1892,9 +1891,13 @@ impl App {
                     self.retry_capture_now();
                     Response::Ok
                 }
-                Request::ScreenPreviewAllowed => Response::ScreenPreviewAllowed {
-                    allowed: self.screen_preview_allowed(role),
-                },
+                Request::ScreenPreviewAllowed => {
+                    let selected_screen = self.preview_screen(role);
+                    Response::ScreenPreviewAllowed {
+                        allowed: selected_screen.is_some(),
+                        selected_screen,
+                    }
+                }
                 Request::DesktopCapture { active } => done(self.desktop_capture(active)),
                 Request::ScreenRecording { active } => done(self.set_screen_recording(active)),
                 Request::ScreenRecordingStarted { generation } => {
@@ -2352,27 +2355,34 @@ mod tests {
         config.capture.enabled = false;
         let dir = std::env::temp_dir().join(format!("rustysteel-preview-permission-{}", std::process::id()));
         let app = App::new(dir, config, None);
-        assert!(!app.screen_preview_allowed(Some(Role::Ui)));
-        assert!(!app.screen_preview_allowed(Some(Role::Capture)));
+        assert_eq!(app.preview_screen(Some(Role::Ui)), None);
+        assert_eq!(app.preview_screen(Some(Role::Capture)), None);
+        lock(&app.config).capture.enabled = true;
+        assert_eq!(app.preview_screen(Some(Role::Ui)), Some(String::new()));
+        lock(&app.config).capture.screen = "selected display".into();
+        assert_eq!(app.preview_screen(Some(Role::Ui)).as_deref(), Some("selected display"));
+        lock(&app.screen_record).start(None).unwrap();
+        assert_eq!(app.preview_screen(Some(Role::Ui)), None); // Pending before child claims request
         let generation = {
             let mut session = lock(&app.screen_record);
-            session.start(None).unwrap();
             let (generation, active) = session.command(123, true, None).unwrap();
             assert!(active);
             assert!(session.started(123, generation));
             generation
         };
-        assert!(!app.screen_preview_allowed(Some(Role::Ui))); // no encoded picture yet
+        assert_eq!(app.preview_screen(Some(Role::Ui)), None); // Starting, even with automatic replay enabled
         assert!(lock(&app.screen_record).progress(123, generation, 0));
-        assert!(app.screen_preview_allowed(Some(Role::Ui)));
-        assert!(!app.screen_preview_allowed(Some(Role::Capture)));
-        lock(&app.config).capture.enabled = true;
+        assert_eq!(app.preview_screen(Some(Role::Ui)), None); // Recording
+        assert_eq!(app.preview_screen(Some(Role::Capture)), None);
         lock(&app.screen_record).stop();
-        assert!(!app.screen_preview_allowed(Some(Role::Ui)));
+        assert_eq!(app.preview_screen(Some(Role::Ui)), None); // Saving
         lock(&app.screen_record).child_ended(123);
-        assert!(app.screen_preview_allowed(Some(Role::Ui)));
+        assert_eq!(app.preview_screen(Some(Role::Ui)).as_deref(), Some("selected display"));
+        lock(&app.config).capture.enabled = false;
+        app.manual_desktop.store(true, SeqCst); // Legacy temporary replay permission, not a full video
+        assert_eq!(app.preview_screen(Some(Role::Ui)).as_deref(), Some("selected display"));
         app.away.store(true, SeqCst);
-        assert!(!app.screen_preview_allowed(Some(Role::Ui)));
+        assert_eq!(app.preview_screen(Some(Role::Ui)), None);
     }
 
     #[test]

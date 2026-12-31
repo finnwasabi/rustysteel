@@ -171,7 +171,7 @@ addEventListener('pointerover', e => {
 let opened;
 /// Opens next to `anchor`. A second click on the anchor closes it again.
 export function popover(anchor, className, ...children) {
-  if (opened?.anchor === anchor) return opened.pop.hidePopover();
+  if (opened?.anchor === anchor && opened.pop.matches(':popover-open')) return opened.pop.hidePopover();
   const pop = make('div', { className: `pop ${className}`, popover: 'auto' }, ...children);
   // Inside a dialog it must be a part of it, or a click on it counts as one beside the dialog and closes that.
   (anchor.closest('dialog') ?? document.body).append(pop);
@@ -182,7 +182,7 @@ export function popover(anchor, className, ...children) {
   pop.addEventListener('toggle', e => {
     if (e.newState !== 'closed') return;
     removeEventListener('unsaved', shut);
-    anchor.ariaExpanded = null;
+    if (opened?.anchor !== anchor || opened?.pop === pop) anchor.ariaExpanded = null;
     if (pop.contains(document.activeElement)) anchor.focus();
     setTimeout(() => { pop.remove(); if (opened?.pop === pop) opened = undefined; }, 200);
   });
