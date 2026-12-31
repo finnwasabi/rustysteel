@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - Sliders and pickers revert at once when a save fails, stay steady while dragging or typing, and refuse non-numeric typed values.
+- Failed preset saves reload the real preset, invalid EQ numbers are ignored, and the voice changer updates its shortcut and lets you retry a failed voice list.
 
 ## [0.13.12] - 2026-12-31
 

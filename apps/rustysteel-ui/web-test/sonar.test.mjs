@@ -611,3 +611,35 @@ test('a ready update offers an accessible fresh check, never installation', asyn
   assert.match(setup.updates()[0], /0\.13\.7 is ready/);
   assert.equal(T.requests.length, 1);
 });
+
+test('a failed preset save reloads the real preset, and invalid EQ numbers do not corrupt or save', async () => {
+  await game();
+  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
+  const savesBefore = T.saves.length;
+  freq.value = '';
+  freq.valueAsNumber = NaN;
+  freq.onchange();
+  assert.equal(T.saves.length, savesBefore, 'empty EQ input triggered save_preset');
+  assert.equal(freq.value, 100);
+
+  freq.value = '1e999';
+  freq.valueAsNumber = Infinity;
+  freq.onchange();
+  assert.equal(T.saves.length, savesBefore, 'non-finite EQ input triggered save_preset');
+  assert.equal(freq.value, 100);
+
+  freq.value = '50000';
+  freq.valueAsNumber = 50000;
+  freq.onchange();
+  await flush();
+  assert.equal(freq.value, 20000);
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 20000);
+
+  const getsBefore = asked('A');
+  T.requestErrors.save_preset = 'disk full';
+  T.sliders.findLast(s => s.label === 'Gain').oninput(5);
+  await flush();
+  delete T.requestErrors.save_preset;
+  assert.equal(asked('A'), getsBefore + 1, 'failed save_preset did not reload the real preset');
+  assert.ok(T.toasts.some(t => t.includes('Not changed')));
+});

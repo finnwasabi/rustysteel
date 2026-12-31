@@ -98,7 +98,7 @@ export const menu = (_, items) => { T.menus.push(items); }, toast = (title, deta
 export const inUse = () => T.editing;
 export const thrift = c => c === 'hevc' ? 0.75 : c === 'av1' ? 0.6 : 1;
 export const choose = (label, options, value, edit) => { T.choices.push({ label, options, value, edit }); return fake(); };
-export const hotkey = (label, get, edit) => { T.hotkeys.push({ label, get, edit }); return fake(); };
+export const hotkey = (label, get, edit) => { const node = fake(); T.hotkeys.push({ label, get, edit, node }); return node; };
 export const segments = (label, options, value, edit) => { T.segments.push({ label, options, value, edit }); return fake(); };
 export const popover = (anchor, kind, ...children) => {
   const pop = { anchor, kind, children };

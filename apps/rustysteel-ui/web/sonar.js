@@ -560,7 +560,13 @@ const X = f => Math.log(f / 20) / Math.log(1000);
 const Y = g => 0.5 - Math.max(-SCALE, Math.min(SCALE, g)) / SCALE / 2;
 const within = (v, least, most) => Math.max(least, Math.min(most, v));
 const save = latest(async ([to, value]) => {
-  const r = await ask({ type: 'save_preset', id: to, data: value });
+  let r;
+  try { r = await ask({ type: 'save_preset', id: to, data: value }); }
+  catch (e) {
+    fail(tr("sonar.not_changed", "Not changed"))(e);
+    if (to === id && held === page) load().catch(() => {});
+    return;
+  }
   if (to !== id) return;
   ({ curve, changed, original } = r);
   for (const f of resets) f();
@@ -640,7 +646,7 @@ function equaliser() {
   const number = (k, label, unit, least, most, step) => {
     const i = fields[k] = make('input', { type: 'number', min: least, max: most, step, ariaLabel: label });
     // The field of whoever types is left alone, so what was made of the number is shown here.
-    i.onchange = () => { set(k, i.value === '' ? undefined : within(i.valueAsNumber, least, most)); i.value = shown(k); };
+    i.onchange = () => { if (i.value !== '' && Number.isFinite(i.valueAsNumber)) set(k, within(i.valueAsNumber, least, most)); i.value = shown(k); };
     i.onblur = () => { i.value = shown(k); };
     return make('label', {}, label, i, unit);
   };
