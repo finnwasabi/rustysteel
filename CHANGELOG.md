@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- The clip editor stops its animation loop while paused or hidden and releases its thumbnail video decoder immediately on close, and the Clips list drops stale refreshes, cleans up observers and retries, and toggles selection without rebuilding all clip cards.
+
 ## [0.13.14] - 2026-12-31
 
 ### Fixed
