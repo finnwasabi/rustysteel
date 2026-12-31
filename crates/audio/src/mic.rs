@@ -111,6 +111,13 @@ pub struct Stats {
 }
 
 #[derive(Default)]
+struct Tape {
+    samples: Vec<f32>,
+    input: Option<String>,
+    changed: bool,
+}
+
+#[derive(Default)]
 struct Shared {
     stop: AtomicBool,
     /// Ends the current session only
@@ -135,9 +142,10 @@ struct Shared {
     /// Place in `PIECES`
     pace: AtomicUsize,
     recording: AtomicBool,
-    playing: AtomicBool,
+    /// Odd while playing. The generation prevents an old playback from stopping a newer one.
+    play_token: AtomicUsize,
     /// The test recording. Only ever in memory.
-    tape: Mutex<Vec<f32>>,
+    tape: Mutex<Tape>,
     taped: AtomicUsize,
     /// How often the microphone itself was too loud in it, see `studio::cut_off`
     cut_off: AtomicUsize,
@@ -230,26 +238,22 @@ impl Mic {
     pub fn test(&self, what: Test) {
         let s = &self.shared;
         s.recording.store(false, Relaxed);
-        s.playing.store(false, Relaxed);
+        s.play_token.fetch_and(!1, Relaxed);
         match what {
             Test::Idle => {}
             Test::Recording => {
                 let mut tape = lock(&s.tape);
-                *tape = Vec::with_capacity(TAPE * RATE as usize);
+                *tape = Tape {
+                    samples: Vec::with_capacity(TAPE * RATE as usize),
+                    ..Tape::default()
+                };
                 s.taped.store(0, Relaxed);
                 s.cut_off.store(0, Relaxed);
                 s.recording.store(true, Relaxed);
                 self.wake();
             }
             Test::Playing => {
-                s.playing.store(true, Relaxed);
-                let s = s.clone();
-                named("microphone test", move || {
-                    if let Err(e) = play(&s) {
-                        log!("microphone test: {e}");
-                    }
-                    s.playing.store(false, Relaxed);
-                });
+                self.play_sample(lock(&s.tape).samples.clone());
             }
         }
     }
@@ -259,9 +263,34 @@ impl Mic {
         self.shared.cut_off.load(Relaxed) > studio::CUT
     }
 
-    /// The last recording
-    pub fn tape(&self) -> Vec<f32> {
-        lock(&self.shared.tape).clone()
+    /// Listen to a supplied test sample only on the output device, never the virtual microphone.
+    pub fn play_sample(&self, samples: Vec<f32>) {
+        let s = self.shared.clone();
+        let mut old = s.play_token.load(Relaxed);
+        let token = loop {
+            let token = (old & !1).wrapping_add(3);
+            match s.play_token.compare_exchange_weak(old, token, Relaxed, Relaxed) {
+                Ok(_) => break token,
+                Err(actual) => old = actual,
+            }
+        };
+        named("microphone test", move || {
+            if let Err(e) = play(&s, token, &samples) {
+                log!("microphone test: {e}");
+            }
+            let _ = s.play_token.compare_exchange(token, token & !1, Relaxed, Relaxed);
+        });
+    }
+
+    /// Hand the tuning recording over to the review. It is never written to disk.
+    pub fn take_tuning_tape(&self) -> std::io::Result<(String, Vec<f32>)> {
+        let tape = std::mem::take(&mut *lock(&self.shared.tape));
+        self.shared.taped.store(0, Relaxed);
+        if tape.changed {
+            return Err(std::io::Error::other("The microphone changed during tuning. Please tune again."));
+        }
+        let input = tape.input.ok_or_else(|| std::io::Error::other("No microphone was recorded."))?;
+        Ok((input, tape.samples))
     }
 
     /// Sounds for this microphone. They only get anywhere while it is `used`.
@@ -279,7 +308,7 @@ impl Mic {
         Stats {
             input: lock(&s.input).clone(),
             problem: lock(&s.problem).clone(),
-            test: match (s.recording.load(Relaxed), s.playing.load(Relaxed)) {
+            test: match (s.recording.load(Relaxed), s.play_token.load(Relaxed) & 1 != 0) {
                 (true, _) => Test::Recording,
                 (_, true) => Test::Playing,
                 _ => Test::Idle,
@@ -299,7 +328,7 @@ impl Mic {
 impl Drop for Mic {
     fn drop(&mut self) {
         self.shared.stop.store(true, Relaxed);
-        self.shared.playing.store(false, Relaxed);
+        self.shared.play_token.fetch_and(!1, Relaxed);
         if let Some(t) = self.supervisor.take() {
             t.thread().unpark();
             let _ = t.join();
@@ -767,6 +796,7 @@ impl Drop for Player {
 /// Sound that came in, on its way to all the places that want it.
 struct Out<'a> {
     shared: &'a Shared,
+    input: &'a str,
     line: Line,
     monitor: Option<(Player, Line)>,
     /// Frames since the last piece was handed over
@@ -804,10 +834,19 @@ impl Out<'_> {
         if self.shared.recording.load(Relaxed) {
             // Only starting a new recording holds this lock, and that throws the old sound away anyway.
             if let Ok(mut tape) = self.shared.tape.try_lock() {
-                let room = tape.capacity() - tape.len();
-                tape.extend_from_slice(&x[..x.len().min(room)]);
-                self.shared.taped.store(tape.len(), Relaxed);
-                if tape.len() == tape.capacity() {
+                if let Some(input) = &tape.input {
+                    if input != self.input {
+                        tape.changed = true;
+                        self.shared.recording.store(false, Relaxed);
+                        return;
+                    }
+                } else {
+                    tape.input = Some(self.input.to_owned());
+                }
+                let room = tape.samples.capacity() - tape.samples.len();
+                tape.samples.extend_from_slice(&x[..x.len().min(room)]);
+                self.shared.taped.store(tape.samples.len(), Relaxed);
+                if tape.samples.len() == tape.samples.capacity() {
                     self.shared.recording.store(false, Relaxed);
                 }
             }
@@ -961,6 +1000,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
     };
     let mut out = Out {
         shared,
+        input: &setup.input.id,
         line: Line::default(),
         monitor,
         new: 0,
@@ -1059,17 +1099,16 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
 }
 
 /// Plays the test recording once.
-fn play(shared: &Shared) -> Result<()> {
+fn play(shared: &Shared, token: usize, sound: &[f32]) -> Result<()> {
     let _com = Com::new()?;
-    let sound = lock(&shared.tape).clone();
     let all = device::list()?;
     let Some(d) = device::pick(&all, &lock(&shared.outputs)).map(|d| d.id.clone()) else {
         return Ok(());
     };
     let p = Player::new(&d, 0, true)?;
-    let mut rest = &sound[..];
+    let mut rest = sound;
     let mut started = false;
-    while shared.playing.load(Relaxed) && (!rest.is_empty() || p.queued()? > 0) {
+    while shared.play_token.load(Relaxed) == token && (!rest.is_empty() || p.queued()? > 0) {
         let (now, later) = rest.split_at(rest.len().min(p.size - p.queued()?));
         p.write(now)?;
         rest = later;

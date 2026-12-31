@@ -18,7 +18,7 @@ use rustysteel_audio::{
 use rustysteel_common::{
     clips,
     config::{self, Config},
-    ipc::{Conn, MicAction, Request, Response, Role, Server, Source, Status, Update},
+    ipc::{Conn, MicAction, Request, Response, Role, Server, Source, Status, TuneReviewAction, Update},
     locale, log, named, processes,
 };
 use std::{
@@ -97,6 +97,8 @@ pub struct App {
     /// Clips of the last match that the user has not looked at yet
     review: Mutex<Vec<String>>,
     sound: Mutex<Sound>,
+    // Serializes user-initiated tuning transitions across IPC connections, especially save vs cancel.
+    tune_operations: Mutex<()>,
     /// The game whose preset is in use
     playing: Mutex<Option<Seen>>,
     /// The master volume has changed since the last save
@@ -311,6 +313,7 @@ impl App {
         let job = Job::new().map_err(|e| log!("job object: {e}")).ok();
         Self {
             sound: Mutex::new(Sound::new(&dir)),
+            tune_operations: Mutex::new(()),
             playing: Mutex::new(None),
             unsaved: AtomicBool::new(false),
             trouble: Mutex::default(),
@@ -1078,32 +1081,52 @@ impl App {
 
     /// Records the voice as the microphone hears it, and finds the settings that suit it.
     fn tune(self: &Arc<Self>) -> std::io::Result<()> {
-        lock(&self.sound).tune(&self.config().sound)?;
+        let _operation = lock(&self.tune_operations);
+        let generation = lock(&self.sound).tune(&self.config().sound)?;
         let app = self.clone();
         rustysteel_common::named("chore", move || {
             let begun = Instant::now();
             // Longer than the recording, because the microphone may have to start first.
-            while begun.elapsed() < Duration::from_secs(16) && lock(&app.sound).tuning() {
+            while begun.elapsed() < Duration::from_secs(16) && lock(&app.sound).tuning(generation) {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // Before the sound is locked again, because it takes a moment.
-            let found = lock(&app.sound).tuned();
-            let found = found.and_then(|tape| crate::sound::analyse(&tape));
-            let problem = match found {
-                Ok(f) => app
-                    .update(|c| {
-                        c.sound.studio.found = Some(f);
-                        c.sound.studio.on = true;
-                        Ok(())
-                    })
-                    .err()
-                    .map(|e| e.to_string()),
-                Err(e) => Some(e.to_string()),
-            };
-            lock(&app.sound).untuned(problem);
+            let sample = lock(&app.sound).tuned(generation);
+            let Some(sample) = sample else { return };
+            // The sampling plan was temporary. Restore the saved voice before the slower analysis.
             app.apply_sound();
+            let result = sample.and_then(|(input, tape)| {
+                let found = crate::sound::analyse(&tape)?;
+                Ok((input, tape, found))
+            });
+            lock(&app.sound).complete_tune(generation, result);
         });
         Ok(())
+    }
+
+    fn cancel_tune(&self) {
+        let _operation = lock(&self.tune_operations);
+        let restore = lock(&self.sound).cancel_tune();
+        if restore {
+            self.apply_sound();
+        }
+    }
+
+    fn review_tune(&self, generation: u64, action: TuneReviewAction) -> std::io::Result<()> {
+        let _operation = lock(&self.tune_operations);
+        match action {
+            TuneReviewAction::Before | TuneReviewAction::After => {
+                lock(&self.sound).preview_tune(generation, &self.config().sound, action == TuneReviewAction::After)
+            }
+            TuneReviewAction::Discard => lock(&self.sound).discard_tune(generation),
+            TuneReviewAction::Apply => {
+                let result = lock(&self.sound).take_review(generation, &self.config().sound)?;
+                let saved = self.update(|c| result.apply(&mut c.sound));
+                if saved.is_err() {
+                    lock(&self.sound).restore_review(result, &self.config().sound);
+                }
+                saved
+            }
+        }
     }
 
     /// While holding the config lock, switch the child to the effective source.
@@ -1700,6 +1723,13 @@ impl App {
                 Request::SetMute { channel, muted } => done(self.set_mute(channel, muted)),
                 Request::Inputs => tell(crate::sound::inputs()),
                 Request::Mic { action: MicAction::Tune } => done(self.tune()),
+                Request::Mic {
+                    action: MicAction::CancelTune,
+                } => {
+                    self.cancel_tune();
+                    Response::Ok
+                }
+                Request::TuneReview { generation, action } => done(self.review_tune(generation, action)),
                 Request::Voices => Response::Voices {
                     voices: crate::sound::voices(),
                 },
@@ -1760,6 +1790,7 @@ impl App {
         if role == Some(Role::Ui) {
             // The switch for this is in the window that has just closed.
             let _ = lock(&self.sound).mic(MicAction::Deafen);
+            self.cancel_tune();
         }
     }
 

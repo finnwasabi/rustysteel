@@ -75,6 +75,7 @@ export const refresh = async () => T.onRefreshCall?.();
 export const change = async edit => { edit(state.config); for (const f of T.refreshers) f(); return true; };
 export const slider = options => { const s = fake(); s.out = fake(); T.sliders.push(options); return s; };
 export const latest = send => value => send(value);
+export const follow = control => control;
 export const square = (name, label, onclick) => make('button', { onclick });
 export const decibels = v => `${v} dB`;
 export const readable = e => String(e?.message ?? e);
@@ -117,6 +118,6 @@ export const devices = async () => [], importSonar = () => {}, ordered = () => [
 export const missing = () => T.missing, startup = () => {};
 export const find = () => {}, HEAD = '';
 export const check = fake, voice = () => [];
-export const changer = fake, studio = fake, meter = fake, icon = fake;
+export const changer = fake, studio = fake, tuningSummary = fake, meter = fake, icon = fake;
 
 export const settled = async () => {};
