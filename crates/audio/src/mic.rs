@@ -33,7 +33,7 @@ use windows::{
             IAudioRenderClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS_RAW, WAVEFORMATEX,
         },
-        System::Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
+        System::Threading::{AvSetMmThreadCharacteristicsW, CreateEventW, ResetEvent, WaitForSingleObject},
     },
 };
 
@@ -161,7 +161,7 @@ struct Shared {
     /// Go past the effects that Windows and the maker of the microphone put on it
     raw: AtomicBool,
     compatibility: AtomicBool,
-    /// f32 bits: what the slider of the virtual microphone does to the sound, see `Volume`
+    /// f32 bits: what the slider of the virtual microphone does to the sound, or NaN when unknown, see `Volume`
     gain: AtomicU32,
     /// An app records
     recorded: AtomicBool,
@@ -496,6 +496,8 @@ fn supervise(shared: &Arc<Shared>) {
             match volume.read(&wire.id) {
                 Ok(gain) => shared.gain.store(gain.to_bits(), Relaxed),
                 Err(e) => {
+                    // It may be muted by now, so silence until it is known again.
+                    shared.gain.store(f32::NAN.to_bits(), Relaxed);
                     volume = Volume::default();
                     problem = problem.or(Some(e.to_string()));
                 }
@@ -644,7 +646,7 @@ impl Capture {
     }
 
     /// Gives every packet that has arrived to `chain`, and what comes out of that to `out`.
-    fn read(&mut self, chain: &mut Chain, health: &mut Health, mut out: impl FnMut(&[f32])) -> Result<()> {
+    fn read(&mut self, chain: &mut Chain, health: &mut Health, out: &mut Out<'_>) -> Result<()> {
         // SAFETY: the packet has `frames` frames in the format from `new`, and is not used after its release.
         unsafe {
             while self.packets.GetNextPacketSize()? > 0 {
@@ -672,7 +674,7 @@ impl Capture {
                     flags & windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
                     truncated > 0,
                 );
-                chain.process(&self.mono, |y| out(y.as_flattened()));
+                out.packet(chain, &self.mono);
             }
         }
         Ok(())
@@ -838,6 +840,18 @@ struct Out<'a> {
 }
 
 impl Out<'_> {
+    /// Takes one packet of the microphone through `chain`. The effects and the soundboard hand it on in pieces, but the
+    /// queues have to last until the next whole packet.
+    fn packet(&mut self, chain: &mut Chain, mono: &[[f32; 1]]) {
+        let before = self.new;
+        chain.process(mono, |x| self.put(x.as_flattened()));
+        let frames = self.new - before;
+        self.line.note_arrival(frames);
+        if let Some((_, line)) = &mut self.monitor {
+            line.note_arrival(frames);
+        }
+    }
+
     /// Takes the voice, and adds the soundboard to it. The recording is of the voice alone.
     fn put(&mut self, x: &[f32]) {
         self.tape(x);
@@ -899,6 +913,18 @@ fn fade(piece: &mut [f32], from: f32, to: f32) {
     let step = (to - from) / piece.len().max(1) as f32;
     for (i, x) in piece.iter_mut().enumerate() {
         *x *= if step == 0.0 { to } else { from + step * (i + 1) as f32 };
+    }
+}
+
+/// Unknown endpoint volume must not pass even one piece at the last known gain. A regular mute/slider change still ramps.
+fn wire_gain(piece: &mut [f32], gain: &mut f32, to: f32) {
+    if !to.is_finite() {
+        piece.fill(0.0);
+        *gain = 0.0;
+    } else {
+        let from = if gain.is_finite() { *gain } else { 0.0 };
+        fade(piece, from, to);
+        *gain = to;
     }
 }
 
@@ -1057,15 +1083,15 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
         }
         out.new = 0;
         capture.cut_off = shared.recording.load(Relaxed).then_some(0);
-        capture.read(&mut chain, health, |x| out.put(x))?;
+        capture.read(&mut chain, health, &mut out)?;
         // Short pieces go at once: waiting would win half a millisecond, and on a busy PC a sleep ends milliseconds late.
         if !wire.alone {
             let last = (woke + period).checked_sub(margin).unwrap_or(woke);
             std::thread::sleep(last.checked_sub(CLOSE).unwrap_or(woke).saturating_duration_since(Instant::now()));
-            capture.read(&mut chain, health, |x| out.put(x))?;
+            capture.read(&mut chain, health, &mut out)?;
             std::thread::sleep(last.saturating_duration_since(Instant::now()));
             out.new = 0;
-            capture.read(&mut chain, health, |x| out.put(x))?;
+            capture.read(&mut chain, health, &mut out)?;
         }
         if let Some(n) = capture.cut_off.filter(|n| *n > 0) {
             shared.cut_off.fetch_add(n, Relaxed);
@@ -1074,7 +1100,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
         out.line.take(&mut piece[..free], out.new);
         if wire.alone {
             let to = f32::from_bits(shared.gain.load(Relaxed));
-            fade(&mut piece[..free], std::mem::replace(&mut gain, to), to);
+            wire_gain(&mut piece[..free], &mut gain, to);
         }
         wire.write(&piece[..free])?;
         // Two pieces are on the way at any time. So this one was too late when two have gone since the wake-up before.
@@ -1095,11 +1121,17 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             }
         }
         if shared.rewire.swap(false, Relaxed) {
-            drop(wire); // it can only be there once
+            // It can only be there once.
+            drop(wire);
+            // SAFETY: the event is open. A signal left by the old stream would count as the first piece of the new one.
+            unsafe { ResetEvent(event.0)? };
             Wire { player: wire, period, size } = Wire::open(shared, setup, &event)?;
             health.opened(wire.alone, size);
             wire.start()?;
             piece.resize(size.max(LEAD), 0.0);
+            margin = MARGIN;
+            // The shared mixer does not keep it up to date.
+            gain = f32::from_bits(shared.gain.load(Relaxed));
             before = Instant::now();
             misses = Misses::new(before);
             continue;
@@ -1290,6 +1322,124 @@ mod tests {
             }
             assert_eq!(misses.missed(later, pace), (pace < PIECES.len()).then_some(pace + 1));
         }
+    }
+
+    fn voice_plan(steady: f32) -> Plan {
+        use rustysteel_dsp::{
+            eq::{Band, Kind, SECTIONS},
+            polish,
+            voice::Settings,
+        };
+        Plan {
+            settings: Settings { steady, ..Settings::OFF },
+            bands: [Band {
+                enabled: false,
+                q: 1.0,
+                frequency: 1000.0,
+                gain: 0.0,
+                kind: Kind::Peak,
+            }; SECTIONS],
+            gain: 1.0,
+            echo: false,
+            changer: None,
+            polish: polish::Settings::OFF,
+            studio: None,
+        }
+    }
+
+    /// Packets of 480 frames through the steady noise reduction, which hands them on in pieces of 128, to an end that takes
+    /// 144. Returns how often it ran dry, and the frame at which sound was first heard. Without `whole` the queue only
+    /// gets to know the pieces.
+    fn reduced_voice(whole: bool) -> (u32, usize) {
+        let mut chain = Chain::new(&voice_plan(0.5));
+        let shared = Shared::default();
+        let mut out = Out {
+            shared: &shared,
+            input: "",
+            line: Line::default(),
+            monitor: None,
+            new: 0,
+        };
+        let mut piece = [0.0f32; 144];
+        let mut made = 0usize;
+        let mut first = None;
+        for round in 1..=RATE as usize * 10 / piece.len() {
+            let now = round * piece.len();
+            out.new = 0;
+            while made + 480 <= now {
+                let mono: [[f32; 1]; 480] = std::array::from_fn(|i| [((made + i) as f32 * 0.13).sin() * 0.3]);
+                if whole {
+                    out.packet(&mut chain, &mono);
+                } else {
+                    chain.process(&mono, |x| out.put(x.as_flattened()));
+                }
+                made += mono.len();
+            }
+            out.line.take(&mut piece, out.new);
+            if first.is_none() {
+                first = piece.iter().position(|x| x.abs() > 1e-3).map(|at| now + at);
+            }
+        }
+        (out.line.dry, first.expect("no sound came out"))
+    }
+
+    #[test]
+    fn effects_that_work_in_blocks_do_not_make_the_queue_run_dry() {
+        let (old_dry, old_first) = reduced_voice(false);
+        let (dry, first) = reduced_voice(true);
+        println!("pieces: dry={old_dry} first={old_first}, whole packets: dry={dry} first={first}");
+        assert!(old_dry > 0, "the pieces alone no longer show the problem");
+        assert_eq!(dry, 0);
+        // It waits for the second packet, three pieces later, and not longer.
+        assert_eq!(first - old_first, 3 * 144);
+    }
+
+    #[test]
+    fn unprocessed_physical_packet_is_bit_identical() {
+        let shared = Shared::default();
+        let make_out = || Out {
+            shared: &shared,
+            input: "",
+            line: Line::default(),
+            monitor: None,
+            new: 0,
+        };
+        let (mut before, mut after) = (make_out(), make_out());
+        let (mut a, mut b) = (Chain::new(&voice_plan(0.0)), Chain::new(&voice_plan(0.0)));
+        let (mut x, mut y) = ([0.0f32; 144], [0.0f32; 144]);
+        let mut made = 0usize;
+        for round in 1..=1000 {
+            before.new = 0;
+            after.new = 0;
+            while made + 480 <= round * x.len() {
+                let mono: [[f32; 1]; 480] = std::array::from_fn(|i| [((made + i) as f32 * 0.13).sin() * 0.3]);
+                a.process(&mono, |v| before.put(v.as_flattened()));
+                after.packet(&mut b, &mono);
+                made += mono.len();
+            }
+            before.line.take(&mut x, before.new);
+            after.line.take(&mut y, after.new);
+            assert_eq!(x.map(f32::to_bits), y.map(f32::to_bits));
+        }
+        assert_eq!(before.line.dry, after.line.dry);
+    }
+
+    #[test]
+    fn unknown_volume_is_immediately_silent_and_recovers_from_zero() {
+        let mut gain = 1.0;
+        let mut piece = [1.0; 4];
+        wire_gain(&mut piece, &mut gain, f32::NAN);
+        assert_eq!((piece, gain), ([0.0; 4], 0.0));
+        piece = [1.0; 4];
+        wire_gain(&mut piece, &mut gain, 0.001);
+        assert_eq!(piece, [0.00025, 0.0005, 0.00075, 0.001]);
+        piece = [1.0; 4];
+        wire_gain(&mut piece, &mut gain, 0.001);
+        assert_eq!(piece, [0.001; 4]);
+        gain = f32::NAN; // a rewire before metadata becomes available
+        piece = [1.0; 4];
+        wire_gain(&mut piece, &mut gain, 0.0);
+        assert_eq!((piece, gain), ([0.0; 4], 0.0));
     }
 
     #[test]

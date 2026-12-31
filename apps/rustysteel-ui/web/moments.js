@@ -6,7 +6,7 @@ import { icon } from './icons.js';
 import { rules } from './auto.js';
 import { play } from './editor.js';
 import { exportClip, grabClip, isEdited, montage, share, siteName } from './share.js';
-import { $, ask, change, choose, empty, fail, hotkey, invoke, keycaps, make, menu, once, onRefresh, popover, question, redraw, search, segments, square, state, text, thrift, toast, toggle } from './ui.js';
+import { $, ask, change, choose, durable, empty, fail, hotkey, invoke, keycaps, make, menu, once, onRefresh, popover, question, redraw, search, segments, square, state, text, thrift, toast, toggle } from './ui.js';
 
 export let library = { clips: [], folder: '', free: 0, total: 0, memory: 0 }, loaded = false;
 const view = { wanted: '', game: '', starred: false, source: '', tag: '', state: '', sort: 'new', rows: localStorage.rows === '1' };
@@ -176,10 +176,19 @@ export function details(id) {
 /// The file is a new one, even when it has the name of one that was deleted.
 export const renew = id => known.delete(id);
 
-let edits = 0, saving = Promise.resolve();
+let edits = 0;
+const saving = new Set();
 /// Ends when all notes are saved
-export const saved = () => saving;
-export const edit = (c, what) => { edits++; return saving = invoke('edit_clip', { id: c.id, what }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail(tr("moments.not_saved", "Not saved"))).finally(() => { edits++; }); };
+export const saved = async () => { while (saving.size) await Promise.allSettled([...saving]); };
+export const edit = (c, what) => {
+  edits++;
+  const work = durable(invoke('edit_clip', { id: c.id, what }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail(tr("moments.not_saved", "Not saved"))).finally(() => { edits++; }));
+  // An older one may take longer than the last.
+  saving.add(work);
+  const done = () => saving.delete(work);
+  work.then(done, done);
+  return work;
+};
 /// Whether the file of a clip is gone. Then the list knows it as well.
 export async function lost(c) {
   await load(true).catch(() => {});

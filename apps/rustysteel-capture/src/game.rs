@@ -122,14 +122,20 @@ impl<T> Focus<T> {
     }
 }
 
-fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> Focus<Game> {
+/// The client area of a window that is there to be seen.
+fn shown(window: HWND) -> Option<RECT> {
     let mut r = RECT::default();
-    let mut pid = 0;
     // SAFETY: a stale window handle only makes these calls fail.
+    unsafe { (IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && GetClientRect(window, &mut r).is_ok()).then_some(r) }
+}
+
+fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> Focus<Game> {
+    let Some(r) = shown(window) else {
+        return Focus::Other;
+    };
+    let mut pid = 0;
+    // SAFETY: a stale window handle only makes this call fail.
     unsafe {
-        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || GetClientRect(window, &mut r).is_err() {
-            return Focus::Other;
-        }
         GetWindowThreadProcessId(window, Some(&mut pid));
     }
     let Some(path) = process_path(pid).filter(|_| pid != 0) else {
@@ -299,7 +305,9 @@ pub fn fills_screen(game: &Game, screen: HMONITOR) -> bool {
     }
 }
 
-/// Check the foreground handle per frame, but look up a path only if it changes.
+/// Screen capture is guarded on each frame. A process path is read only when
+/// the foreground HWND changes or is shown again, not at capture FPS. Screen capture still
+/// covers all visible content; exclusions deliberately concern foreground.
 pub struct ScreenGuard(Option<HWND>, bool);
 
 impl ScreenGuard {
@@ -307,20 +315,42 @@ impl ScreenGuard {
         Self(None, false)
     }
 
-    pub fn excluded(&mut self, cfg: &Capture) -> bool {
-        // SAFETY: no preconditions.
-        let window = unsafe { GetForegroundWindow() };
+    /// A window that is not shown blocks nothing, as in `check`. That is never remembered as the answer for its program, because
+    /// the same window can be shown a moment later.
+    fn cached(&mut self, window: HWND, shown: bool, classify: impl FnOnce() -> bool) -> bool {
+        if !shown {
+            *self = Self::new();
+            return false;
+        }
         if self.0 != Some(window) {
             self.0 = Some(window);
-            let mut pid = 0;
-            // SAFETY: the PID output is initialized; stale window fails.
-            unsafe {
-                GetWindowThreadProcessId(window, Some(&mut pid));
-            }
-            self.1 = pid != 0 && process_path(pid).is_some_and(|path| listed(&cfg.ignored_games, file_name(&path)));
+            self.1 = classify();
         }
         self.1
     }
+
+    /// Mixed or explicit full-screen capture blocks excluded programs. Desktop
+    /// only also blocks known games, including ones too small for game capture.
+    pub fn blocked(&mut self, cfg: &Capture, profiles: &[Profile]) -> bool {
+        // SAFETY: no preconditions; stale handles fail below.
+        let window = unsafe { GetForegroundWindow() };
+        // A cached allowed foreground stays allowed even if hidden, whereas a
+        // hidden window is never cached. No extra Win32 geometry checks at FPS
+        // for a stable allowed foreground; a blocked frame ends capture.
+        let visible = self.0 == Some(window) && !self.1 || shown(window).is_some();
+        self.cached(window, visible, || {
+            let mut pid = 0;
+            // SAFETY: output is initialized and stale window simply fails.
+            unsafe {
+                GetWindowThreadProcessId(window, Some(&mut pid));
+            }
+            pid != 0 && process_path(pid).is_some_and(|path| screen_blocks_path(&path, cfg, profiles))
+        })
+    }
+}
+
+fn screen_blocks_path(path: &str, cfg: &Capture, profiles: &[Profile]) -> bool {
+    listed(&cfg.ignored_games, file_name(path)) || (!cfg.games && is_game(path, true, cfg, profiles))
 }
 
 /// The screen with this name, else the main one
@@ -352,6 +382,55 @@ pub fn screen(name: &str) -> HMONITOR {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_guard_reacts_to_fast_focus_changes_and_caches_unchanged_handles() {
+        let mut guard = ScreenGuard::new();
+        let (mut a, mut b) = (0u8, 0u8);
+        let desktop = HWND((&raw mut a).cast());
+        let game = HWND((&raw mut b).cast());
+        assert!(!guard.cached(desktop, true, || false));
+        assert!(!guard.cached(desktop, true, || panic!("no process lookup on repeated frames")));
+        assert!(guard.cached(game, true, || true));
+        assert!(guard.cached(game, true, || panic!("no repeated lookup")));
+        assert!(!guard.cached(desktop, true, || false));
+    }
+
+    #[test]
+    fn screen_guard_ignores_a_window_only_while_it_is_not_shown() {
+        let mut guard = ScreenGuard::new();
+        let mut a = 0u8;
+        let game = HWND((&raw mut a).cast());
+        // In front before it is visible: no lookup, and no answer that would stay when it appears.
+        assert!(!guard.cached(game, false, || panic!("no lookup for a hidden window")));
+        assert!(!guard.cached(game, false, || panic!("no lookup for a hidden window")));
+        assert!(guard.cached(game, true, || true));
+        assert!(guard.cached(game, true, || panic!("no repeated lookup")));
+        // Minimized and restored
+        assert!(!guard.cached(game, false, || panic!("no lookup for a minimized window")));
+        assert!(guard.cached(game, true, || true));
+        assert!(shown(HWND::default()).is_none());
+        assert!(ScreenGuard::new().0.is_none());
+    }
+
+    #[test]
+    fn desktop_only_blocks_recognized_games_but_mixed_only_blocks_exclusions() {
+        let mut cfg = Capture {
+            desktop: true,
+            games: false,
+            ..Capture::default()
+        };
+        let game = r"C:\Games\VALORANT-Win64-Shipping.exe";
+        let plain = r"C:\Tools\editor.exe";
+        assert!(screen_blocks_path(game, &cfg, &[]));
+        assert!(!screen_blocks_path(plain, &cfg, &[]));
+        cfg.games = true;
+        assert!(!screen_blocks_path(game, &cfg, &[]));
+        cfg.ignored_games.push("editor.exe".into());
+        assert!(screen_blocks_path(plain, &cfg, &[]));
+        cfg.games = false;
+        assert!(screen_blocks_path(plain, &cfg, &[]));
+    }
 
     #[test]
     fn screen_recording_waits_for_the_chosen_monitor_but_games_are_unaffected() {

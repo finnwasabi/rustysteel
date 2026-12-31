@@ -142,9 +142,10 @@ fn places(folder: &Path) -> Option<(PathBuf, PathBuf)> {
     (!part.exists() && !path.exists()).then_some((part, path))
 }
 
-/// The ring is only locked while the places of the packets are copied.
+/// The ring is only locked while one bounded batch is copied. A packet is held here until the next one comes, and in the ring's own
+/// memory that would close its last piece each time and use up the budget of the pictures.
 fn read(ring: &Mutex<Ring>, cursor: &mut Cursor) -> Result<Vec<Kept>, String> {
-    let packets = crate::lock(ring).after(cursor, PACKETS, BYTES);
+    let packets = crate::lock(ring).after_owned(cursor, PACKETS, BYTES);
     packets.map_err(|e| e.to_string())
 }
 
@@ -763,6 +764,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ring::{tests::realistic, Budget, PICTURE, SOUND};
 
     const FRAME: i64 = SECOND / 50;
 
@@ -804,9 +806,26 @@ mod tests {
         use std::sync::atomic::Ordering::Release;
         let folder = std::env::temp_dir().join(format!("rustysteel-manual-stream-{}-{}", std::process::id(), clock::now()));
         std::fs::create_dir(&folder).unwrap();
+        // 20 Mbps and 60 pictures a second, through the same checks as those of a real encoder. The budget has room for some 55
+        // pieces, so this fails if the worker makes the ring start a new one for each picture.
+        const FPS: i64 = 60;
+        const KBPS: usize = 20_000;
+        const FRAMES: i64 = 3 * FPS;
+        let budget = Budget::new(KBPS as u32, FPS as u32);
         let start = clock::now();
-        let ring = Arc::new(Mutex::new(Ring::new(SECOND, 1024)));
-        crate::lock(&ring).push(&frame(start - FRAME, true));
+        let at = move |n: i64| start + n * SECOND / FPS;
+        let real = move |n: i64, key: bool| {
+            let mut data = vec![0x21; realistic(KBPS, FPS as usize, if key { 0 } else { 1 })];
+            data[..8].copy_from_slice(&[0, 0, 0, 1, if key { 0x65 } else { 0x41 }, 0x88, 0x84, n as u8]);
+            Packet {
+                data: data.into(),
+                time: at(n),
+                duration: at(n + 1) - at(n),
+                key,
+            }
+        };
+        let ring = Arc::new(Mutex::new(Ring::new(SECOND, PICTURE)));
+        crate::lock(&ring).push_picture(&real(-1, true), &budget).unwrap();
         let stop = Arc::new(AtomicI64::new(i64::MAX));
         let progress = Arc::new(AtomicU32::new(0));
         let tracks = crate::Tracks {
@@ -818,24 +837,34 @@ mod tests {
         let writer_ring = ring.clone();
         let writer_stop = stop.clone();
         let producer = std::thread::spawn(move || {
-            for n in 0..120 {
-                let mut p = frame(start + n * FRAME, n % 25 == 0);
-                p.data = [0, 0, 0, 1, if p.key { 0x65 } else { 0x41 }, 0x88, 0x84, n as u8].into();
-                crate::lock(&writer_ring).push(&p);
-                std::thread::sleep(Duration::from_millis(20));
+            let (mut bytes, mut peak) = (0, 0);
+            for n in 0..FRAMES {
+                while clock::now() < at(n) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let p = real(n, n % FPS == 0);
+                bytes += p.data.len() as u64;
+                let mut ring = crate::lock(&writer_ring);
+                ring.push_picture(&p, &budget).unwrap();
+                peak = peak.max(ring.allocated());
             }
-            writer_stop.store(start + 120 * FRAME, Release);
+            writer_stop.store(at(FRAMES), Release);
+            (bytes, peak)
         });
-        let result = run(tracks, folder.clone(), start, stop, progress, 50);
-        producer.join().unwrap();
+        let result = run(tracks, folder.clone(), start, stop, progress, FPS as u32);
+        let (bytes, peak) = producer.join().unwrap();
+        // The ring never has more than two seconds, which are 5 MB.
+        assert!(peak < 16 << 20, "{peak}");
         let result = result.unwrap();
         assert!(result.interrupted.is_none(), "{result:?}");
         let path = PathBuf::from(&result.path);
+        // Every start code becomes a length of the same size, so all of the payload is in the file.
+        assert!(std::fs::metadata(&path).unwrap().len() > bytes);
         let clip = Mp4::open(&path).unwrap();
         let video = clip.picture().unwrap();
-        assert_eq!(video.packets.len(), 120);
+        assert_eq!(video.packets.len(), FRAMES as usize);
         assert!(video.packets.first().unwrap().key);
-        assert_eq!(video.packets.iter().map(|p| p.duration as u64).sum::<u64>(), 216_000);
+        assert_eq!(video.packets.iter().map(|p| p.duration as u64).sum::<u64>(), 270_000);
         drop(clip);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(folder).unwrap();
@@ -892,8 +921,10 @@ mod tests {
             kind.SetUINT64(&MF_MT_FRAME_RATE, 25 << 32 | 1).unwrap();
         }
 
-        let ring = Arc::new(Mutex::new(Ring::new(SECOND, 1 << 20)));
-        let sound = Arc::new(Mutex::new(Ring::new(SECOND, 1 << 20)));
+        // The sizes of the recorder, and a budget with room for 13 pieces, which is far fewer than there are pictures
+        let budget = Budget::new(4_000, 25);
+        let ring = Arc::new(Mutex::new(Ring::new(SECOND, PICTURE)));
+        let sound = Arc::new(Mutex::new(Ring::new(SECOND, SOUND)));
         let tracks = crate::Tracks {
             kind: Arc::new(crate::media::Type(kind)),
             picture: ring.clone(),
@@ -906,12 +937,13 @@ mod tests {
         let cutoff = start + SECOND * 12 / 5;
         let noisy = pack::pack(&[[20_000; 2]; BLOCK]);
         let silent = pack::pack(&[[0; 2]; BLOCK]);
-        crate::lock(&ring).push(&Packet {
+        let before = Packet {
             data: frames[0].clone().into(),
             time: start - SECOND / 25,
             duration: SECOND / 25,
             key: true,
-        });
+        };
+        crate::lock(&ring).push_picture(&before, &budget).unwrap();
         crate::lock(&sound).push(&Packet {
             data: noisy.clone().into(),
             time: start - LENGTH,
@@ -932,12 +964,13 @@ mod tests {
                     stopped = true;
                 }
                 if vid < frames.len() && now >= v {
-                    crate::lock(&ring).push(&Packet {
+                    let p = Packet {
                         data: frames[vid].clone().into(),
                         time: v,
                         duration: SECOND / 25,
                         key: vid.is_multiple_of(25),
-                    });
+                    };
+                    crate::lock(&ring).push_picture(&p, &budget).unwrap();
                     vid += 1;
                 }
                 if a < start + 3 * SECOND && now >= a {

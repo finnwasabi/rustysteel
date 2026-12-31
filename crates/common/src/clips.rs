@@ -2,15 +2,17 @@
 //! Kept in `clips.json` beside the settings. The window and the main process both write it, so each change takes a lock.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
-    os::windows::ffi::OsStrExt,
+    os::windows::{ffi::OsStrExt, io::AsRawHandle},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use windows::{
     core::{implement, Ref, HRESULT, PCWSTR},
     Win32::{
-        Foundation::E_ABORT,
+        Foundation::{E_ABORT, HANDLE},
+        Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
         System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
         UI::Shell::{
             FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
@@ -133,13 +135,35 @@ pub fn add(dir: &Path, new: HashMap<String, Note>) -> io::Result<usize> {
     Ok(added)
 }
 
-fn edit_all(dir: &Path, change: impl FnOnce(&mut HashMap<String, Note>)) -> io::Result<()> {
+/// Keeps every other writer of the notes out, also in other processes, until the file is closed. Not to be taken twice.
+fn hold(dir: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(dir)?;
     let lock = fs::File::create(dir.join("clips.lock"))?;
-    lock.lock()?; // let go when it is closed
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Works with the notes while nobody can change them, for whoever throws away what they do not name. Fails when there are none,
+/// when they are broken, and when a broken or unfinished file beside them may know more.
+pub fn with_all_notes<T>(dir: &Path, work: impl FnOnce(&HashMap<String, Note>) -> io::Result<T>) -> io::Result<T> {
+    let _lock = hold(dir)?;
+    for f in fs::read_dir(dir)? {
+        let name = f?.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with("clips.broken-") || name == "clips.part" {
+            return Err(io::Error::other(format!("{name} may know more than clips.json")));
+        }
+    }
+    let all: HashMap<String, Note> = serde_json::from_slice(&crate::patiently(|| fs::read(file(dir)))?)?;
+    work(&all)
+}
+
+fn edit_all(dir: &Path, change: impl FnOnce(&mut HashMap<String, Note>)) -> io::Result<()> {
+    let _lock = hold(dir)?;
     let mut all = match try_notes(dir) {
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
-            let kept = crate::set_aside(&file(dir))?;
+            // The broken file stays until the new one replaces it, so it never looks as if there were no notes.
+            let data = crate::patiently(|| fs::read(file(dir)))?;
+            let kept = crate::keep_copy(&file(dir), &data)?;
             crate::log!("clips.json is broken, kept as {}: {e}", kept.display());
             HashMap::new()
         }
@@ -149,16 +173,117 @@ fn edit_all(dir: &Path, change: impl FnOnce(&mut HashMap<String, Note>)) -> io::
     crate::write(&file(dir), &serde_json::to_vec_pretty(&all)?)
 }
 
+/// Which file a path leads to, however the path is written, and what the file is like
+#[derive(Debug, PartialEq)]
+struct Identity {
+    /// As it is on disk, so that capital letters count only where they do for Windows
+    path: PathBuf,
+    /// Volume and number of the file; unknown identity cannot be recycled safely.
+    id: (u32, u64),
+    bytes: u64,
+    modified: SystemTime,
+}
+
+impl Identity {
+    fn of(path: &Path) -> io::Result<Self> {
+        let f = fs::File::open(path)?;
+        let about = f.metadata()?;
+        if !about.is_file() {
+            return Err(io::Error::other("the clip is not a file"));
+        }
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the file is open and the struct lives through the call.
+        unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }?;
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        if index == 0 {
+            return Err(io::Error::other("the file has no known identity"));
+        }
+        Ok(Self {
+            path: fs::canonicalize(path)?,
+            id: (info.dwVolumeSerialNumber, index),
+            bytes: about.len(),
+            modified: about.modified()?,
+        })
+    }
+}
+
+/// An automatic clip that may go, as it was when it was found
+#[derive(Debug, PartialEq)]
+struct Old {
+    path: PathBuf,
+    file: Identity,
+    note: Note,
+}
+
+/// See `too_many`. A file that has several notes, under other spellings of its path, is safe when one of them says so.
+fn surplus(notes: &HashMap<String, Note>, keep: usize) -> io::Result<Vec<Old>> {
+    let mut all = vec![];
+    let (mut paths, mut ids) = (HashSet::new(), HashSet::new());
+    for (path, note) in notes {
+        let may_go = note.auto && !note.starred;
+        match Identity::of(Path::new(path)) {
+            Ok(file) if may_go => all.push(Old {
+                path: path.into(),
+                file,
+                note: note.clone(),
+            }),
+            Ok(file) => {
+                paths.insert(file.path);
+                ids.insert(file.id);
+            }
+            Err(e) if may_go || e.kind() == io::ErrorKind::NotFound => {}
+            // It is to be kept, and could be any of the others.
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
+        }
+    }
+    all.sort_by(|a, b| (a.file.modified, &a.path).cmp(&(b.file.modified, &b.path)));
+    // Keep conflicting alias notes rather than choosing which is authoritative. Identical duplicates count once.
+    let mut first = HashMap::new();
+    for o in &all {
+        if let Some(other) = first.insert(o.file.id, &o.note) {
+            if *other != o.note {
+                ids.insert(o.file.id);
+            }
+        }
+    }
+    all.retain(|o| {
+        let path = paths.insert(o.file.path.clone());
+        let id = ids.insert(o.file.id);
+        path && id
+    });
+    all.truncate(all.len().saturating_sub(keep));
+    Ok(all)
+}
+
 /// Automatic clips without a star that are more than `keep`, the oldest ones. Clips that are gone do not count.
 pub fn too_many(dir: &Path, keep: usize) -> Vec<PathBuf> {
-    let mut all: Vec<_> = notes(dir)
-        .into_iter()
-        .filter(|(_, n)| n.auto && !n.starred)
-        .filter_map(|(p, _)| Some((fs::metadata(&p).ok()?.modified().ok()?, PathBuf::from(p))))
-        .collect();
-    all.sort();
-    all.truncate(all.len().saturating_sub(keep));
-    all.into_iter().map(|(_, p)| p).collect()
+    let old = with_all_notes(dir, |n| surplus(n, keep)).unwrap_or_else(|e| {
+        crate::log!("old automatic clips: {e}");
+        vec![]
+    });
+    old.into_iter().map(|o| o.path).collect()
+}
+
+/// Hands the clips that are too many to `discard`, one by one. Right before each, and while nobody can change the notes, it looks
+/// again: the clip must be the same file with the same note, and still be one too many. `discard` must not change notes.
+/// `keep` is asked each time, and 0 keeps them all.
+pub fn prune(dir: &Path, keep: impl Fn() -> u32, mut discard: impl FnMut(&Path)) -> io::Result<()> {
+    let old = |notes: &HashMap<String, Note>| -> io::Result<Vec<Old>> {
+        match keep() {
+            0 => Ok(vec![]),
+            n => surplus(notes, n as usize),
+        }
+    };
+    for clip in with_all_notes(dir, old)? {
+        // Only for one clip at a time, because the shell can be slow and the window may want to save a note.
+        with_all_notes(dir, |notes| {
+            if old(notes)?.contains(&clip) {
+                discard(&clip.path);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// Stops a deletion that would be for good. The flags alone do not: Windows deletes for good what the bin cannot take.
@@ -344,6 +469,117 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_changes_before_its_turn_stays() {
+        fn key(p: &Path) -> String {
+            p.display().to_string()
+        }
+        type Change = fn(&Path, &mut HashMap<String, Note>);
+        let changes: [(&str, Change); 5] = [
+            ("star", |p, all| all.get_mut(&key(p)).unwrap().starred = true),
+            ("title", |p, all| all.get_mut(&key(p)).unwrap().title = "Mine".into()),
+            ("marks", |p, all| all.get_mut(&key(p)).unwrap().marks.push(Mark::default())),
+            ("alias", |p, all| {
+                let other = p.parent().unwrap().join(".").join(p.file_name().unwrap());
+                let note = Note {
+                    starred: true,
+                    ..Note::default()
+                };
+                all.insert(key(&other), note);
+            }),
+            ("replaced", |p, _| fs::write(p, "another").unwrap()),
+        ];
+        for (name, change) in changes {
+            let d = automatic(name);
+            let mut gone = vec![];
+            // Nothing is deleted here. The lock is held, so the notes are written past it.
+            prune(
+                &d,
+                || 1,
+                |p| {
+                    gone.push(p.to_path_buf());
+                    let mut all = notes(&d);
+                    change(&d.join("2.mp4"), &mut all);
+                    crate::write(&file(&d), &serde_json::to_vec(&all).unwrap()).unwrap();
+                },
+            )
+            .unwrap();
+            assert_eq!(gone, [d.join("1.mp4")], "{name}");
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_number_to_keep_is_asked_each_time() {
+        let d = automatic("keep");
+        let mut gone = vec![];
+        prune(&d, || 1, |p| gone.push(p.to_path_buf())).unwrap();
+        assert_eq!(gone, [d.join("1.mp4"), d.join("2.mp4")]);
+        let keep = std::cell::Cell::new(1);
+        let mut gone = 0;
+        prune(
+            &d,
+            || keep.get(),
+            |_| {
+                gone += 1;
+                keep.set(0);
+            },
+        )
+        .unwrap();
+        assert_eq!(gone, 1, "0 keeps them all");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn one_file_under_two_paths_counts_once_and_is_safe_with_one_star() {
+        let d = automatic("twice");
+        let alias = d.join(".").join("1.mp4");
+        edit(&d, &alias, |n| {
+            n.auto = true;
+            n.title = "Ace".into();
+        })
+        .unwrap();
+        assert_eq!(too_many(&d, 2).len(), 1);
+        assert!(too_many(&d, 3).is_empty());
+        edit(&d, &alias, |n| n.title = "Mine".into()).unwrap();
+        assert_eq!(too_many(&d, 1), [d.join("2.mp4")]);
+        edit(&d, &alias, |n| n.starred = true).unwrap();
+        assert_eq!(too_many(&d, 1), [d.join("2.mp4")]);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn nothing_goes_while_something_is_unclear() {
+        let d = automatic("unclear");
+        // A folder cannot be opened as a file, like a clip that Windows does not let us see.
+        let closed = d.join("closed.mp4");
+        fs::create_dir(&closed).unwrap();
+        edit(&d, &closed, |n| n.starred = true).unwrap();
+        assert!(prune(&d, || 1, |_| panic!("a clip went")).is_err());
+        fs::write(file(&d), "{ half").unwrap();
+        assert!(prune(&d, || 1, |_| panic!("a clip went")).is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A folder with three automatic clips and their notes. `1.mp4` is the oldest.
+    fn automatic(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rustysteel-prune-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        for n in 1..=3 {
+            let p = d.join(format!("{n}.mp4"));
+            fs::write(&p, "x").unwrap();
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + n);
+            fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
+            edit(&d, &p, |x| {
+                x.title = "Ace".into();
+                x.auto = true;
+            })
+            .unwrap();
+        }
+        d
+    }
+
+    #[test]
     fn marks_are_optional() {
         let mut n: Note = serde_json::from_str(r#"{"title":"Ace","auto":true}"#).unwrap();
         assert!(n.marks.is_empty());
@@ -365,6 +601,18 @@ mod tests {
             assert!(sink.PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, None).is_ok());
             assert_eq!(sink.PreDeleteItem(0, None).unwrap_err().code(), E_ABORT);
         }
+    }
+
+    #[test]
+    fn broken_notes_stay_when_new_ones_cannot_be_written() {
+        let d = std::env::temp_dir().join(format!("rustysteel-notes-obstructed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("clips.part")).unwrap();
+        fs::write(file(&d), "{ half").unwrap();
+        assert!(edit(&d, Path::new("a.mp4"), |n| n.starred = true).is_err());
+        assert_eq!(fs::read_to_string(file(&d)).unwrap(), "{ half");
+        assert!(try_notes(&d).is_err(), "it must not look as if there were no notes");
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

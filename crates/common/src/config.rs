@@ -1,4 +1,4 @@
-//! User settings, stored as TOML. A missing key falls back to its default, a broken file is set aside, never overwritten.
+//! User settings, stored as TOML. A missing key falls back to its default, a broken file is copied before anything replaces it.
 use crate::games::Game;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -486,18 +486,19 @@ impl Config {
             Ok(c) => return (c, None),
             Err(e) => e,
         };
-        let note = match crate::set_aside(&path) {
+        // Only a copy goes aside. The file itself stays until a good one takes its place, so a failure here loses nothing.
+        let note = match crate::keep_copy(&path, &data) {
             Ok(kept) => format!("kept as {}", kept.display()),
             Err(e) => {
                 KEEP.store(true, Relaxed);
-                format!("and could not be set aside: {e}")
+                format!("and could not be copied: {e}")
             }
         };
         let Some((c, dropped)) = str::from_utf8(&data).ok().and_then(salvage) else {
             return (Self::default(), Some(format!("settings file is broken, {note}: {error}")));
         };
         let mut said = format!("settings file is broken, {note}. All of it is used but {}", dropped.join(", "));
-        // The file has another name now, so without this the next start would know nothing.
+        // When this fails the broken file is still there, and the next start finds the same good part in it.
         if let (false, Err(e)) = (KEEP.load(Relaxed), c.save(dir)) {
             said += &format!(". The rest could not be saved: {e}");
         }
@@ -562,7 +563,7 @@ fn mend(value: Value, name: &str, fits: &dyn Fn(&Value) -> bool, dropped: &mut V
     }
 }
 
-/// The settings on disk could be neither read nor set aside.
+/// The settings on disk could be neither read nor copied.
 static KEEP: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
@@ -800,6 +801,39 @@ mod tests {
         // The old file is kept, and the next start finds the good part.
         assert_eq!(fs::read_to_string(d.join("config.broken-1.toml")).unwrap(), text);
         assert_eq!(Config::load(&d), (want, None));
+    }
+
+    #[test]
+    fn a_rescue_that_cannot_be_saved_leaves_the_file_alone() {
+        let d = dir("obstructed");
+        let text = "[general]\ntheme = \"dark\"\n[capture]\nfps = -30\n";
+        fs::write(d.join(FILE), text).unwrap();
+        // Nothing can be written while a folder has the name of the new file.
+        fs::create_dir(d.join("config.part")).unwrap();
+        for _ in 0..2 {
+            let (c, w) = Config::load(&d);
+            assert_eq!(c.general.theme, "dark");
+            assert!(w.unwrap().contains("could not be saved"));
+            assert_eq!(fs::read_to_string(d.join(FILE)).unwrap(), text);
+            assert_eq!(fs::read_to_string(d.join("config.broken-1.toml")).unwrap(), text);
+        }
+        assert!(!d.join("config.broken-2.toml").exists(), "one copy is enough");
+        fs::remove_dir(d.join("config.part")).unwrap();
+        assert!(Config::load(&d).1.is_some());
+        let (c, w) = Config::load(&d);
+        assert_eq!((c.general.theme.as_str(), w), ("dark", None));
+    }
+
+    #[test]
+    fn another_broken_file_does_not_replace_the_first_copy() {
+        let d = dir("copies");
+        for text in ["one [", "two ["] {
+            fs::write(d.join(FILE), text).unwrap();
+            assert!(Config::load(&d).1.is_some());
+            assert_eq!(fs::read_to_string(d.join(FILE)).unwrap(), text, "it stays until something is saved");
+        }
+        assert_eq!(fs::read_to_string(d.join("config.broken-1.toml")).unwrap(), "one [");
+        assert_eq!(fs::read_to_string(d.join("config.broken-2.toml")).unwrap(), "two [");
     }
 
     #[test]

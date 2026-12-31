@@ -5,10 +5,10 @@ use crate::{
     game::ScreenGuard,
     media,
     rhythm::Rhythm,
-    ring::Ring,
+    ring::{Budget, PictureError, Ring},
     source::{Source, Target, Turned},
 };
-use rustysteel_common::{config::Capture, log};
+use rustysteel_common::{config::Capture, games::Game as Profile, log};
 use rustysteel_media::{
     export::whole,
     gpu::{self, Codec, Encoding, Path, Rate, Scaler},
@@ -23,8 +23,11 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::Result,
-    Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetForegroundWindow},
+    core::{Error, Result},
+    Win32::{
+        Foundation::{E_FAIL, RECT},
+        UI::WindowsAndMessaging::GetForegroundWindow,
+    },
 };
 
 /// Textures given to the encoder in turn. It holds a few at a time.
@@ -45,11 +48,70 @@ pub fn output_size(w: i32, h: i32, height: u32, widest: u32) -> (u32, u32) {
     (ow.max(2), oh.max(2))
 }
 
+/// Packets on their way from the encoder to the ring. Its memory is used again for every picture.
+struct Batch {
+    packets: Vec<Packet>,
+    bytes: usize,
+    /// Most packets and bytes
+    most: (usize, usize),
+    /// There were more, and they were left out. The recording has to end then.
+    over: bool,
+}
+
+impl Batch {
+    fn new(budget: &Budget) -> Self {
+        Self {
+            packets: vec![],
+            bytes: 0,
+            most: budget.batch(),
+            over: false,
+        }
+    }
+
+    fn take(&mut self, p: Packet) {
+        let bytes = self.bytes.saturating_add(p.data.len());
+        if self.over || self.packets.len() >= self.most.0 || bytes > self.most.1 {
+            self.over = true;
+            return;
+        }
+        self.bytes = bytes;
+        self.packets.push(p);
+    }
+}
+
 /// Report readiness only once a decodable keyframe is actually in the rolling ring.
-fn buffer_packets(ring: &mut Ring, packets: &mut Vec<Packet>, sent: bool) -> bool {
-    let ready = !sent && packets.iter().any(|p| p.key);
-    packets.drain(..).for_each(|p| ring.push(&p));
-    ready
+fn buffer_packets(ring: &mut Ring, batch: &mut Batch, budget: &Budget, sent: bool) -> std::result::Result<bool, PictureError> {
+    let ready = !sent && batch.packets.iter().any(|p| p.key);
+    batch.bytes = 0;
+    for p in batch.packets.drain(..) {
+        ring.push_picture(&p, budget)?;
+    }
+    if batch.over {
+        return Err(PictureError::OverBudget);
+    }
+    Ok(ready)
+}
+
+/// What to do when the graphics card refused a picture
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    /// The last good picture goes in once more.
+    Repeat,
+    /// There is no good picture yet, and an empty surface must not be encoded.
+    Skip,
+    /// It has gone on for too long.
+    End,
+}
+
+/// `used` pictures were good so far, and the last `refused` ones were not.
+fn refusal(used: usize, refused: u32, fps: u32) -> Refusal {
+    if refused > 2 * fps {
+        Refusal::End
+    } else if used == 0 {
+        Refusal::Skip
+    } else {
+        Refusal::Repeat
+    }
 }
 
 /// Sizes that differ by less than one part in a hundred. Some games lose a line when another window comes to the front, and
@@ -67,6 +129,7 @@ pub type HudScope = Arc<Mutex<Option<(isize, u32)>>>;
 pub struct Job {
     pub target: Target,
     pub cfg: Capture,
+    pub profiles: Vec<Profile>,
     pub ring: Arc<Mutex<Ring>>,
     pub stop: Arc<AtomicBool>,
     /// Changes as long as the recording goes on
@@ -77,7 +140,7 @@ pub struct Job {
     pub look: Option<mpsc::SyncSender<Look>>,
     /// Mixed mode only: eligible fullscreen Valorant HWND and focus session.
     pub look_scope: Option<HudScope>,
-    /// A focused excluded program ends the mixed buffer before encoding it.
+    /// A blocked foreground program ends a screen buffer before encoding it.
     pub excluded: Arc<AtomicBool>,
 }
 
@@ -85,11 +148,28 @@ pub struct Job {
 pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
     let (cfg, stop) = (&job.cfg, &job.stop);
     let continuous = cfg.games && cfg.desktop;
+    let screen = matches!(job.target, Target::Screen(_));
     let mut screen_guard = ScreenGuard::new();
+    let already_closed = || {
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(());
+        rx
+    };
+    if stop.load(Relaxed) {
+        return Ok(already_closed());
+    }
     // SAFETY: every object is created and used on this thread, except the frame pool, which is free threaded.
     unsafe {
         let (dev, ctx) = gpu::device()?;
+        if stop.load(Relaxed) {
+            return Ok(already_closed());
+        }
         let mut source = Source::open(&dev, &job.target, cfg)?;
+        if stop.load(Relaxed) {
+            let closed = source.close();
+            std::mem::forget((dev, ctx));
+            return Ok(closed);
+        }
         let (w, h) = source.size();
         // What the encoders can do at most
         let widest = if matches!(cfg.codec.as_str(), "hevc" | "av1") { 8192 } else { 4096 };
@@ -127,10 +207,12 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
         let due = |tick: i64| origin + tick * clock::SECOND / cfg.fps as i64;
         let mut refused = 0;
         let mut rhythm = Rhythm::new(cfg.fps);
-        let mut packets = vec![];
+        let budget = Budget::new(cfg.bitrate_kbps, cfg.fps);
+        let mut batch = Batch::new(&budget);
+        let mut failed: Option<PictureError> = None;
         let (mut tick, mut told, mut used, mut late, mut still, mut sent) = (0i64, 0i64, 0usize, 0i64, 0i64, false);
         while !stop.load(Relaxed) && !job.target.gone() {
-            if continuous && screen_guard.excluded(cfg) {
+            if screen && screen_guard.blocked(cfg, &job.profiles) {
                 job.excluded.store(true, Relaxed);
                 break;
             }
@@ -144,12 +226,19 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                 tick += missed;
                 late += missed;
             }
-            enc.collect(|p| packets.push(p))?;
-            enc.below(SURFACES - 1, |p| packets.push(p))?;
+            enc.collect(|p| batch.take(p))?;
+            enc.below(SURFACES - 1, |p| batch.take(p))?;
+            // The wait for the next picture or for the encoder can be long.
+            if stop.load(Relaxed) {
+                break;
+            }
             let mut image = source.next()?;
             while image.is_none() && used == 0 && !stop.load(Relaxed) && !job.target.gone() {
                 job.beat.fetch_add(1, Relaxed);
                 std::thread::sleep(Duration::from_millis(5)); // a still window sends its first frame late
+                if stop.load(Relaxed) {
+                    break;
+                }
                 image = source.next()?;
                 tick = tick.max((clock::now() - origin) * cfg.fps as i64 / clock::SECOND);
             }
@@ -160,8 +249,11 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                     log!("{t}");
                 }
             }
-            if continuous && screen_guard.excluded(cfg) {
+            if screen && screen_guard.blocked(cfg, &job.profiles) {
                 job.excluded.store(true, Relaxed);
+                break;
+            }
+            if stop.load(Relaxed) {
                 break;
             }
             if let Some(i) = &image {
@@ -193,6 +285,7 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                     );
                 }
                 // One picture that the graphics card refuses, as while a window changes, is no reason to lose the last minute.
+                let mut skip = false;
                 let next = (used + 1) % SURFACES;
                 let done = path.as_ref().map(|(p, ..)| scaler.run(p, (&i.texture, 0), (&surfaces[next], 0)));
                 match done {
@@ -216,26 +309,45 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
                             log!("picture {:?} at {}x{} left out: {e}", i.part, size.0, size.1);
                         }
                         refused += 1;
-                        still += 1;
                         path = None;
-                        if refused > 2 * cfg.fps {
-                            break;
+                        match refusal(used, refused, cfg.fps) {
+                            Refusal::Repeat => still += 1,
+                            Refusal::Skip => skip = true,
+                            Refusal::End => break,
                         }
                     }
                 }
                 source.done();
+                if skip {
+                    tick += 1; // the next try comes when the next picture is due
+                    continue;
+                }
             } else if used == 0 {
                 break;
             } else {
                 still += 1; // nothing new, so the last picture goes in once more
             }
-            enc.give(&surfaces[used % SURFACES], due(tick), |p| packets.push(p))?;
-            tick += 1;
-            let ready = buffer_packets(&mut job.ring.lock().unwrap_or_else(|e| e.into_inner()), &mut packets, sent);
-            if ready {
-                sent = true;
-                let _ = job.ready.send(media::Type(enc.kind()?));
+            if stop.load(Relaxed) {
+                break;
             }
+            enc.give(&surfaces[used % SURFACES], due(tick), |p| batch.take(p))?;
+            tick += 1;
+            let ready = buffer_packets(&mut job.ring.lock().unwrap_or_else(|e| e.into_inner()), &mut batch, &budget, sent);
+            match ready {
+                Ok(true) => {
+                    sent = true;
+                    let _ = job.ready.send(media::Type(enc.kind()?));
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        // Pictures from before the stop that the encoder has already given back still belong to the clip.
+        if failed.is_none() && !job.excluded.load(Relaxed) {
+            failed = buffer_packets(&mut job.ring.lock().unwrap_or_else(|e| e.into_inner()), &mut batch, &budget, sent).err();
         }
         if let Some(t) = rhythm.tell() {
             log!("{t}");
@@ -245,7 +357,10 @@ pub fn record(job: &Job) -> Result<mpsc::Receiver<()>> {
         // so they are left for Windows to clean up. Only the capture is ended by hand, for the sake of Windows' own service.
         let closed = source.close();
         std::mem::forget((enc, scaler, path, eye, surfaces, dev, ctx));
-        Ok(closed)
+        match failed {
+            Some(e) => Err(Error::new(E_FAIL, e.to_string())),
+            None => Ok(closed),
+        }
     }
 }
 
@@ -262,12 +377,47 @@ mod tests {
             key,
         };
         let mut ring = Ring::new(60, 32);
-        assert!(!buffer_packets(&mut ring, &mut vec![], false));
-        assert!(!buffer_packets(&mut ring, &mut vec![packet(1, false)], false));
-        assert!(!buffer_packets(&mut ring, &mut vec![packet(2, false)], false));
-        assert!(buffer_packets(&mut ring, &mut vec![packet(3, true)], false));
-        assert!(ring.since(1).iter().any(|p| p.key()));
-        assert!(!buffer_packets(&mut ring, &mut vec![packet(4, true)], true));
+        let budget = Budget::new(1_000, 15);
+        let mut batch = Batch::new(&budget);
+        let mut buffer = |p: Option<Packet>, sent| {
+            p.into_iter().for_each(|p| batch.take(p));
+            buffer_packets(&mut ring, &mut batch, &budget, sent).unwrap()
+        };
+        assert!(!buffer(None, false));
+        assert!(!buffer(Some(packet(1, false)), false));
+        assert!(!buffer(Some(packet(2, false)), false));
+        assert!(buffer(Some(packet(3, true)), false));
+        assert!(!buffer(Some(packet(4, true)), true));
+        assert_eq!(ring.since(1)[0].time(), 3);
+        assert!(ring.since(1)[0].key());
+    }
+
+    #[test]
+    fn a_driver_that_never_stops_giving_is_cut_off() {
+        let budget = Budget::new(1_000, 15);
+        let mut batch = Batch::new(&budget);
+        let most = budget.batch().0;
+        for time in 0..2 * most as i64 {
+            batch.take(Packet {
+                data: Arc::from([1u8]),
+                time,
+                duration: 1,
+                key: true,
+            });
+        }
+        assert_eq!(batch.packets.len(), most);
+        let mut ring = Ring::new(60 * clock::SECOND, 32);
+        assert_eq!(buffer_packets(&mut ring, &mut batch, &budget, false), Err(PictureError::OverBudget));
+        assert_eq!(ring.since(0).len(), most);
+    }
+
+    #[test]
+    fn a_refused_picture_never_sends_an_empty_surface() {
+        assert_eq!(refusal(0, 1, 60), Refusal::Skip);
+        assert_eq!(refusal(0, 120, 60), Refusal::Skip);
+        assert_eq!(refusal(0, 121, 60), Refusal::End);
+        assert_eq!(refusal(1, 1, 60), Refusal::Repeat);
+        assert_eq!(refusal(1, 121, 60), Refusal::End);
     }
 
     #[test]

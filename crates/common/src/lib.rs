@@ -61,6 +61,33 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
     Ok(kept)
 }
 
+/// Keeps a copy of a file that cannot be used, and leaves the file itself in its place. Says what the copy is called. The same
+/// content is kept only once.
+pub fn keep_copy(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
+    let end = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let mut n = 1;
+    loop {
+        let kept = path.with_extension(format!("broken-{n}.{end}"));
+        match fs::File::options().write(true).create_new(true).open(&kept) {
+            Ok(mut f) => {
+                let done = f.write_all(data).and_then(|()| f.sync_all());
+                drop(f);
+                if done.is_err() {
+                    let _ = fs::remove_file(&kept); // half a copy is none
+                }
+                return done.map(|()| kept);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&kept).is_ok_and(|d| d == data) {
+                    return Ok(kept);
+                }
+                n += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Our folder inside another one. The first versions had a longer name, and what they left there stays in use.
 pub fn home(inside: &Path) -> PathBuf {
     let old = inside.join("RustySteelGG");

@@ -12,8 +12,11 @@ use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
-        mpsc, Arc, Mutex,
+        atomic::{
+            AtomicBool, AtomicU8,
+            Ordering::{Acquire, Relaxed, Release},
+        },
+        mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -52,6 +55,70 @@ const KEPT: i64 = clock::SECOND;
 pub const AROUND: i64 = 8;
 /// Length of a block in 100 ns units, rounded up
 pub const LENGTH: i64 = BLOCK as i64 * clock::SECOND / RATE + 1;
+/// Sound arrives up to a third of a second after its picture. A clip waits this long for it, and a drain lasts no longer.
+pub const TAIL: Duration = Duration::from_millis(350);
+
+/// Tells the readers when to end. It only goes from recording to a drain to a stop, or straight to the stop.
+#[derive(Default)]
+pub struct Control {
+    stopped: AtomicBool,
+    drain: OnceLock<Drain>,
+}
+
+/// The last sound of a game that ended by itself: what its open readers still get, up to the end of the last picture
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drain {
+    /// No sound from this time on is kept.
+    pub cutoff: i64,
+    /// Nothing is read from this time on.
+    deadline: i64,
+}
+
+impl Control {
+    /// At once and for good. What was read but is not in a ring yet is forgotten.
+    pub fn stop(&self) {
+        self.stopped.store(true, Release);
+    }
+
+    /// Only the first one counts, and none does after a stop.
+    pub fn drain(&self, cutoff: i64, now: i64) {
+        if self.stopped() {
+            return;
+        }
+        let deadline = now.saturating_add(TAIL.as_millis() as i64 * (clock::SECOND / 1000));
+        let _ = self.drain.set(Drain {
+            // Even a future timestamp from the encoder must not authorize new
+            // sound after natural game end. Only the already-safe tail is read.
+            cutoff: cutoff.min(now),
+            deadline,
+        });
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Acquire)
+    }
+
+    pub fn draining(&self) -> Option<Drain> {
+        self.drain.get().copied()
+    }
+
+    /// Sources are only opened, changed and asked for their devices while this is true.
+    fn recording(&self) -> bool {
+        !self.stopped() && self.draining().is_none()
+    }
+}
+
+impl Drain {
+    /// From here on, no sound from before the cutoff is waited for.
+    fn due(&self) -> i64 {
+        self.cutoff.saturating_add(LATENESS * clock::SECOND / RATE).min(self.deadline)
+    }
+
+    /// The usual pause of a reader, cut short so that it does not sleep past the end
+    fn pause(&self, usual: Duration, now: i64) -> Duration {
+        usual.min(Duration::from_nanos((self.due() - now).max(0) as u64 * 100))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
@@ -116,7 +183,104 @@ fn place(written: i64, at: i64) -> Step {
     }
 }
 
-pub fn start(name: &'static str, source: Shared, ring: Arc<Mutex<Ring>>, stop: Arc<AtomicBool>) {
+/// The samples of a track on their way to the ring. Places are counted in frames since `origin`.
+struct Line {
+    origin: i64,
+    /// Frames that are in the ring
+    written: i64,
+    pcm: Vec<[i16; 2]>,
+}
+
+impl Line {
+    fn new(origin: i64) -> Self {
+        Self {
+            origin,
+            written: 0,
+            pcm: vec![],
+        }
+    }
+
+    fn frames_at(&self, time: i64) -> i64 {
+        (time - self.origin) * RATE / clock::SECOND
+    }
+
+    fn end(&self) -> i64 {
+        self.written + self.pcm.len() as i64
+    }
+
+    /// After a sleep of the PC, what was missed is not made up for.
+    fn wake(&mut self, now: i64) {
+        if now - self.end() > ASLEEP {
+            self.pcm.clear();
+            self.written = (now - LATENESS) / BLOCK as i64 * BLOCK as i64;
+        }
+    }
+
+    /// Adds silence up to a place.
+    fn fill(&mut self, until: i64) {
+        let missing = (until - self.end()).max(0) as usize;
+        self.pcm.resize(self.pcm.len() + missing, [0; 2]);
+    }
+
+    /// Forgets what is at or after the limit and not in the ring yet. True when nothing more is needed.
+    fn cut(&mut self, limit: i64) -> bool {
+        let room = (limit - self.written).max(0);
+        self.pcm.truncate(usize::try_from(room).unwrap_or(usize::MAX));
+        self.end() >= limit
+    }
+
+    /// Adds a packet, silent without `samples`. Neither the place nor the time of a sample may be at or after the limit.
+    /// True when the packet reaches the limit, so that none after it is needed.
+    fn add(&mut self, samples: Option<&[[i16; 2]]>, frames: usize, time: i64, limit: i64) -> bool {
+        let at = self.frames_at(time);
+        let mut skip = 0;
+        match place(self.end(), at) {
+            Step::Fill(n) => self.fill(limit.min(self.end() + n)),
+            Step::Skip(n) => skip = (n as usize).min(frames),
+            Step::Go => {}
+        }
+        // Small steps of the clock are left alone, so the place alone does not say when a sample was heard.
+        let room = limit.saturating_sub(self.end().max(at + skip as i64)).max(0);
+        let take = room.min((frames - skip) as i64) as usize;
+        match samples {
+            Some(s) => self.pcm.extend_from_slice(&s[skip..skip + take]),
+            None => self.pcm.resize(self.pcm.len() + take, [0; 2]),
+        }
+        self.end() >= limit || at + frames as i64 >= limit
+    }
+
+    /// Silence up to the limit, and to the end of the block that it is in
+    fn finish(&mut self, limit: i64) {
+        self.cut(limit);
+        self.fill(limit);
+        self.pcm.resize(self.pcm.len().next_multiple_of(BLOCK), [0; 2]);
+    }
+
+    /// Hands over the whole blocks, for as long as `go` allows it. It is asked with the ring in hand, right before each one.
+    fn push(&mut self, ring: &Mutex<Ring>, go: impl Fn() -> bool) {
+        let time = |n: i64| self.origin + n * clock::SECOND / RATE;
+        let (mut written, mut taken) = (self.written, 0);
+        for block in self.pcm.as_chunks::<BLOCK>().0 {
+            let p = Packet {
+                data: pack::pack(block).into(),
+                time: time(written),
+                duration: time(written + BLOCK as i64) - time(written),
+                key: true,
+            };
+            let mut ring = ring.lock().unwrap_or_else(|e| e.into_inner());
+            if !go() {
+                break;
+            }
+            ring.push(&p);
+            written += BLOCK as i64;
+            taken += BLOCK;
+        }
+        self.written = written;
+        self.pcm.drain(..taken);
+    }
+}
+
+pub fn start(name: &'static str, source: Shared, ring: Arc<Mutex<Ring>>, control: Arc<Control>) {
     crate::named(name, move || {
         // SAFETY: COM is started for this thread and stays up until it ends.
         // It has little to do, but a busy game must not hold it up, or sound is lost.
@@ -124,7 +288,7 @@ pub fn start(name: &'static str, source: Shared, ring: Arc<Mutex<Ring>>, stop: A
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         }
-        run(name, &source, &ring, &stop);
+        run(name, &source, &ring, &control, Input::open);
     });
 }
 
@@ -145,37 +309,38 @@ pub fn encode(blocks: &[Kept]) -> Result<(media::Type, Vec<Kept>)> {
     Ok((media::Type(ty), out))
 }
 
-fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool) {
-    let origin = clock::now();
-    let frames_at = |t: i64| (t - origin) * RATE / clock::SECOND;
-    let mut written = 0i64;
-    let mut pcm: Vec<[i16; 2]> = Vec::new();
+fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, control: &Control, mut open: impl FnMut(&Source) -> Result<Option<Input>>) {
+    let mut line = Line::new(clock::now());
     let mut input: Option<Input> = None;
     let mut retry = Instant::now();
     let mut said = String::new();
     let mut source = Source::Nothing;
-    while !stop.load(Relaxed) {
+    while !control.stopped() {
+        let drain = control.draining();
+        // The first frame that must not be recorded any more
+        let limit = drain.map_or(i64::MAX, |d| line.frames_at(d.cutoff).max(0));
         let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
-        if *wanted != source {
+        if *wanted != source && control.recording() {
             source = wanted.clone();
             (input, retry) = (None, Instant::now());
         }
         drop(wanted);
         let mic = matches!(source, Source::Microphone(_));
-        // After a sleep of the PC, what was missed is not made up for.
-        let now = frames_at(clock::now());
-        if now - written - pcm.len() as i64 > ASLEEP {
-            pcm.clear();
-            written = (now - LATENESS) / BLOCK as i64 * BLOCK as i64;
-        }
-        if input.is_none() && Instant::now() >= retry {
+        let now = clock::now();
+        line.wake(line.frames_at(now).min(limit));
+        if input.is_none() && Instant::now() >= retry && control.recording() {
             retry = Instant::now()
                 + if matches!(source, Source::Channel(_)) {
                     LONG_PAUSE
                 } else {
                     Duration::from_secs(2)
                 };
-            match Input::open(&source) {
+            let opened = open(&source);
+            // It can take long, and a source that only starts after the end has nothing to say.
+            if !control.recording() {
+                continue;
+            }
+            match opened {
                 Ok(i) => {
                     if i.is_some() {
                         log!("{name} track has sound input");
@@ -198,21 +363,29 @@ fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool
                 }
             }
         }
-        let mut lost = input.as_mut().is_some_and(Input::gone);
-        while let (Some(i), false) = (&mut input, lost) {
+        // In a drain the program has mostly ended, but its last sound is still there to be read.
+        let mut lost = control.recording() && input.as_mut().is_some_and(Input::gone);
+        if control.draining().is_some() {
+            lost = false;
+        }
+        let mut reached = line.cut(limit);
+        while let (Some(i), false) = (&mut input, lost || reached) {
+            if control.stopped() {
+                return;
+            }
+            if control.draining() != drain || drain.is_some_and(|d| clock::now() >= d.deadline) {
+                break;
+            }
             let got = i.read(|samples, silent, frames, time| {
-                let at = frames_at(time);
-                let mut skip = 0;
-                match place(written + pcm.len() as i64, at) {
-                    Step::Fill(n) => pcm.resize(pcm.len() + n as usize, [0; 2]),
-                    Step::Skip(n) => skip = (n as usize).min(frames),
-                    Step::Go => {}
+                if control.stopped() {
+                    return;
                 }
-                if silent || (mic && MIC_OFF.load(Relaxed)) {
-                    pcm.resize(pcm.len() + frames - skip, [0; 2]);
-                } else {
-                    pcm.extend_from_slice(&samples[skip..]);
-                }
+                let quiet = silent || (mic && MIC_OFF.load(Relaxed));
+                // A stop/drain can arrive while the existing WASAPI read completes.
+                // Bound the in-flight packet by its timestamp immediately; the next
+                // loop applies the same limit to buffered samples before publishing.
+                let packet_limit = control.draining().map_or(limit, |d| line.frames_at(d.cutoff).max(0));
+                reached = line.add((!quiet).then_some(samples), frames, time, limit.min(packet_limit));
             });
             match got {
                 Ok(true) => {}
@@ -223,31 +396,32 @@ fn run(name: &str, wanted: &Mutex<Source>, ring: &Mutex<Ring>, stop: &AtomicBool
                 }
             }
         }
+        if control.stopped() {
+            return;
+        }
+        if control.draining() != drain {
+            continue;
+        }
         if lost {
             if mic {
                 mark_mic_available(false);
             }
             input = None;
         }
-        let behind = frames_at(clock::now()) - LATENESS - written - pcm.len() as i64;
-        if behind > 0 {
-            pcm.resize(pcm.len() + behind as usize, [0; 2]);
+        line.fill((line.frames_at(clock::now()) - LATENESS).min(limit));
+        // Without a reader nothing more can come, because none is opened any more.
+        let done = drain.is_some_and(|d| reached || input.is_none() || clock::now() >= d.due());
+        if done {
+            line.finish(limit);
         }
-        let whole = pcm.len() / BLOCK * BLOCK;
-        for block in pcm[..whole].as_chunks().0 {
-            let time = |n: i64| origin + n * clock::SECOND / RATE;
-            let p = Packet {
-                data: pack::pack(block).into(),
-                time: time(written),
-                duration: time(written + BLOCK as i64) - time(written),
-                key: true,
-            };
-            ring.lock().unwrap_or_else(|e| e.into_inner()).push(&p);
-            written += BLOCK as i64;
+        // When a drain has begun since the limit was looked up, the rest waits for the next turn, which knows the cutoff.
+        line.push(ring, || !control.stopped() && control.draining() == drain);
+        if done {
+            return;
         }
-        pcm.drain(..whole);
         let hurry = input.as_ref().is_some_and(|i| i.process.is_some());
-        std::thread::sleep(if hurry { SHORT_PAUSE } else { PAUSE });
+        let pause = if hurry { SHORT_PAUSE } else { PAUSE };
+        std::thread::sleep(control.draining().map_or(pause, |d| d.pause(pause, clock::now())));
     }
 }
 
@@ -636,6 +810,174 @@ mod tests {
         assert_eq!(place(1000, 1000 - TOLERANCE), Step::Go);
         assert_eq!(place(0, 4800), Step::Fill(4800));
         assert_eq!(place(4800, 0), Step::Skip(4800));
+    }
+
+    /// Time of a frame on a line that starts at 0, rounded up so that it is not taken for the one before
+    fn at(frame: i64) -> i64 {
+        (frame * clock::SECOND + RATE - 1) / RATE
+    }
+
+    fn new_ring() -> Mutex<Ring> {
+        Mutex::new(Ring::new(60 * clock::SECOND, crate::ring::SOUND))
+    }
+
+    fn heard(ring: &Mutex<Ring>) -> Vec<[i16; 2]> {
+        let mut all = vec![];
+        for p in ring.lock().unwrap().since(0) {
+            let mut block = [[9; 2]; BLOCK];
+            pack::unpack(p.data(), &mut block);
+            all.extend_from_slice(&block);
+        }
+        all
+    }
+
+    #[test]
+    fn a_drain_is_bounded_and_a_stop_ends_it() {
+        let ms = |n: i64| n * clock::SECOND / 1000;
+        let now = 100 * clock::SECOND;
+        let c = Control::default();
+        assert!(c.recording());
+        c.drain(now - ms(50), now);
+        let d = c.draining().unwrap();
+        assert!(!c.recording() && !c.stopped());
+        assert_eq!((d.cutoff, d.deadline, d.due()), (now - ms(50), now + ms(350), now + ms(150)));
+        // Only the first one counts.
+        c.drain(now + ms(100), now + ms(200));
+        assert_eq!(c.draining(), Some(d));
+        // The usual pauses, but never past the end
+        assert_eq!(d.pause(PAUSE, now), PAUSE);
+        assert_eq!(d.pause(SHORT_PAUSE, now), SHORT_PAUSE);
+        assert_eq!(d.pause(PAUSE, now + ms(120)), Duration::from_millis(30));
+        assert_eq!(d.pause(PAUSE, now + ms(500)), Duration::ZERO);
+        c.stop();
+        assert!(c.stopped() && !c.recording());
+
+        // A picture with an odd length does not make it longer.
+        let c = Control::default();
+        c.drain(now + 4 * clock::SECOND, now);
+        let d = c.draining().unwrap();
+        assert_eq!((d.cutoff, d.due()), (now, now + ms(200)));
+    }
+
+    #[test]
+    fn the_last_block_is_silent_after_the_cutoff_and_keeps_its_time() {
+        let limit = BLOCK as i64 + 476;
+        let mut line = Line::new(0);
+        assert!(line.add(Some(&[[7; 2]; 2000]), 2000, 0, limit));
+        assert_eq!(line.end(), limit);
+        line.finish(limit);
+        let ring = new_ring();
+        line.push(&ring, || true);
+        let all = heard(&ring);
+        assert_eq!(all.len(), 2 * BLOCK);
+        assert!(all[..limit as usize].iter().all(|s| *s == [7; 2]));
+        assert!(all[limit as usize..].iter().all(|s| *s == [0; 2]));
+        let blocks = ring.lock().unwrap().since(0);
+        let time = |n: i64| n * BLOCK as i64 * clock::SECOND / RATE;
+        assert_eq!(
+            blocks.iter().map(|p| (p.time(), p.end())).collect::<Vec<_>>(),
+            [(0, time(1)), (time(1), time(2))]
+        );
+    }
+
+    #[test]
+    fn late_packets_are_kept_up_to_the_cutoff_and_the_rest_is_silence() {
+        let limit = 5000;
+        let mut line = Line::new(0);
+        assert!(!line.add(Some(&[[1; 2]; 480]), 480, 0, limit));
+        // A hole before the cutoff is silent, and so is all from a packet that starts after it.
+        assert!(!line.add(Some(&[[2; 2]; 480]), 480, at(4000), limit));
+        assert!(line.add(Some(&[[3; 2]; 480]), 480, at(9000), limit));
+        line.finish(limit);
+        let ring = new_ring();
+        line.push(&ring, || true);
+        let all = heard(&ring);
+        assert_eq!(all.len(), 5 * BLOCK);
+        for (i, s) in all.iter().enumerate() {
+            let wanted = match i {
+                0..480 => 1,
+                4000..4480 => 2,
+                _ => 0,
+            };
+            assert_eq!(*s, [wanted; 2], "frame {i}");
+        }
+    }
+
+    #[test]
+    fn jitter_does_not_bring_later_sound_before_the_cutoff() {
+        // 10 ms late is left alone, so the samples lie 480 frames before their time.
+        let mut line = Line::new(0);
+        assert!(line.add(Some(&[[5; 2]; 2000]), 2000, at(480), 1000));
+        assert_eq!(line.end(), 520);
+        line.finish(1000);
+        assert!(line.pcm[520..].iter().all(|s| *s == [0; 2]));
+        assert_eq!(line.pcm.len(), BLOCK);
+    }
+
+    #[test]
+    fn what_is_past_the_cutoff_already_is_not_added_to() {
+        let mut line = Line::new(0);
+        line.written = 2 * BLOCK as i64;
+        line.pcm = vec![[5; 2]; 100];
+        assert!(line.cut(1500));
+        line.finish(1500);
+        assert!(line.pcm.is_empty());
+        assert_eq!(line.written, 2 * BLOCK as i64);
+        // While it records, nothing is cut.
+        line.pcm = vec![[5; 2]; 100];
+        assert!(!line.cut(i64::MAX));
+        assert_eq!(line.pcm.len(), 100);
+    }
+
+    #[test]
+    fn a_stop_is_seen_before_every_block() {
+        let mut line = Line::new(0);
+        line.pcm = vec![[5; 2]; 3 * BLOCK];
+        let ring = new_ring();
+        let asked = std::cell::Cell::new(0);
+        line.push(&ring, || {
+            asked.set(asked.get() + 1);
+            asked.get() == 1
+        });
+        assert_eq!(heard(&ring).len(), BLOCK);
+        assert_eq!((line.written, line.pcm.len()), (BLOCK as i64, 2 * BLOCK));
+    }
+
+    #[test]
+    fn no_source_is_opened_or_changed_in_a_drain() {
+        let ring = new_ring();
+        let control = Control::default();
+        let now = clock::now();
+        let cutoff = now + clock::SECOND * 3 / 10;
+        control.drain(cutoff, now);
+        run("Test", &Mutex::new(Source::Process(1)), &ring, &control, |_| panic!("nothing is opened"));
+        // The reader did not exist before the cutoff, and a future requested
+        // timestamp cannot authorize samples after the natural end.
+        assert!(ring.lock().unwrap().end().is_none());
+    }
+
+    #[test]
+    fn a_source_that_was_being_opened_at_the_end_is_not_tried_again() {
+        for hard in [false, true] {
+            let ring = new_ring();
+            let control = Control::default();
+            let mut opened = 0;
+            run("Test", &Mutex::new(Source::Nothing), &ring, &control, |_| {
+                opened += 1;
+                let now = clock::now();
+                control.drain(now + clock::SECOND / 10, now);
+                if hard {
+                    control.stop();
+                }
+                Ok(None)
+            });
+            assert_eq!(opened, 1);
+            if hard {
+                assert!(ring.lock().unwrap().end().is_none());
+            } else {
+                assert!(heard(&ring).iter().all(|s| *s == [0; 2]));
+            }
+        }
     }
 
     #[test]

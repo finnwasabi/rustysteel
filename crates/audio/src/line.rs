@@ -85,6 +85,11 @@ impl Line {
         }
     }
 
+    /// Tells how many frames came at once, for sound that is `put` in smaller pieces than it arrived in.
+    pub fn note_arrival(&mut self, frames: usize) {
+        self.packet = self.packet.max(frames);
+    }
+
     /// Fills `out`, with silence where there is no sound. `lucky` is how many of the frames in the queue came only just
     /// in time. When two clocks are nearly the same they come after `out` was needed some day, so they do not count.
     pub fn take(&mut self, out: &mut [f32], lucky: usize) {
@@ -267,6 +272,28 @@ mod tests {
         }
         assert!(l.dry > 0);
         assert!(worst < 0.015, "underrun edge {worst}");
+    }
+
+    #[test]
+    fn a_packet_in_pieces_waits_like_a_whole_one() {
+        let (mut whole, mut pieces) = (Line::default(), Line::default());
+        let sound = [0.3; 480];
+        let (mut a, mut b) = ([0.0; 144], [0.0; 144]);
+        for round in 0..2 {
+            whole.put(&sound);
+            for x in sound.chunks(128) {
+                pieces.put(x);
+            }
+            pieces.note_arrival(sound.len());
+            assert_eq!((whole.packet, pieces.packet), (480, 480));
+            whole.take(&mut a, 0);
+            pieces.take(&mut b, 0);
+            assert_eq!(a, b);
+            // One packet is not enough to start with, two are.
+            assert_eq!(pieces.live, round == 1);
+        }
+        pieces.note_arrival(96);
+        assert_eq!(pieces.packet, 480);
     }
 
     #[test]

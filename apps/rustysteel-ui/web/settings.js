@@ -3,7 +3,7 @@ import { currentLanguage, languages, saveLanguage, t as tr } from './i18n.js';
 import { masterRecordingEnabled, recordingActive, setRecordingSource } from './recording.js';
 import { setRecordingEnabled } from './capture-controls.js';
 import { clipMicValue, micOptions, readCaptureScreens, readClipInputs, screenOptions, setCaptureDevice } from './capture-devices.js';
-import { $, ask, change, choose, decibels, dialog, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, settled, slider, square, state, text, thrift, toast, toggle } from './ui.js';
+import { $, ask, change, choose, decibels, dialog, durable, empty, fail, hotkey, inUse, invoke, latest, make, menu, once, onRefresh, question, readable, redraw, refresh, segments, settled, slider, square, state, text, thrift, toast, toggle } from './ui.js';
 import { forget } from './presets.js';
 import { pick as fits } from './fit.js';
 import { apps, farewell, missing, own, restoreSonar, unmake, updateButtons, updates, ways, WHY } from './setup.js';
@@ -212,12 +212,12 @@ function draw() {
   // A folder that cannot be used is not kept, or clips would get lost without a word. Ours is made when it is missing.
   const place = (label, key, placeholder, create) => {
     const i = make('input', { type: 'text', value: capture[key], placeholder, ariaLabel: label, spellcheck: false });
-    i.onchange = async () => {
+    i.onchange = () => durable((async () => {
       const dir = i.value.trim().replace(/^"(.*)"$/, '$1'); // as the Explorer copies it
       try { if (dir) await invoke('check_folder', { folder: dir, create }); } catch (e) { i.value = state.config.capture[key]; return fail(tr("settings.folder_not_changed", "Folder not changed"))(e); }
       i.value = dir;
-      set('capture', key)(dir);
-    };
+      await set('capture', key)(dir);
+    })());
     return i;
   };
   const chat = () => {

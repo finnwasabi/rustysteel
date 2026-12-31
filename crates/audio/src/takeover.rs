@@ -313,7 +313,11 @@ fn gone(device: &str) -> bool {
 /// The real default outputs and microphones, best first: those from before the channels, or else those of now. COM must be
 /// ready on this thread.
 pub fn before(dir: &Path) -> (Vec<String>, Vec<String>) {
-    let saved = shown(dir);
+    // Nothing is written here, so the defaults of now will do when the file cannot be read.
+    let saved = shown(dir).unwrap_or_else(|e| {
+        log!("the default devices of now are used: {e}");
+        Shown::default()
+    });
     let of = |flow| match saved.usual(flow) {
         ids if ids.is_empty() => defaults(flow).into_iter().map(|d| d.1).collect(),
         ids => ids,
@@ -348,8 +352,9 @@ fn missing(names: &[&str]) -> io::Result<Vec<device::Device>> {
 pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io::Result<usize> {
     let _turn = turn();
     let hidden = missing(names)?;
-    let again = dir.join(SHOWN).exists();
-    let mut saved = shown(dir);
+    let again = dir.join(SHOWN).try_exists()?;
+    // A file that cannot be read stays as it is, and so do the channels.
+    let mut saved = shown(dir)?;
     let before = (saved.defaults.clone(), saved.own.clone());
     let (outputs, inputs) = (device::list()?, device::inputs()?);
     let find = |all: &[device::Device], name: &str| all.iter().find(|d| d.part().is_some() && d.name == name).map(|d| d.id.clone());
@@ -396,7 +401,7 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
 /// `hide`. COM must be ready on this thread.
 pub fn set_defaults(dir: &Path, main: &str, chat: &str, mic: &str) -> io::Result<()> {
     let _turn = turn();
-    let mut saved = shown(dir);
+    let mut saved = shown(dir)?;
     saved.remember(eRender, &device::list()?, defaults(eRender));
     saved.remember(eCapture, &device::inputs()?, defaults(eCapture));
     // The user wants the channels for all of them again.
@@ -423,13 +428,22 @@ fn make_default(policy: &Policy, own: &[(i32, i32)], main: &str, chat: &str, mic
     Ok(())
 }
 
-fn load<T: DeserializeOwned>(file: &Path) -> Option<T> {
-    serde_json::from_slice(&rustysteel_common::patiently(|| fs::read(file)).ok()?).ok()
+/// `None` only when there is no such file. One that is damaged or cannot be read is an error, so that nobody writes over it.
+fn load<T: DeserializeOwned>(file: &Path) -> io::Result<Option<T>> {
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", file.display()));
+    match rustysteel_common::patiently(|| fs::read(file)) {
+        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|e| named(e.into())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(named(e)),
+    }
 }
 
-fn shown(dir: &Path) -> Shown {
-    load(&dir.join(SHOWN)).unwrap_or_else(|| Shown {
-        own: load(&dir.join(OWN)).unwrap_or_default(),
+fn shown(dir: &Path) -> io::Result<Shown> {
+    if let Some(saved) = load(&dir.join(SHOWN))? {
+        return Ok(saved);
+    }
+    Ok(Shown {
+        own: load(&dir.join(OWN))?.unwrap_or_default(),
         ..Shown::default()
     })
 }
@@ -455,10 +469,11 @@ fn hide_all(devices: &[String], hide: impl Fn(&str) -> Result<()>, gone: impl Fn
 /// When GG runs again the channels are its own, and stay. COM must be ready on this thread.
 pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
     let _turn = turn();
-    if !dir.join(SHOWN).exists() {
+    if !dir.join(SHOWN).try_exists()? {
         return Ok(0);
     }
-    let saved = shown(dir);
+    // Without knowing what is in it, nothing is hidden and the file stays.
+    let saved = shown(dir)?;
     let (mut n, mut left) = (0, vec![]);
     if !gg {
         let policy = Policy::new()?;
@@ -623,16 +638,16 @@ mod tests {
         let d = folder("own");
         let with = |own| Shown { own, ..Shown::default() };
         with(vec![(0, 1)]).write(&d).unwrap();
-        shown(&d).let_go(&d, vec![]).unwrap();
+        shown(&d).unwrap().let_go(&d, vec![]).unwrap();
         assert!(!taken(&d));
-        assert_eq!(shown(&d).own, [(0, 1)]);
+        assert_eq!(shown(&d).unwrap().own, [(0, 1)]);
         forget_own(&d);
-        assert!(shown(&d).own.is_empty());
+        assert!(shown(&d).unwrap().own.is_empty());
         // Back on the channels by hand, and then a quit
         with(vec![]).write(&d).unwrap();
-        assert!(shown(&d).own.is_empty());
-        shown(&d).let_go(&d, vec![]).unwrap();
-        assert!(shown(&d).own.is_empty());
+        assert!(shown(&d).unwrap().own.is_empty());
+        shown(&d).unwrap().let_go(&d, vec![]).unwrap();
+        assert!(shown(&d).unwrap().own.is_empty());
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -651,7 +666,7 @@ mod tests {
         };
         s.write(&d).unwrap();
         s.let_go(&d, left).unwrap();
-        let now = shown(&d);
+        let now = shown(&d).unwrap();
         assert!(taken(&d) && now.devices == ["busy"] && now.defaults.len() == 1);
         now.let_go(&d, vec![]).unwrap();
         assert!(!taken(&d));
@@ -666,6 +681,45 @@ mod tests {
         };
         assert_eq!(s.usual(eRender), ["speakers", "headset"]);
         assert_eq!(s.usual(eCapture), ["mic"]);
+    }
+
+    #[test]
+    fn only_a_missing_file_starts_afresh() {
+        let d = folder("missing");
+        let s = shown(&d).unwrap();
+        assert!(s.devices.is_empty() && s.defaults.is_empty() && s.own.is_empty());
+        assert!(!d.join(SHOWN).exists() && !d.join(OWN).exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_left_alone() {
+        let d = folder("damaged");
+        for bad in ["", r#"{"devices":["x"],"#, "[]garbage"] {
+            fs::write(d.join(SHOWN), bad).unwrap();
+            assert!(shown(&d).is_err());
+            // As when GG runs, so no device is asked for
+            assert!(hide(&d, true).is_err());
+            assert_eq!(fs::read(d.join(SHOWN)).unwrap(), bad.as_bytes());
+            assert!(!d.join(OWN).exists());
+        }
+        // The choices of the user count just as much.
+        fs::remove_file(d.join(SHOWN)).unwrap();
+        fs::write(d.join(OWN), "[[0,").unwrap();
+        assert!(shown(&d).is_err());
+        assert_eq!(fs::read(d.join(OWN)).unwrap(), b"[[0,");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_file_is_left_alone() {
+        let d = folder("unreadable");
+        // A folder is there, but cannot be read as a file.
+        fs::create_dir(d.join(SHOWN)).unwrap();
+        assert!(shown(&d).is_err());
+        assert!(hide(&d, true).is_err());
+        assert!(d.join(SHOWN).is_dir() && !d.join(OWN).exists());
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

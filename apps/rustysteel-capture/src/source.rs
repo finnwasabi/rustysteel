@@ -46,6 +46,8 @@ const STILL: u32 = 4;
 const ANSWER: Duration = Duration::from_secs(2);
 /// Pictures that come without a pause for this long show that a way works. One alone can be the last breath of a capture.
 const STEADY: i64 = 2 * SECOND;
+/// A lost display must not be reopened at frame rate while Windows is unavailable.
+const DUPLICATE_RETRY: i64 = SECOND / 4;
 
 #[derive(Clone, Copy)]
 pub enum Target {
@@ -152,6 +154,7 @@ pub struct Source {
     patience: i64,
     /// New pictures since the last change
     count: u32,
+    duplicate_retry_at: i64,
 }
 
 /// Tells whether pictures keep coming.
@@ -231,6 +234,7 @@ impl Source {
             flow: Flow::default(),
             patience: SILENCE,
             count: 0,
+            duplicate_retry_at: 0,
         })
     }
 
@@ -274,6 +278,7 @@ impl Source {
             unsafe {
                 match &mut self.way {
                     Way::Graphics(g) => g.next(&self.target, 500 / self.fps)?,
+                    Way::Duplicate(d) if !duplicate_retry_due(d.copy.is_some(), clock::now(), self.duplicate_retry_at) => None,
                     Way::Duplicate(d) => match d.next(&self.target) {
                         Ok(i) => i,
                         Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
@@ -285,8 +290,9 @@ impl Source {
                                     new.cover = std::mem::take(&mut d.cover);
                                     log!("the screen was lost and is back: {e}");
                                     *d = new;
+                                    self.duplicate_retry_at = 0;
                                 }
-                                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                                Err(_) => self.duplicate_retry_at = clock::now().saturating_add(DUPLICATE_RETRY),
                             }
                             None
                         }
@@ -537,6 +543,16 @@ impl Graphics {
     }
 }
 
+fn duplicate_retry_due(open: bool, now: i64, retry_at: i64) -> bool {
+    open || now >= retry_at
+}
+
+/// Desktop duplication never returns desktop pixels for an unfocused window.
+/// The focus check is used both before and after AcquireNextFrame can wait.
+fn duplication_visible(target: &Target, focused: impl FnOnce() -> bool) -> bool {
+    matches!(target, Target::Screen(_)) || focused()
+}
+
 struct Duplicate {
     /// Nothing while the screen is lost
     copy: Option<IDXGIOutputDuplication>,
@@ -607,7 +623,7 @@ impl Duplicate {
 
     unsafe fn next(&mut self, target: &Target) -> Result<Option<Image>> {
         // Never show what else is on the screen.
-        let covered = matches!(target, Target::Window(_)) && !target.in_front();
+        let covered = !duplication_visible(target, || target.in_front());
         if covered != self.covered {
             self.covered = covered;
             log!(
@@ -648,8 +664,9 @@ impl Duplicate {
             self.release()?;
             return Ok(None);
         };
-        // Asked after the picture is there, so that a message which has just come is not missed.
-        if matches!(target, Target::Window(w) if self.cover.hides(*w)) {
+        // AcquireNextFrame can wait while Alt+Tab changes focus. Recheck the
+        // foreground before returning desktop pixels for a game-only target.
+        if !duplication_visible(target, || target.in_front()) || matches!(target, Target::Window(w) if self.cover.hides(*w)) {
             self.release()?;
             return Ok(None);
         }
@@ -666,6 +683,25 @@ impl Duplicate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_duplication_has_bounded_retry_cadence() {
+        let retry_at = DUPLICATE_RETRY;
+        assert!(duplicate_retry_due(true, 0, retry_at));
+        assert!(!duplicate_retry_due(false, 0, retry_at));
+        assert!(!duplicate_retry_due(false, retry_at - 1, retry_at));
+        assert!(duplicate_retry_due(false, retry_at, retry_at));
+    }
+
+    #[test]
+    fn duplication_discards_a_frame_if_focus_changes_during_acquisition() {
+        let window = Target::Window(HWND::default());
+        assert!(duplication_visible(&window, || true));
+        // The wait for a desktop frame happened between these two checks.
+        assert!(!duplication_visible(&window, || false));
+        let screen = Target::Screen(HMONITOR::default());
+        assert!(duplication_visible(&screen, || panic!("screen does not require a game foreground")));
+    }
 
     #[test]
     fn one_picture_is_not_a_way_that_works() {

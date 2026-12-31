@@ -13,7 +13,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard},
     time::UNIX_EPOCH,
 };
 use tauri::http::{header, Request, Response, StatusCode};
@@ -290,13 +290,10 @@ impl Library {
         let range = request.headers().get(header::RANGE).and_then(|r| r.to_str().ok());
         let file = if kind == "sticker" { editor::sticker(id) } else { self.path(id) };
         let answer = file.and_then(|path| match kind {
-            "thumb" => {
-                let _turn = Turn::take();
-                Ok(Response::builder()
-                    .header(header::CONTENT_TYPE, "image/bmp")
-                    .header(header::CACHE_CONTROL, "max-age=3600")
-                    .body(thumb(&path)?))
-            }
+            "thumb" => Ok(Response::builder()
+                .header(header::CONTENT_TYPE, "image/bmp")
+                .header(header::CACHE_CONTROL, "max-age=3600")
+                .body(thumb(&path)?)),
             "video" => video(&path, range),
             "peaks" => Ok(whole("application/octet-stream", editor::peaks(&path, number() as usize)?)),
             "sound" => {
@@ -319,26 +316,6 @@ impl Library {
         let page = header::HeaderValue::from_static("http://tauri.localhost");
         r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, page);
         r
-    }
-}
-
-/// Windows may have to make a picture first, which is work for the whole processor. So only a few are made at a time.
-struct Turn;
-
-static TURNS: (Mutex<u32>, Condvar) = (Mutex::new(4), Condvar::new());
-
-impl Turn {
-    fn take() -> Self {
-        let free = TURNS.0.lock().unwrap_or_else(|e| e.into_inner());
-        *TURNS.1.wait_while(free, |n| *n == 0).unwrap_or_else(|e| e.into_inner()) -= 1;
-        Self
-    }
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        *TURNS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        TURNS.1.notify_one();
     }
 }
 
@@ -433,6 +410,15 @@ fn picture(path: &Path, size: SIZE, how: SIIGBF) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Shell extensions can return malformed or much larger images than requested.
+fn bitmap_bytes(width: i32, height: i32) -> io::Result<usize> {
+    let (width, height) = (usize::try_from(width).unwrap_or_default(), usize::try_from(height).unwrap_or_default());
+    let pixels = width.checked_mul(height).filter(|&n| n > 0 && n <= 2048 * 2048);
+    pixels
+        .map(|n| n * 4)
+        .ok_or_else(|| io::Error::other("preview image is too large or invalid"))
+}
+
 /// A picture in memory: rows from the bottom up, each dot as blue, green, red and alpha
 struct Rows {
     wide: i32,
@@ -446,8 +432,20 @@ impl Rows {
         // SAFETY: the buffer has the size that the header promises, and the screen DC is released.
         unsafe {
             let mut b = BITMAP::default();
-            GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some((&raw mut b).cast()));
-            let mut dots = vec![0u8; b.bmWidth as usize * b.bmHeight as usize * 4];
+            let got = GetObjectW(picture.into(), size_of::<BITMAP>() as i32, Some((&raw mut b).cast()));
+            let size = if got == size_of::<BITMAP>() as i32 {
+                bitmap_bytes(b.bmWidth, b.bmHeight)
+            } else {
+                Err(io::Error::other("no bitmap"))
+            };
+            let size = match size {
+                Ok(size) => size,
+                Err(e) => {
+                    let _ = DeleteObject(picture.into());
+                    return Err(e);
+                }
+            };
+            let mut dots = vec![0u8; size];
             let mut info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -465,8 +463,8 @@ impl Rows {
             let lines = GetDIBits(screen, picture, 0, b.bmHeight as u32, to, &mut info, DIB_RGB_COLORS);
             ReleaseDC(None, screen);
             let _ = DeleteObject(picture.into());
-            if lines == 0 {
-                return Err(io::Error::other("no picture"));
+            if lines != b.bmHeight {
+                return Err(io::Error::other("incomplete picture"));
             }
             Ok(Self {
                 wide: b.bmWidth,
@@ -630,6 +628,15 @@ pub fn open_folder(folder: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_allocation_is_bounded_before_copying_a_shell_bitmap() {
+        assert_eq!(bitmap_bytes(640, 360).unwrap(), 640 * 360 * 4);
+        assert_eq!(bitmap_bytes(2048, 2048).unwrap(), 16 * 1024 * 1024);
+        for (width, height) in [(0, 10), (-1, 10), (10, -5), (4096, 4096), (i32::MAX, i32::MAX)] {
+            assert!(bitmap_bytes(width, height).is_err());
+        }
+    }
 
     #[test]
     fn ranges() {
