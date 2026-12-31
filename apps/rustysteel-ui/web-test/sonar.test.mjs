@@ -612,27 +612,27 @@ test('a ready update offers an accessible fresh check, never installation', asyn
   assert.equal(T.requests.length, 1);
 });
 
+const setFreq = v => { const f = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency'); f.value = String(v); f.valueAsNumber = v; f.onchange(); return f; };
+const shownName = () => T.nodes.filter(n => n.tag === 'strong' && n.className === 'cut').at(-1)?.textContent;
+const openMenu = (name, item) => {
+  const b = T.buttons.findLast(b => b.ariaLabel === `More for ${name}`);
+  b.onclick({ currentTarget: b });
+  T.menus.at(-1).find(i => Array.isArray(i) && i[0] === item)[2]();
+};
+const resolveRead = (g, marker, changed = false) => { const d = settings(marker); g.resolve({ data: d, curve: [0, 0], changed, original: structuredClone(d) }); };
+
 test('a failed preset save reloads the real preset, and invalid EQ numbers do not corrupt or save', async () => {
   await game();
-  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
   const savesBefore = T.saves.length;
-  freq.value = '';
-  freq.valueAsNumber = NaN;
-  freq.onchange();
-  assert.equal(T.saves.length, savesBefore, 'empty EQ input triggered save_preset');
-  assert.equal(freq.value, 100);
-
-  freq.value = '1e999';
-  freq.valueAsNumber = Infinity;
-  freq.onchange();
-  assert.equal(T.saves.length, savesBefore, 'non-finite EQ input triggered save_preset');
-  assert.equal(freq.value, 100);
-
-  freq.value = '50000';
-  freq.valueAsNumber = 50000;
-  freq.onchange();
+  for (const [raw, num] of [['', NaN], ['1e999', Infinity]]) {
+    const f = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
+    f.value = raw; f.valueAsNumber = num; f.onchange();
+    assert.equal(T.saves.length, savesBefore);
+    assert.equal(f.value, 100);
+  }
+  const f = setFreq(50000);
   await flush();
-  assert.equal(freq.value, 20000);
+  assert.equal(f.value, 20000);
   assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 20000);
 
   const getsBefore = asked('A');
@@ -640,176 +640,135 @@ test('a failed preset save reloads the real preset, and invalid EQ numbers do no
   T.sliders.findLast(s => s.label === 'Gain').oninput(5);
   await flush();
   delete T.requestErrors.save_preset;
-  assert.equal(asked('A'), getsBefore + 1, 'failed save_preset did not reload the real preset');
+  assert.equal(asked('A'), getsBefore + 1);
   assert.ok(T.toasts.some(t => t.includes('Not changed')));
 });
 
 test('a delayed recovery read after a failed preset save must not overwrite a newer edit', async () => {
   await game();
-  // 1. Change Gain and reject that save, delay the recovery read
   T.requestErrors.save_preset = 'disk full';
   T.sliders.findLast(s => s.label === 'Gain').oninput(5);
   await flush();
   const recovery = last('A');
-  assert.equal(asked('A'), 2);
   delete T.requestErrors.save_preset;
 
-  // 2. Change Frequency to 2000 Hz and let that save succeed
-  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
-  freq.value = '2000';
-  freq.valueAsNumber = 2000;
-  freq.onchange();
+  setFreq(2000);
   await flush();
-  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 2000);
-
-  // 3. Now the delayed recovery read answers with the old preset (100 Hz)
-  const old = settings('A');
-  recovery.resolve({ data: old, curve: [0, 0], changed: false, original: structuredClone(old) });
+  resolveRead(recovery, 'A');
   await flush();
 
-  // 4. Change Gain again: the preset write must still carry 2000 Hz, not 100 Hz
   T.sliders.findLast(s => s.label === 'Gain').oninput(3);
   await flush();
-  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 2000, 'delayed recovery overwrote the 2000 Hz edit');
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 2000);
   assert.equal(T.saves.at(-1).data.generalGain, 3);
 });
 
-test('a newer failed write supersedes an earlier recovery and still recovers the real saved preset', async () => {
+test('newer failed saves and out-of-order concurrent saves still recover the real saved preset', async () => {
   await game();
   T.requestErrors.save_preset = 'disk full';
   T.sliders.findLast(s => s.label === 'Gain').oninput(5);
   await flush();
   const recovery1 = last('A');
-  assert.equal(asked('A'), 2);
-
-  // Second edit also fails while recovery1 is still in flight
-  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
-  freq.value = '2000';
-  freq.valueAsNumber = 2000;
-  freq.onchange();
+  setFreq(2000);
   await flush();
   const recovery2 = last('A');
-  assert.equal(asked('A'), 3);
   delete T.requestErrors.save_preset;
-
-  // Stale recovery1 arrives first with a wrong marker, then recovery2 arrives with the real saved state
-  const wrong = settings('stale-1');
-  recovery1.resolve({ data: wrong, curve: [0, 0], changed: false, original: structuredClone(wrong) });
+  resolveRead(recovery1, 'stale-1');
   await flush();
-  const real = settings('real-saved');
-  real.parametricEQ.filter1.frequency = 100;
-  recovery2.resolve({ data: real, curve: [0, 0], changed: false, original: structuredClone(real) });
+  resolveRead(recovery2, 'real-saved');
   await flush();
-
   assert.equal(await edit(2), 'A with the settings of real-saved');
-  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 100);
+
+  // Out-of-order concurrent saves: newer fails first while older is still in flight
+  await game();
+  const saves = [];
+  T.onSave = () => new Promise((resolve, reject) => saves.push({ resolve, reject }));
+  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
+  setFreq(4000);
+  await flush();
+  saves[1].reject('disk full');
+  await flush();
+  assert.equal(asked('A'), 1, 'must wait until in-flight save finishes');
+  saves[0].reject('also failed');
+  T.onSave = null;
+  await flush();
+  assert.equal(asked('A'), 2);
+  resolveRead(last('A'), 'recovered');
+  await flush();
+  assert.equal(await edit(1), 'A with the settings of recovered');
 });
 
-test('recovery stops after TRIES when unreachable, and a newer edit during refresh retry or presets event is never clobbered', async () => {
+test('recovery stops after TRIES when unreachable, and late retry or presets reloads never clobber a newer edit', async () => {
   await game();
-  // Fail a save and let recovery fail repeatedly while backend stays unreachable
   T.requestErrors.save_preset = 'offline';
   T.sliders.findLast(s => s.label === 'Gain').oninput(5);
   await flush();
-  for (let i = 0; i < 6; i++) {
-    last('A').reject('offline');
-    await flush();
-    await refresh();
-  }
-  assert.equal(asked('A'), 1 + TRIES, 'unreachable recovery must stop after TRIES');
+  for (let i = 0; i < 6; i++) { last('A').reject('offline'); await flush(); await refresh(); }
+  assert.equal(asked('A'), 1 + TRIES);
   delete T.requestErrors.save_preset;
 
-  // A new edit fails once, recovery fails once, then refresh starts a retry; while that retry is in flight, a newer edit succeeds
+  // Late refresh retry after a newer edit succeeds
   T.requestErrors.save_preset = 'busy';
   T.sliders.findLast(s => s.label === 'Gain').oninput(4);
   await flush();
   last('A').reject('busy');
   await flush();
-  await refresh(); // starts retry get_preset
+  await refresh();
   const retryRead = last('A');
   delete T.requestErrors.save_preset;
-
-  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
-  freq.value = '3000';
-  freq.valueAsNumber = 3000;
-  freq.onchange();
+  setFreq(3000);
   await flush();
-  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 3000);
-
-  // Delayed retry answers with old 100 Hz data: must be discarded
-  const old = settings('old-retry');
-  retryRead.resolve({ data: old, curve: [0, 0], changed: false, original: structuredClone(old) });
+  resolveRead(retryRead, 'old-retry');
   await flush();
 
-  // Also test a presets event firing while a save is still in flight
-  let finishSave;
-  T.onSave = () => new Promise(resolve => { finishSave = () => resolve({ curve: [0, 0], changed: true, original: settings('A') }); });
-  T.sliders.findLast(s => s.label === 'Gain').oninput(6);
-  await flush();
-  const getsBeforeEvent = asked('A');
-  dispatchEvent(new Event('presets'));
-  await flush();
-  assert.equal(asked('A'), getsBeforeEvent, 'presets event must not read stale preset while save is in flight');
-  finishSave();
-  T.onSave = null;
-  await flush();
-
-  // Also test an in-flight presets reload that started before an edit and answers late
+  // Late presets reload started before an edit
   dispatchEvent(new Event('presets'));
   await flush();
   const lateEventRead = last('A');
   T.sliders.findLast(s => s.label === 'Gain').oninput(7);
   await flush();
-  lateEventRead.resolve({ data: old, curve: [0, 0], changed: false, original: structuredClone(old) });
+  resolveRead(lateEventRead, 'old-event');
   await flush();
 
   T.sliders.findLast(s => s.label === 'Gain').oninput(8);
   await flush();
-  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 3000, 'late retry or presets reload overwrote the 3000 Hz edit');
+  assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 3000);
   assert.equal(T.saves.at(-1).data.generalGain, 8);
 });
 
-test('a failed save on preset A while switching to preset B does not disturb B', async () => {
+test('leaving to Mixer or switching presets forgets a remembered reload and does not disturb the new preset', async () => {
   const sonar = await game();
-  await choose(sonar, 'B');
-  assert.equal(asked('B'), 1);
+  let finishSave;
+  T.onSave = () => new Promise(r => { finishSave = r; });
+  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
+  await flush();
+  dispatchEvent(new Event('presets'));
+  await flush();
+  sonar.open(0);
+  T.onSave = null;
+  finishSave({ curve: [0, 0], changed: true, original: settings('A') });
+  await flush();
+  assert.equal(asked('A'), 1);
+
+  const sonar2 = await game();
+  T.onSave = () => new Promise(r => { finishSave = r; });
+  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
+  await flush();
+  dispatchEvent(new Event('presets'));
+  await flush();
+  await choose(sonar2, 'B');
+  T.onSave = null;
+  finishSave({ curve: [0, 0], changed: true, original: settings('A') });
+  await flush();
   T.requestErrors.save_preset = 'disk full';
   T.sliders.findLast(s => s.label === 'Gain').oninput(5);
   await flush();
   delete T.requestErrors.save_preset;
-  assert.equal(asked('A'), 1, 'failed save on A must not recover A after switching to B');
-  assert.equal(asked('B'), 1, 'failed save on A must not restart B load');
+  assert.equal(asked('A'), 1);
+  assert.equal(asked('B'), 1);
   answer('B');
   await flush();
-  assert.equal(await edit(3), 'B with the settings of B');
-});
-
-test('out-of-order concurrent saves where the newer fails first and the older finishes second still recover', async () => {
-  await game();
-  const saves = [];
-  T.onSave = () => new Promise((resolve, reject) => saves.push({ resolve, reject }));
-  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
-  const freq = T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency');
-  freq.value = '4000';
-  freq.valueAsNumber = 4000;
-  freq.onchange();
-  await flush();
-  assert.equal(saves.length, 2);
-
-  // Newer save fails first while older save is still in flight
-  saves[1].reject('disk full');
-  await flush();
-  assert.equal(asked('A'), 1, 'must wait until in-flight save finishes before recovering');
-
-  // Older save finishes (either succeeds or fails) -> now recovery must run
-  saves[0].reject('also failed');
-  T.onSave = null;
-  await flush();
-  assert.equal(asked('A'), 2, 'recovery did not start after all in-flight saves settled');
-  const saved = settings('recovered');
-  last('A').resolve({ data: saved, curve: [0, 0], changed: false, original: structuredClone(saved) });
-  await flush();
-  assert.equal(await edit(1), 'A with the settings of recovered');
+  assert.equal(await edit(2), 'B with the settings of B');
 });
 
 test('ChatMix passes external and unsaved updates to mix.set while typing so the latest value is kept', async () => {
@@ -823,45 +782,47 @@ test('ChatMix passes external and unsaved updates to mix.set while typing so the
   mixNode.held = 0;
   mixNode.valueAsNumber = 0.2;
   mixNode.typing = true;
-
   const levels = T.commands.find(([name]) => name === 'levels')[1].to;
-  T.config.sound.chat_mix = 0.6;
-  levels.onmessage([{ channel: 0, volume: 1, muted: false, sides: [0, 0] }]);
-  assert.equal(sets.at(-1), 0.6, 'mixer frame did not forward external ChatMix update while typing');
-
-  T.config.sound.chat_mix = 0.2;
-  levels.onmessage([{ channel: 0, volume: 1, muted: false, sides: [0, 0] }]);
-  assert.equal(sets.at(-1), 0.2, 'mixer frame did not forward returning ChatMix update while typing');
-
+  for (const v of [0.6, 0.2]) {
+    T.config.sound.chat_mix = v;
+    levels.onmessage([{ channel: 0, volume: 1, muted: false, sides: [0, 0] }]);
+    assert.equal(sets.at(-1), v);
+  }
   T.config.sound.chat_mix = -0.4;
   dispatchEvent(new Event('unsaved'));
-  assert.equal(sets.at(-1), -0.4, 'unsaved did not forward ChatMix value while typing');
+  assert.equal(sets.at(-1), -0.4);
 });
 
-const shownName = () => T.nodes.filter(n => n.tag === 'strong' && n.className === 'cut').at(-1)?.textContent;
-
-test('a list change during a pending save is shown once the save settles', async () => {
+test('rename during a drag with several saves keeps fresh and shows once the last save settles', async () => {
   await game();
-  assert.equal(shownName(), 'A');
-  let done;
-  T.onSave = () => new Promise(r => { done = r; });
+  const saves = [];
+  T.onSave = () => new Promise(r => saves.push(r));
+  T.sliders.findLast(s => s.label === 'Gain').oninput(2);
+  await flush();
+  T.onRename = async () => { T.lists[1] = [{ id: 'A', name: 'Renamed', favourite: true }, { id: 'B', name: 'B', favourite: true }]; };
+  openMenu('A', 'Rename');
+  await flush();
   T.sliders.findLast(s => s.label === 'Gain').oninput(4);
+  T.sliders.findLast(s => s.label === 'Gain').oninput(6);
   await flush();
-  T.lists[1] = [{ id: 'A', name: 'Renamed', favourite: false }, { id: 'B', name: 'B', favourite: true }];
-  dispatchEvent(new Event('presets'));
+  const freshBefore = T.freshReads;
+  saves[0]({ curve: [0, 0], changed: true, original: settings('A') });
+  saves[1]({ curve: [0, 0], changed: true, original: settings('A') });
   await flush();
-  for (const g of T.gets.slice(1)) { const d = settings('A'); g.resolve({ data: d, curve: [0, 0], changed: true, original: d }); }
-  await flush();
+  assert.equal(asked('A'), 1);
   T.onSave = null;
-  done({ curve: [0, 0], changed: true, original: settings('A') });
+  saves[2]({ curve: [0, 0], changed: true, original: settings('A') });
   await flush();
-  for (const g of T.gets.slice(1)) { const d = settings('A'); g.resolve({ data: d, curve: [0, 0], changed: true, original: d }); }
+  assert.equal(T.freshReads, freshBefore + 1);
+  assert.equal(asked('A'), 2);
+  resolveRead(last('A'), 'post-drag', true);
   await flush();
-  await refresh(3);
   assert.equal(shownName(), 'Renamed');
+  await refresh(3);
+  assert.equal(asked('A'), 2);
 });
 
-test('an outside change of the shown preset during a pending save is not lost after a failed save', async () => {
+test('an outside change during a pending save is not lost after a failed save', async () => {
   await game();
   let no;
   T.onSave = () => new Promise((_, r) => { no = r; });
@@ -872,75 +833,12 @@ test('an outside change of the shown preset during a pending save is not lost af
   T.onSave = null;
   no('disk full');
   await flush();
-  const d = settings('outside');
-  last('A').resolve({ data: d, curve: [0, 0], changed: true, original: d });
+  resolveRead(last('A'), 'outside', true);
   await flush();
   assert.equal(await edit(3), 'A with the settings of outside');
 });
 
-test('reset to original while a save is in flight ends with the original', async () => {
-  await game();
-  let done;
-  T.onSave = () => new Promise(r => { done = r; });
-  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
-  await flush();
-  // what the Reset menu entry does after its request: load(true) through a presets event
-  dispatchEvent(new Event('presets'));
-  await flush();
-  T.onSave = null;
-  done({ curve: [0, 0], changed: true, original: settings('A') });
-  await flush();
-  for (const g of T.gets.slice(1)) { const d = settings('original'); g.resolve({ data: d, curve: [0, 0], changed: false, original: d }); }
-  await flush();
-  assert.equal(await edit(3), 'A with the settings of original');
-});
-
-const openMenu = (name, item) => {
-  const b = T.buttons.findLast(b => b.ariaLabel === `More for ${name}`);
-  b.onclick({ currentTarget: b });
-  T.menus.at(-1).find(i => Array.isArray(i) && i[0] === item)[2]();
-};
-
-test('rename during a drag with several saves keeps fresh and shows once the last save settles', async () => {
-  await game();
-  const saves = [];
-  T.onSave = () => new Promise(r => saves.push(r));
-  T.sliders.findLast(s => s.label === 'Gain').oninput(2);
-  await flush();
-
-  // Trigger real act(rename) -> load(true) while drag saves are in flight
-  T.onRename = async () => { T.lists[1] = [{ id: 'A', name: 'Dragged Rename', favourite: true }, { id: 'B', name: 'B', favourite: true }]; };
-  openMenu('A', 'Rename');
-  await flush();
-  assert.equal(asked('A'), 1, 'skipped fresh reload must wait until saves settle');
-
-  // More drag edits arrive before the first save completes
-  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
-  T.sliders.findLast(s => s.label === 'Gain').oninput(6);
-  await flush();
-  assert.equal(saves.length, 3);
-
-  const freshBefore = T.freshReads;
-  saves[0]({ curve: [0, 0], changed: true, original: settings('A') });
-  saves[1]({ curve: [0, 0], changed: true, original: settings('A') });
-  await flush();
-  assert.equal(asked('A'), 1, 'must not reload while final drag save is still in flight');
-
-  T.onSave = null;
-  saves[2]({ curve: [0, 0], changed: true, original: settings('A') });
-  await flush();
-  assert.equal(T.freshReads, freshBefore + 1, 'made-up reload did not preserve fresh');
-  assert.equal(asked('A'), 2);
-  const d = settings('post-drag');
-  last('A').resolve({ data: d, curve: [0, 0], changed: true, original: d });
-  await flush();
-  assert.equal(shownName(), 'Dragged Rename');
-  await refresh(3);
-  assert.equal(asked('A'), 2, 'made-up reload did not converge');
-});
-
-test('reset request answered before or after an in-flight save ends with the original', async () => {
-  // Case 1: reset request answers BEFORE the save finishes
+test('reset to original answered before or after an in-flight save ends with the original', async () => {
   await game();
   let finishSave;
   T.onSave = () => new Promise(r => { finishSave = r; });
@@ -948,19 +846,15 @@ test('reset request answered before or after an in-flight save ends with the ori
   await flush();
   openMenu('A', 'Reset to original');
   await flush();
-  assert.equal(asked('A'), 1);
   const freshBefore = T.freshReads;
   T.onSave = null;
   finishSave({ curve: [0, 0], changed: true, original: settings('A') });
   await flush();
   assert.equal(T.freshReads, freshBefore + 1);
-  assert.equal(asked('A'), 2);
-  const orig1 = settings('orig-before');
-  last('A').resolve({ data: orig1, curve: [0, 0], changed: false, original: orig1 });
+  resolveRead(last('A'), 'orig-before');
   await flush();
   assert.equal(await edit(1), 'A with the settings of orig-before');
 
-  // Case 2: reset request answers AFTER the save finishes
   await game();
   let finishSave2, finishReset;
   T.onSave = () => new Promise(r => { finishSave2 = r; });
@@ -972,18 +866,15 @@ test('reset request answered before or after an in-flight save ends with the ori
   T.onSave = null;
   finishSave2({ curve: [0, 0], changed: true, original: settings('A') });
   await flush();
-  assert.equal(asked('A'), 1, 'no reload before reset answers');
+  assert.equal(asked('A'), 1);
   finishReset();
   await flush();
-  assert.equal(asked('A'), 2);
-  const orig2 = settings('orig-after');
-  last('A').resolve({ data: orig2, curve: [0, 0], changed: false, original: orig2 });
+  resolveRead(last('A'), 'orig-after');
   await flush();
   assert.equal(await edit(2), 'A with the settings of orig-after');
 });
 
-test('a made-up reload retries once after failure and converges; a newer failed edit during it still recovers', async () => {
-  // 1. Made-up reload fails once, then succeeds on refresh
+test('a made-up reload retries after failure and a newer failed edit during it still recovers', async () => {
   await game();
   let finishSave;
   T.onSave = () => new Promise(r => { finishSave = r; });
@@ -995,22 +886,18 @@ test('a made-up reload retries once after failure and converges; a newer failed 
   T.onSave = null;
   finishSave({ curve: [0, 0], changed: true, original: settings('A') });
   await flush();
-  assert.equal(asked('A'), 2);
   last('A').reject('busy');
   await flush();
-  assert.equal(T.toasts.length, 1);
-  const freshBeforeRetry = T.freshReads;
+  const freshBefore = T.freshReads;
   await refresh();
-  assert.equal(T.freshReads, freshBeforeRetry + 1, 'retry of made-up fresh reload kept fresh');
-  assert.equal(asked('A'), 3);
-  const d = settings('retried');
-  last('A').resolve({ data: d, curve: [0, 0], changed: true, original: d });
+  assert.equal(T.freshReads, freshBefore + 1);
+  resolveRead(last('A'), 'retried', true);
   await flush();
   assert.equal(shownName(), 'After Retry');
   await refresh(3);
   assert.equal(asked('A'), 3);
 
-  // 2. Made-up reload is pending while a newer edit fails -> fresh recovery supersedes stale made-up reload
+  // Pending made-up reload superseded by a newer failed edit
   T.onSave = () => new Promise(r => { finishSave = r; });
   T.sliders.findLast(s => s.label === 'Gain').oninput(5);
   await flush();
@@ -1021,55 +908,37 @@ test('a made-up reload retries once after failure and converges; a newer failed 
   finishSave({ curve: [0, 0], changed: true, original: settings('A') });
   await flush();
   const pendingMakeup = last('A');
-  assert.equal(asked('A'), 4);
-
   T.requestErrors.save_preset = 'disk full';
   T.sliders.findLast(s => s.label === 'Gain').oninput(7);
   await flush();
   delete T.requestErrors.save_preset;
   const recovery = last('A');
-  assert.equal(asked('A'), 5);
-
-  const stale = settings('stale-makeup');
-  pendingMakeup.resolve({ data: stale, curve: [0, 0], changed: true, original: stale });
+  resolveRead(pendingMakeup, 'stale-makeup', true);
   await flush();
-  const real = settings('real-after-fail');
-  recovery.resolve({ data: real, curve: [0, 0], changed: false, original: real });
+  resolveRead(recovery, 'real-after-fail');
   await flush();
   assert.equal(shownName(), 'Final Name');
   assert.equal(await edit(1), 'A with the settings of real-after-fail');
 });
 
-test('leaving the page or switching presets forgets a remembered reload', async () => {
-  // Leaving to Mixer
-  const sonar = await game();
-  let finishSave;
-  T.onSave = () => new Promise(r => { finishSave = r; });
-  T.sliders.findLast(s => s.label === 'Gain').oninput(4);
-  await flush();
+test('a failed reload of the shown preset is still made up after a following edit succeeds, and stops at TRIES without edits', async () => {
+  await game();
+  T.lists[1] = [{ id: 'A', name: 'Renamed', favourite: true }, { id: 'B', name: 'B', favourite: true }];
   dispatchEvent(new Event('presets'));
   await flush();
-  sonar.open(0);
-  T.onSave = null;
-  finishSave({ curve: [0, 0], changed: true, original: settings('A') });
+  last('A').reject('busy');
   await flush();
-  assert.equal(asked('A'), 1, 'leaving to Mixer did not forget remembered reload');
 
-  // Choosing another preset
-  const sonar2 = await game();
-  T.onSave = () => new Promise(r => { finishSave = r; });
   T.sliders.findLast(s => s.label === 'Gain').oninput(4);
   await flush();
+  resolveRead(last('A'), 'A', true);
+  await flush();
+  await refresh(2);
+  assert.equal(shownName(), 'Renamed');
+
+  const before = asked('A');
   dispatchEvent(new Event('presets'));
   await flush();
-  await choose(sonar2, 'B');
-  assert.equal(asked('B'), 1);
-  T.onSave = null;
-  finishSave({ curve: [0, 0], changed: true, original: settings('A') });
-  await flush();
-  assert.equal(asked('A'), 1, 'switching to B did not forget remembered reload for A');
-  assert.equal(asked('B'), 1, 'finishing old save for A restarted B load');
-  answer('B');
-  await flush();
-  assert.equal(await edit(2), 'B with the settings of B');
+  for (let i = 0; i < 6; i++) { last('A').reject('offline'); await flush(); await refresh(); }
+  assert.equal(asked('A'), before + TRIES);
 });

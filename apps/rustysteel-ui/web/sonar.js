@@ -490,6 +490,7 @@ async function load(fresh = false, again = false, recover = 0) {
     if (gone()) return;
     if (staleSame(want)) return defer();
     trying = false;
+    if (!recover && held === number && id === want) reload = Math.max(reload, fresh ? 3 : 2);
     if (!failed++) throw e;
     return;
   }
