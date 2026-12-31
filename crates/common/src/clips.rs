@@ -473,7 +473,8 @@ mod tests {
         fn key(p: &Path) -> String {
             p.display().to_string()
         }
-        let changes: [(&str, fn(&Path, &mut HashMap<String, Note>)); 5] = [
+        type Change = fn(&Path, &mut HashMap<String, Note>);
+        let changes: [(&str, Change); 5] = [
             ("star", |p, all| all.get_mut(&key(p)).unwrap().starred = true),
             ("title", |p, all| all.get_mut(&key(p)).unwrap().title = "Mine".into()),
             ("marks", |p, all| all.get_mut(&key(p)).unwrap().marks.push(Mark::default())),
