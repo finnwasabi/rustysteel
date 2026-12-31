@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- Sliders and pickers revert at once when a save fails, stay steady while dragging or typing, and refuse non-numeric typed values.
+
 ## [0.13.12] - 2026-12-31
 
 ### Fixed

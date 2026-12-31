@@ -252,7 +252,11 @@ export function follow(control, get) {
   onRefresh(() => {
     const now = get(state.config);
     if (control.type === 'checkbox') { control.checked = now; control.told = (control.told || 0) + 1; }
-    else if (Date.now() - (control.held || 0) > 600 && control.valueAsNumber !== now) control.set(now);
+    else if (Date.now() - (control.held || 0) > 600 && control.matches?.(':active') !== true && control.typing !== true && control.valueAsNumber !== now) control.set(now);
+  });
+  if (control.type !== 'checkbox') addEventListener('unsaved', () => {
+    control.held = 0;
+    if (state.config && control.typing !== true) control.set(get(state.config));
   });
   return control;
 }
@@ -272,8 +276,10 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
       const field = make('input', { type: 'text', inputMode: 'decimal', className: 'typed', ariaLabel: label, value: parseFloat(out.textContent) });
       const done = keep => {
         field.onblur = null;
-        const v = keep ? parseFloat(field.value.replace(',', '.')) : NaN;
-        if (Number.isNaN(v)) return input.set(input.value);
+        input.typing = false;
+        const m = keep && String(field.value).trim().replace(',', '.').match(/^([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*[a-zA-Z%]+)?$/);
+        const v = m ? Number(m[1]) : NaN;
+        if (!Number.isFinite(v)) return input.set(input.value);
         input.value = least + (v - low) / (high - low) * (most - least);
         input.oninput();
       };
@@ -285,6 +291,7 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
         done(e.key === 'Enter');
         input.focus({ focusVisible: false });
       };
+      input.typing = true;
       out.replaceChildren(field);
       field.select();
     };
@@ -296,7 +303,7 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
   };
   input.oninput = () => { input.held = Date.now(); input.set(input.value); oninput(input.valueAsNumber); };
   // A double click brings it back, as on a mixing desk.
-  input.ondblclick = () => { input.set(zero); oninput(zero); };
+  input.ondblclick = () => { if (input.disabled) return; input.held = Date.now(); input.set(zero); oninput(zero); };
   input.set(value ?? zero);
   input.out = out;
   return input;
@@ -309,7 +316,8 @@ export function boost() {
   return s;
 }
 const send = latest(v => change(c => { c.sound.mic_boost = v; }));
-onRefresh(() => { for (const s of boosts) if (Date.now() - (s.held || 0) > 600 && s.valueAsNumber !== state.config.sound.mic_boost) s.set(state.config.sound.mic_boost); });
+onRefresh(() => { for (const s of boosts) if (Date.now() - (s.held || 0) > 600 && s.matches?.(':active') !== true && s.typing !== true && s.valueAsNumber !== state.config.sound.mic_boost) s.set(state.config.sound.mic_boost); });
+addEventListener('unsaved', () => { for (const s of boosts) { s.held = 0; if (state.config && s.typing !== true) s.set(state.config.sound.mic_boost); } });
 export const decibels = v => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10} dB`;
 
 /// `onchange` may answer a promise. When that ends with false, the control goes back to what it was.
@@ -332,13 +340,15 @@ export function toggle(label, on, onchange) {
 export function choose(label, options, value, onchange) {
   const s = make('select', { ariaLabel: label }, ...options.map(([value, textContent]) => make('option', { value, textContent })));
   s.value = value;
-  s.onchange = async () => { const v = s.value; if (await onchange(v) === false) s.value = value; else value = v; };
+  let turn = 0;
+  s.onchange = async () => { const v = s.value, mine = ++turn; if (await onchange(v) !== false) value = v; else if (mine === turn) s.value = value; };
   return s;
 }
 export function segments(label, options, value, onchange) {
   const box = make('div', { className: 'segments', role: 'group', ariaLabel: label });
   box.set = v => { for (const b of box.children) b.ariaPressed = b.dataset.value === String(v); };
-  box.append(...options.map(([v, t, name]) => make('button', { data: { value: v }, icon: name, ariaLabel: name ? t : null, title: name ? t : '', onclick: async () => { box.set(v); if (await onchange(v) === false) box.set(value); else value = v; } }, ...name ? [] : [t])));
+  let turn = 0;
+  box.append(...options.map(([v, t, name]) => make('button', { data: { value: v }, icon: name, ariaLabel: name ? t : null, title: name ? t : '', onclick: async () => { box.set(v); const mine = ++turn; if (await onchange(v) !== false) value = v; else if (mine === turn) box.set(value); } }, ...name ? [] : [t])));
   box.set(value);
   return box;
 }

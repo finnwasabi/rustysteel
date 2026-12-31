@@ -7,7 +7,7 @@ import * as hooks from './page-hooks.mjs';
 if (module.registerHooks) module.registerHooks(hooks);
 else module.register('./page-hooks.mjs', import.meta.url);
 const { page, runTimers, tick } = await import('./page.mjs');
-const { change, durable, follow, latest, refresh, settled, toggle } = await import('../web/ui.js');
+const { boost, change, choose, decibels, durable, follow, latest, refresh, segments, settled, slider, toggle } = await import('../web/ui.js');
 const { check } = await import('../web/voice.js');
 
 const refuse = () => ({ type: 'error', message: 'disk full' });
@@ -171,4 +171,91 @@ test('hiding the microphone page does not deafen an unrelated candidate sample',
   leave(true);
   await tick();
   assert.deepEqual(actions(), []);
+});
+
+test('followed and boost sliders snap back on a failed save and accept typed units while refusing non-numbers', async () => {
+  page.answers.set_config = refuse;
+  const s = follow(slider({ least: 0, most: 100, step: 1, value: 20, label: 'Level', write: v => `${v}%`, oninput: v => change(c => { c.general.level = v; }) }), c => c.general.level);
+  const b = boost();
+  page.config.general.level = 20;
+  await refresh();
+  s.value = '80';
+  s.oninput();
+  b.value = '15';
+  b.oninput();
+  await settled();
+  assert.equal(s.valueAsNumber, 20);
+  assert.equal(b.valueAsNumber, 0);
+
+  // Double-clicking output accepts numbers with optional units and refuses Infinity, NaN, and text without a number
+  const typedValues = [];
+  const u = slider({ least: -12, most: 12, step: 0.5, value: 0, label: 'Gain', write: decibels, oninput: v => typedValues.push(v) });
+  const typeInto = (sl, raw) => { sl.out.ondblclick(); const f = sl.out.firstElementChild; f.value = raw; f.onblur(); };
+  typeInto(u, '+6 dB');
+  assert.equal(u.valueAsNumber, 6);
+  typeInto(u, '3,5 dB');
+  assert.equal(u.valueAsNumber, 3.5);
+  typeInto(u, 'Infinity');
+  assert.equal(u.valueAsNumber, 3.5);
+  typeInto(u, 'NaN');
+  assert.equal(u.valueAsNumber, 3.5);
+  typeInto(u, 'dB');
+  assert.equal(u.valueAsNumber, 3.5);
+  typeInto(u, '');
+  assert.equal(u.valueAsNumber, 3.5);
+  assert.deepEqual(typedValues, [6, 3.5]);
+
+  const pctValues = [];
+  const p = slider({ least: 0, most: 100, step: 1, value: 20, label: 'Pct', write: v => `${v}%`, oninput: v => pctValues.push(v) });
+  typeInto(p, '45%');
+  assert.equal(p.valueAsNumber, 45);
+  typeInto(p, '60 %');
+  assert.equal(p.valueAsNumber, 60);
+  typeInto(p, 'abc');
+  assert.equal(p.valueAsNumber, 60);
+  assert.deepEqual(pctValues, [45, 60]);
+
+  // Background refresh does not clobber a slider while actively held or while typing into its output
+  const realNow = Date.now;
+  try {
+    s.held = realNow() - 2000;
+    s.out.ondblclick();
+    page.config.general.level = 60;
+    await refresh();
+    assert.ok(s.out.firstElementChild, 'refresh destroyed the typed input');
+    s.out.firstElementChild.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    s.matches = sel => sel === ':active';
+    await refresh();
+    assert.equal(s.valueAsNumber, 20, 'refresh moved an actively dragged slider');
+    s.matches = () => false;
+    await refresh();
+    assert.equal(s.valueAsNumber, 60);
+  } finally { Date.now = realNow; }
+});
+
+test('choose and segments keep the latest selection when an earlier change fails', async () => {
+  const resolvers = [];
+  const next = () => new Promise(r => resolvers.push(r));
+  const sel = choose('Mode', [['a', 'A'], ['b', 'B'], ['c', 'C']], 'a', next);
+  sel.value = 'b';
+  const p1 = sel.onchange();
+  sel.value = 'c';
+  const p2 = sel.onchange();
+  resolvers[0](false);
+  await p1;
+  assert.equal(sel.value, 'c');
+  resolvers[1](true);
+  await p2;
+  assert.equal(sel.value, 'c');
+
+  const segResolvers = [];
+  const seg = segments('Part', [['a', 'A'], ['b', 'B'], ['c', 'C']], 'a', () => new Promise(r => segResolvers.push(r)));
+  const s1 = seg.children[1].onclick();
+  const s2 = seg.children[2].onclick();
+  segResolvers[0](false);
+  await s1;
+  assert.equal(seg.children[2].ariaPressed, true);
+  segResolvers[1](true);
+  await s2;
+  assert.equal(seg.children[2].ariaPressed, true);
 });

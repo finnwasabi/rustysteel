@@ -2,6 +2,9 @@
 class Element {
   constructor(tag) { Object.assign(this, { tag, children: [], dataset: {}, style: { setProperty() {} }, classList: { toggle() {}, add() {} }, isConnected: true, words: '', writes: 0 }); }
   get firstChild() { return this.children[0]; }
+  get firstElementChild() { return this.children.find(c => c instanceof Element) ?? null; }
+  get valueAsNumber() { return Number(this.value); }
+  select() {}
   get textContent() { return this.words + this.children.map(c => c.textContent ?? c).join(''); }
   set textContent(v) { this.children = []; this.words = String(v); this.writes++; }
   append(...all) { for (const c of all) { if (c instanceof Element) { c.remove(); c.parent = this; } this.children.push(c); } }
