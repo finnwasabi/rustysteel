@@ -942,3 +942,41 @@ test('a failed reload of the shown preset is still made up after a following edi
   for (let i = 0; i < 6; i++) { last('A').reject('offline'); await flush(); await refresh(); }
   assert.equal(asked('A'), before + TRIES);
 });
+
+test('a save that finishes while on Mixer, another channel, or hidden still settles so returning reloads the stored preset', async () => {
+  const cases = [
+    ['mixer + refused', false, s => s.open(0), s => s.open(1)],
+    ['mixer + saved', true, s => s.open(0), s => s.open(1)],
+    ['chat + refused', false, s => s.open(3), s => s.open(1)],
+    ['hidden + refused', false, () => { T.elements.get('sonar').hidden = true; }, s => { T.elements.get('sonar').hidden = false; s.show(); }],
+  ];
+  for (const [name, ok, leave, back] of cases) {
+    const sonar = await game();
+    const stored = settings('stored');
+    stored.generalGain = ok ? 1 : 0;
+    let finish;
+    T.onSave = () => new Promise((resolve, reject) => {
+      finish = () => ok ? resolve({ curve: [0, 0], changed: true, original: settings('A') }) : reject('disk full');
+    });
+    T.sliders.findLast(s => s.label === 'Gain').oninput(1);
+    await flush();
+    leave(sonar);
+    await flush();
+    T.onSave = null;
+    finish();
+    await flush();
+
+    const readsBefore = asked('A');
+    back(sonar);
+    await flush();
+    assert.equal(asked('A'), readsBefore + 1, `${name}: returning did not reload preset`);
+    last('A').resolve({ data: structuredClone(stored), curve: [0, 0], changed: ok, original: settings('A') });
+    await flush();
+    assert.equal(T.sliders.findLast(s => s.label === 'Gain').value, stored.generalGain, `${name}: UI did not show stored gain`);
+
+    setFreq(2500);
+    await flush();
+    assert.equal(T.saves.at(-1).data.generalGain, stored.generalGain, `${name}: next edit sent stale gain`);
+    assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 2500, `${name}: next edit lost new frequency`);
+  }
+});

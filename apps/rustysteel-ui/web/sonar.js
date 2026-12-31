@@ -597,24 +597,17 @@ const save = latest(async ([to, value, gen]) => {
   try { r = await ask({ type: 'save_preset', id: to, data: value }); }
   catch (e) {
     saving--;
+    if (gen === edits) settledEdit = gen;
     fail(tr("sonar.not_changed", "Not changed"))(e);
-    if (to === id && held === page && gen === edits) {
-      settledEdit = gen;
-      reload = Math.max(reload, 1);
-    }
+    if (to === id && held === page && gen === edits) reload = Math.max(reload, 1);
     catchUp();
     return;
   }
   saving--;
-  if (to !== id || held !== page) { catchUp(); return; }
-  if (gen === edits) {
-    settledEdit = gen;
-    if (reload === 1) reload = 0;
-    if (coming === id) failed = 0;
-  } else {
-    catchUp();
-    return;
-  }
+  if (gen === edits) settledEdit = gen;
+  if (to !== id || held !== page || gen !== edits) { catchUp(); return; }
+  if (reload === 1) reload = 0;
+  if (coming === id) failed = 0;
   ({ curve, changed, original } = r);
   for (const f of resets) f();
   eq.line?.();
