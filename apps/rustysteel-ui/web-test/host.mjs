@@ -28,7 +28,7 @@ export function restart() {
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
     requests: [], commands: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
-    responses: {}, requestErrors: {}, choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
+    responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
   globalThis.localStorage = {};
   document.activeElement = null;
@@ -90,7 +90,7 @@ export const invoke = async (name, args) => {
 export const dialog = (name, build) => T.dialogHandler ? new Promise(resolve => T.dialogHandler(name, build(resolve))) : build(() => {});
 export const once = f => f;
 export const redraw = (box, ...children) => { box.children = children; };
-export const menu = () => {}, toast = () => {};
+export const menu = (_, items) => { T.menus.push(items); }, toast = () => {};
 export const inUse = () => T.editing;
 export const thrift = c => c === 'hevc' ? 0.75 : c === 'av1' ? 0.6 : 1;
 export const choose = (label, options, value, edit) => { T.choices.push({ label, options, value, edit }); return fake(); };

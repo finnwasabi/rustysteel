@@ -119,6 +119,35 @@ const settings = marker => ({
 });
 const last = id => T.gets.findLast(g => g.id === id);
 
+test('each independent playback fader changes only its own channel (issue #29)', async () => {
+  const ui = await page();
+  // Even if a stale pre-upgrade UI snapshot still has the old option,
+  // there is no linked control or linked IPC behavior in the mixer.
+  T.config.sound.linked = true;
+  T.elements.get('sonarmenu').onclick();
+  assert.ok(T.menus.length);
+  assert.ok(!T.menus.at(-1).some(item => Array.isArray(item) && (item[1] === 'link' || /move all channels together/i.test(item[0]))));
+  T.elements.set('addaux', null);
+  ui.listen();
+  const levels = T.commands.find(([name]) => name === 'levels')[1].to;
+  const frame = (volumes) => levels.onmessage(volumes.map((v, channel) =>
+    ({ channel, volume: v / 100, muted: false, sides: [0, 0] })));
+  const fader = name => T.faders.get(`${name} volume`);
+  const move = (name, value) => { const f = fader(name); f.value = String(value); f.oninput(); };
+  const read = () => ['Master', 'Game', 'Chat', 'Media', 'Aux', 'Mic'].map(n => +fader(n).value);
+  frame([100, 50, 81, 50, 50, 75]);
+  move('Game', 29);
+  frame([100, 29, 81, 50, 50, 75]);
+  assert.deepEqual(read(), [100, 29, 50, 50, 75, 81]);
+  move('Chat', 83);
+  frame([100, 29, 81, 83, 50, 75]);
+  assert.deepEqual(read(), [100, 29, 83, 50, 75, 81]);
+  move('Media', 27);
+  frame([100, 29, 81, 83, 27, 75]);
+  assert.deepEqual(read(), [100, 29, 83, 27, 75, 81]);
+  assert.deepEqual(T.requests.filter(r => r.type === 'set_volume').map(r => [r.channel, r.volume]), [[1, 0.29], [3, 0.83], [4, 0.27]]);
+});
+
 test('Master caps the playback faders, including stale frames, and leaves Mic independent', async () => {
   const ui = await page();
   T.elements.set('addaux', null);

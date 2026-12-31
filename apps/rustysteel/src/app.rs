@@ -488,15 +488,15 @@ impl App {
         if channel == presets::MIC {
             return sound.set_volume(channel, volume);
         }
-        let (master, linked, mut capped) = {
+        let (master, mut capped) = {
             let c = lock(&self.config);
-            (c.sound.master.clamp(0.0, 1.0), c.sound.linked, c.sound.capped)
+            (c.sound.master.clamp(0.0, 1.0), c.sound.capped)
         };
         let volume = volume.clamp(0.0, 1.0);
         if channel == 0 {
             sound.follow_master(master, volume, &mut capped)?;
         } else {
-            sound.set_playback(channel, volume.min(master), master, linked, &mut capped)?;
+            sound.set_playback(channel, volume.min(master), master, &mut capped)?;
         }
         let mut c = lock(&self.config);
         if channel == 0 || c.sound.capped != capped {

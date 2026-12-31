@@ -45,7 +45,6 @@ export function show() { forget(); page ? load().catch(fail(tr("sonar.preset_not
 const settings = () => dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'audio' } }));
 $('sonarmenu').onclick = () => menu($('sonarmenu'), [
   ...state.status.source.presets ? [[tr("sonar.import_from_gg", "Import from GG"), 'bring', importSonar]] : [],
-  [tr("sonar.move_all_channels_together", "Move all channels together"), 'link', () => change(c => { c.sound.linked = !c.sound.linked; }), { checked: state.config.sound.linked }],
   [tr("sonar.sound_settings", "Sound settings"), 'settings', settings],
   null,
   state.config.sound.enabled ? [state.status.source.gg && !state.status.source.own ? tr("sonar.give_the_sound_back_to_sonar", "Give the sound back to Sonar") : tr("sonar.switch_the_channels_off", "Switch the channels off"), 'power', () => sound(false)] : [tr("sonar.switch_to_rustysteel", "Switch to RustySteel"), 'power', () => sound(true)],

@@ -983,27 +983,11 @@ impl Sound {
     }
 
     /// A manual adjustment below the ceiling replaces any previously saved level.
-    pub fn set_playback(&self, channel: u32, volume: f32, master: f32, linked: bool, capped: &mut [f32; 4]) -> io::Result<()> {
+    pub fn set_playback(&self, channel: u32, volume: f32, master: f32, capped: &mut [f32; 4]) -> io::Result<()> {
         if self.hands_off() {
             return Ok(());
         }
-        if !linked {
-            self.set_volume(channel, volume)?;
-            remember_playback(capped, channel, volume, master);
-            return Ok(());
-        }
-        let _com = Com::new()?;
-        let mut now = vec![];
-        for d in device::list()?.into_iter().filter(|d| number(d) != 0) {
-            now.push((number(&d), device::volume(&d.id)?.0, d.id));
-        }
-        for ((n, before, id), to) in now.iter().zip(together(&now, channel, volume, master)) {
-            if *before != to {
-                device::set_volume(id, to)?;
-                remember_playback(capped, *n, to, master);
-            }
-        }
-        Ok(())
+        individual_playback(channel, volume, master, capped, |n, v| self.set_volume(n, v))
     }
 
     /// Volume and mute of a channel, as on its slider
@@ -1174,6 +1158,20 @@ fn limited(saved: f32, now: f32, from: f32, to: f32) -> (f32, f32) {
     (wanted.min(to), if wanted > 0.0 && wanted >= to { wanted } else { 0.0 })
 }
 
+/// A single playback strip writes only its own endpoint. If the write fails,
+/// leave the previous master-cap restoration state untouched.
+fn individual_playback(
+    channel: u32,
+    volume: f32,
+    master: f32,
+    capped: &mut [f32; 4],
+    write: impl FnOnce(u32, f32) -> io::Result<()>,
+) -> io::Result<()> {
+    write(channel, volume)?;
+    remember_playback(capped, channel, volume, master);
+    Ok(())
+}
+
 fn remember_playback(capped: &mut [f32; 4], channel: u32, volume: f32, master: f32) {
     if let Some(i) = PARTS.iter().position(|p| p.1 == channel) {
         if volume < master {
@@ -1183,12 +1181,6 @@ fn remember_playback(capped: &mut [f32; 4], channel: u32, volume: f32, master: f
             capped[i] = 1.0;
         }
     }
-}
-
-/// New volume for each device when one channel goes to `volume` and the others keep their distance. Takes channel, volume and id.
-fn together(now: &[(u32, f32, String)], channel: u32, volume: f32, master: f32) -> Vec<f32> {
-    let step = now.iter().find(|n| n.0 == channel).map_or(0.0, |n| volume.min(master) - n.1);
-    now.iter().map(|(_, v, _)| (v + step).clamp(0.0, master)).collect()
 }
 
 /// Outputs with the next or previous device in front, or nothing when there is no other. `all` are the devices that may be used.
@@ -1389,12 +1381,31 @@ mod tests {
     }
 
     #[test]
-    fn linked_channels_keep_their_distance() {
-        let now = [(1, 0.5, "g".into()), (3, 0.75, "c".into()), (4, 0.25, "m".into())];
-        assert_eq!(together(&now, 1, 0.625, 1.0), [0.625, 0.875, 0.375]);
-        assert_eq!(together(&now, 1, 0.0, 1.0), [0.0, 0.25, 0.0]);
-        assert_eq!(together(&now, 1, 1.0, 0.75), [0.75, 0.75, 0.5]);
-        // A channel that is not there moves nothing.
-        assert_eq!(together(&now, 5, 1.0, 1.0)[0], 0.5);
+    fn individual_playback_writes_only_the_selected_endpoint() {
+        let mut levels = [
+            (presets::GAME, 0.5),
+            (presets::CHAT, 0.5),
+            (presets::MEDIA, 0.5),
+            (presets::AUX, 0.8),
+            (presets::MIC, 0.81),
+        ];
+        let mut capped = [1.0, 0.9, 0.8, 0.7];
+        for (channel, target) in [(presets::GAME, 0.29), (presets::CHAT, 0.83), (presets::MEDIA, 0.27)] {
+            let before = levels;
+            let mut writes = 0;
+            individual_playback(channel, target, 1.0, &mut capped, |n, v| {
+                writes += 1;
+                levels.iter_mut().find(|x| x.0 == n).unwrap().1 = v;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(writes, 1);
+            for (actual, original) in levels.iter().zip(before) {
+                assert_eq!(actual.1, if actual.0 == channel { target } else { original.1 });
+            }
+        }
+        assert_eq!(capped, [0.0, 0.0, 0.0, 0.7]);
+        assert!(individual_playback(presets::AUX, 0.25, 1.0, &mut capped, |_, _| Err(io::Error::other("endpoint unavailable"))).is_err());
+        assert_eq!(capped, [0.0, 0.0, 0.0, 0.7]);
     }
 }

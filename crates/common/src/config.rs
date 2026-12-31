@@ -270,8 +270,6 @@ pub struct Sound {
     /// Hotkeys that change the first of `outputs`
     pub next_output: String,
     pub previous_output: String,
-    /// The sliders of all channels move together.
-    pub linked: bool,
     /// Measured head for virtual surround
     pub head: String,
     pub game: Channel,
@@ -344,7 +342,6 @@ impl Default for Sound {
             fallback: true,
             next_output: String::new(),
             previous_output: String::new(),
-            linked: false,
             head: "D1".into(),
             game: Channel::default(),
             chat: Channel::default(),
@@ -613,6 +610,29 @@ mod tests {
         let (back, warning) = Config::load(&d);
         assert_eq!(warning, None);
         assert_eq!(back.sound, c.sound);
+    }
+
+    #[test]
+    fn legacy_linked_playback_is_ignored_without_losing_other_settings() {
+        let d = dir("legacy-link");
+        let mut c = Config::default();
+        c.sound.master = 0.42;
+        c.sound.capped = [0.8, 0.0, 0.6, 1.0];
+        c.sound.game.preset = "game-custom".into();
+        c.sound.routes.insert("music.exe".into(), 4);
+        c.capture.clip_seconds = 45;
+        let mut legacy: toml::Value = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        legacy["sound"]
+            .as_table_mut()
+            .unwrap()
+            .insert("linked".into(), toml::Value::Boolean(true));
+        fs::write(d.join(FILE), toml::to_string(&legacy).unwrap()).unwrap();
+        let (back, warning) = Config::load(&d);
+        assert_eq!(warning, None);
+        assert_eq!(back, c);
+        back.save(&d).unwrap();
+        let saved: toml::Value = toml::from_str(&fs::read_to_string(d.join(FILE)).unwrap()).unwrap();
+        assert!(saved["sound"].get("linked").is_none());
     }
 
     #[test]
