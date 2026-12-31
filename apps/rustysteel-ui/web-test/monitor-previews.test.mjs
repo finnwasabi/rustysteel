@@ -208,3 +208,39 @@ test('hide or close cancels a pending batch and drops late images', async () => 
   assert.equal(cards.hidden, true);
   assert.equal(T.nodes.filter(n => n.tag === 'img').length, 0);
 });
+
+test('native away/minimize clears existing thumbnails and revokes the object URL while the popover stays open', async () => {
+  const {btn,cards,close} = mounted(true);
+  const revoked = [], revoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = url => { revoked.push(url); revoke(url); };
+  try {
+    T.previewResult = () => encodePreviews([makeBmp(1,1,0),null]);
+    await btn.onclick();
+    assert.equal(cards.hidden,false);
+    dispatchEvent(new CustomEvent('away',{detail:true}));
+    assert.equal(cards.hidden,true);
+    assert.equal(btn.textContent,'Preview screens');
+    assert.equal(revoked.length,1);
+    dispatchEvent(new CustomEvent('away',{detail:false}));
+    assert.equal(T.commands.filter(([name]) => name === 'monitor_previews').length,1);
+    close();
+    assert.equal(revoked.length,1);
+  } finally { URL.revokeObjectURL = revoke; }
+});
+test('document hidden cancels the batch and ignores the late reply even if the popover remains open', async () => {
+  const {btn,cards} = mounted(true);
+  const events = new EventTarget(), previous = document.addEventListener;
+  let finish;
+  document.addEventListener = (...args) => events.addEventListener(...args);
+  try {
+    T.previewResult = () => new Promise(resolve => finish=resolve);
+    const task = btn.onclick();
+    document.hidden = true;
+    events.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(T.commands[1][0],'cancel_monitor_previews');
+    finish(encodePreviews([makeBmp(1,1,0),null]));
+    await task;
+    assert.equal(cards.hidden,true);
+    assert.equal(T.nodes.filter(n => n.tag === 'img').length,0);
+  } finally { document.hidden=false; document.addEventListener=previous; }
+});

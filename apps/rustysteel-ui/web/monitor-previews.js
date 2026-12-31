@@ -1,5 +1,5 @@
 import { t as tr } from './i18n.js';
-import { invoke, make, redraw, state } from './ui.js';
+import { invoke, make, redraw, state, unseen } from './ui.js';
 import { masterRecordingEnabled } from './recording.js';
 import { screenName, setCaptureDevice } from './capture-devices.js';
 
@@ -37,9 +37,10 @@ export function monitorPreview(screens, selected, close) {
   const privacy = make('p', { className: 'dim', textContent: tr('monitor-preview.privacy', 'One still of the visible content on each screen, only when requested. Never saved.') });
   const message = make('p', { role: 'status', className: 'dim', hidden: true });
   const cards = make('div', { className: 'monitor-preview-grid', hidden: true });
-  let epoch = 0, pending = 0, showing = false, urls = [], owner;
+  let epoch = 0, pending = 0, showing = false, urls = [], owner, lifetime;
   const clear = () => {
     ++epoch; showing = false;
+    lifetime?.abort(); lifetime = undefined;
     if (pending) { invoke('cancel_monitor_previews', { token: pending }).catch(() => {}); pending = 0; }
     cards.replaceChildren(); cards.hidden = true;
     for (const url of urls) URL.revokeObjectURL(url);
@@ -51,20 +52,24 @@ export function monitorPreview(screens, selected, close) {
   const button = make('button', { className: 'monitor-preview-toggle', textContent: label, type: 'button', ariaExpanded: 'false', disabled: !allowed() || !list.length,
     onclick: async () => {
       if (showing) { clear(); return; }
-      if (!allowed() || !list.length || inFlight) return;
+      if (!allowed() || !list.length || inFlight || unseen()) return;
       const pop = button.closest('[popover]');
       if (!pop?.matches(':popover-open')) return;
-      if (owner !== pop) {
-        owner = pop;
-        owner.addEventListener('toggle', e => { if (e.newState === 'closed') clear(); });
-      }
+      owner = pop;
+      // Native hide/minimize may leave a WebView popover open. Dispose sensitive
+      // images and pending work on either lifecycle event, not just popover close.
+      lifetime = new AbortController();
+      const options = { signal: lifetime.signal };
+      owner.addEventListener('toggle', e => { if (e.newState === 'closed') clear(); }, options);
+      addEventListener('away', e => { if (e.detail) clear(); }, options);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) clear(); }, options);
       const request = ++epoch, token = ++nextToken;
       pending = token; inFlight = true;
       showing = true; button.textContent = hideLabel; button.ariaExpanded = 'true';
       message.hidden = false; privacy.hidden = true; message.textContent = tr('monitor-preview.loading', 'Taking one local snapshot per screen…');
       try {
         const result = decodeMonitorPreviews(await invoke('monitor_previews', { ids: list.map(([id]) => id), token }), list.length);
-        if (request !== epoch || !owner.matches(':popover-open') || !allowed()) { if (request === epoch) clear(); return; }
+        if (request !== epoch || !owner.matches(':popover-open') || !allowed() || unseen()) { if (request === epoch) clear(); return; }
         const built = list.map(([id, w, h, primary], i) => {
           const frame = result[i];
           const name = screenName(id), chosen = selected ? id === selected : primary;
@@ -79,7 +84,7 @@ export function monitorPreview(screens, selected, close) {
         message.textContent = tr('monitor-preview.static', 'Still images only. Cleared when you close this menu.');
       } catch (_) {
         if (request !== epoch) return;
-        if (!owner.matches(':popover-open') || !allowed()) { clear(); return; }
+        if (!owner.matches(':popover-open') || !allowed() || unseen()) { clear(); return; }
         message.textContent = tr('monitor-preview.failed', 'Screen previews are unavailable. You can still choose a screen above.');
       } finally { inFlight = false; if (pending === token) pending = 0; }
     } });
