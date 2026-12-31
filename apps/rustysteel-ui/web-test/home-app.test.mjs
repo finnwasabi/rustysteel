@@ -477,6 +477,86 @@ test('a preset load failure after a good removal is shown like any other draw an
   assert.deepEqual(toasts(), []);
 });
 
+const startAdd = async () => {
+  const run = homeEl().querySelectorAll('.games button').find(b => b.className === 'add').onclick();
+  await tick();
+  openDialogs()[0].querySelectorAll('button').find(b => b.textContent.includes('Game C')).onclick();
+  await tick();
+  openDialogs()[0].querySelectorAll('button').find(b => b.textContent.includes('Flat')).onclick();
+  await tick();
+  return { run };
+};
+
+test('adding Game C keeps Game A after an A, B, A roundtrip during the save', async () => {
+  gameBtn('Game A').onclick();
+  await tick();
+  const save = holdSave();
+  const { run } = await startAdd();
+  gameBtn('Game B').onclick();
+  await tick();
+  gameBtn('Game A').onclick();
+  await tick();
+  save.answer();
+  await run;
+  await tick();
+  assert.equal(panelTitle(), 'Game A');
+});
+
+test('a click on the already chosen profile during an add keeps that profile', async () => {
+  gameBtn('Game A').onclick();
+  await tick();
+  const save = holdSave();
+  const { run } = await startAdd();
+  gameBtn('Game A').onclick();
+  await tick();
+  save.answer();
+  await run;
+  await tick();
+  assert.equal(panelTitle(), 'Game A');
+});
+
+test('a removal that finishes during an add still selects the new game', async () => {
+  gameBtn('Game A').onclick();
+  await tick();
+  const saves = [];
+  backend.handlers.set_config = ({ config }) => {
+    const d = defer();
+    saves.push(() => { backend.config = structuredClone(config); backend.revision++; d.resolve({ type: 'ok' }); });
+    return d.promise;
+  };
+  const rem = removeBtn('Game A').onclick();
+  await tick();
+  confirmDialog();
+  await tick();
+  const add = startAdd();
+  await tick();
+  saves.shift()();
+  await rem;
+  await tick();
+  const { run } = await add;
+  saves.shift()();
+  await run;
+  await tick();
+  assert.equal(panelTitle(), 'Game C');
+});
+
+test('without a profile click, a successful add still selects the new game', async () => {
+  gameBtn('Game A').onclick();
+  await tick();
+  const save = holdSave();
+  const { run } = await startAdd();
+  await refresh();
+  await tick();
+  homeEl().hidden = true;
+  homeEl().hidden = false;
+  home.show();
+  await tick();
+  save.answer();
+  await run;
+  await tick();
+  assert.equal(panelTitle(), 'Game C');
+});
+
 test('a failed add keeps the current profile, and a hotkey field survives a removed profile', async () => {
   gameBtn('Game A').onclick();
   await tick();

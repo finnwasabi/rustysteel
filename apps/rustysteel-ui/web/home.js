@@ -5,7 +5,7 @@ import { icon } from './icons.js';
 import { pick, presets, tile } from './presets.js';
 
 let chosen; // `exe` of the profile on show, '' is the desktop
-let drawn, drawRun = 0, loadFailed = false;
+let drawn, drawRun = 0, choiceRun = 0, loadFailed = false;
 const loadFail = e => { if (!loadFailed) { loadFailed = true; fail(tr("home.profiles_not_loaded", "Profiles not loaded"))(e); } };
 
 const pictures = new Map();
@@ -59,7 +59,7 @@ async function draw() {
     make('p', { className: 'lead', textContent: tr("home.start_a_game_and_its_preset_goes_on_the_game_channel_by_itself_leave_i", "Start a game and its preset goes on the Game channel by itself. Leave it and the desktop preset comes back.") }),
     make('div', { className: 'box row profiles' }, make('div', {}, make('h3', { textContent: tr("home.follow_the_game_i_play", "Follow the game I play") }), make('p', { textContent: tr("home.looking_at_another_window_during_a_game_changes_nothing", "Looking at another window during a game changes nothing.") })),
       toggle(tr("home.follow_the_game_i_play", "Follow the game I play"), p.enabled, v => change(c => { c.sound.profiles.enabled = v; }))),
-    make('div', { className: 'games', role: 'group', ariaLabel: tr("home.profiles", "Profiles") }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { chosen = x.exe; draw(); } },
+    make('div', { className: 'games', role: 'group', ariaLabel: tr("home.profiles", "Profiles") }, ...games.map(x => make('button', { ariaPressed: x.exe === chosen, onclick: () => { choiceRun++; chosen = x.exe; draw(); } },
       picture(x), text('cut', x.name), text('status', ...p.enabled && x.exe === live ? [make('i', { className: 'dot on' }), tr("home.live", "Live")] : []))),
       make('button', { className: 'add', onclick: add, icon: 'plus' }, text('', tr("home.add_a_game", "Add a game")))),
     make('div', { className: 'box profile', data: { channel: 'game' } },
@@ -108,9 +108,9 @@ const add = once(async () => {
   }
   if (!g) return;
   const id = await pick(1, '', tr("home.no_preset", "No preset"));
-  const was = chosen;
+  const pickRun = choiceRun;
   const saved = await change(c => { if (!profile(c, g.exe)) c.sound.profiles.games.push({ ...g, preset: id || '' }); });
-  if (saved !== false && chosen === was) { chosen = g.exe; await draw(); }
+  if (saved !== false && choiceRun === pickRun) { chosen = g.exe; await draw(); }
 });
 
 onRefresh(() => draw());
