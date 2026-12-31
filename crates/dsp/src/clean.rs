@@ -140,6 +140,10 @@ impl<const N: usize> Cleaner<N> {
         self.spec_mean = std::array::from_fn(|i| 1e-3 - 9e-4 * i as f32 / (BINS - 1) as f32);
     }
 
+    pub(crate) fn pending(&self) -> usize {
+        self.filled
+    }
+
     /// Takes any number of frames, and gives blocks of `HOP` whenever one is ready. `rest` is the share of the
     /// original that stays in, as a gain.
     pub fn process(&mut self, input: &[[f32; N]], rest: f32, mut out: impl FnMut(&[[f32; N]; HOP])) {
@@ -171,6 +175,11 @@ impl<const N: usize> Cleaner<N> {
                 *o = std::array::from_fn(|c| self.end[c][i]);
             }
             self.end = [[0.0; FADE]; N];
+            // The filter still moves forward when we skip a silent window.
+            for past in &mut self.past {
+                past.rotate_left(1);
+                past[ORDER - 1].fill(Complex32::ZERO);
+            }
             return out;
         }
         for i in 0..SIZE {
@@ -308,6 +317,24 @@ mod tests {
         crate::voice::Settings::new(&serde_json::from_str(&preset).unwrap());
         let warm = WARM.get().expect("nobody warmed them");
         assert!(Arc::ptr_eq(warm, &Cleaner::<1>::default().net) && Arc::ptr_eq(warm, &Cleaner::<2>::default().net));
+    }
+
+    #[test]
+    fn silence_ages_the_filter_history() {
+        let mut c = Cleaner::<1>::default();
+        let voice: [[f32; 1]; HOP] = std::array::from_fn(|i| [(i as f32 * std::f32::consts::TAU / 240.0).sin() * 0.8]);
+        for _ in 0..50 {
+            c.process(&voice, 0.004, |_| {});
+        }
+        c.process(&[[0.0]; HOP * (ORDER + 1)], 0.004, |_| {});
+        let mut peak = 0.0f32;
+        c.process(&[[1e-6]; HOP], 0.004, |block| {
+            for [v] in block {
+                peak = peak.max(v.abs());
+            }
+        });
+        println!("peak after silence: {peak}");
+        assert!(peak < 1e-4, "old voice returned at {peak}");
     }
 
     #[test]

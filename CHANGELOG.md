@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- AI noise cancelling no longer brings back a trace of the previous voice after silence.
+- Switching microphone noise filters no longer drops the end of a packet.
+
 ## [0.13.13] - 2026-12-31
 
 ### Changed
