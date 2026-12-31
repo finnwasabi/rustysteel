@@ -28,7 +28,7 @@ export function restart() {
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
     listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null,
     requests: [], commands: [], questions: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
-    previewResult: null, responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
+    previewResult: null, folderCheck: null, durables: [], responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
   globalThis.localStorage = {};
   document.activeElement = null;
@@ -75,6 +75,7 @@ export const refresh = async () => T.onRefreshCall?.();
 export const change = async edit => { edit(state.config); for (const f of T.refreshers) f(); return true; };
 export const slider = options => { const s = fake(); s.out = fake(); T.sliders.push(options); return s; };
 export const latest = send => value => send(value);
+export const durable = work => { T.durables.push(work); return work; };
 export const follow = control => control;
 export const square = (name, label, onclick) => make('button', { onclick });
 export const decibels = v => `${v} dB`;
@@ -83,6 +84,7 @@ export const unseen = () => false;
 export const question = async options => { T.questions.push(options); return T.confirm; };
 export const invoke = async (name, args) => {
   T.commands.push([name, args]);
+  if (name === 'check_folder') return T.folderCheck?.(args);
   if (name === 'monitor_previews') return T.previewResult?.(args);
   if (name === 'screens') {
     if (T.screens instanceof Error) throw T.screens;

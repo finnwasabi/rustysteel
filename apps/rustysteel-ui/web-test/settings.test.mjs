@@ -262,3 +262,18 @@ test('Vietnamese first-run Welcome preselects the detected language and saves it
     T.dialogHandler = null;
   }
 });
+
+test('clip-folder validation is tracked before its settings save starts', async () => {
+  const settings = await page();
+  await settings.show('capture');
+  const folder = T.nodes.find(n => n.tag === 'input' && n.ariaLabel === 'Clip folder');
+  let validate;
+  T.folderCheck = () => new Promise(done => { validate = done; });
+  folder.value = 'D:/Clips';
+  const pending = folder.onchange();
+  assert.deepEqual(T.durables, [pending]);
+  assert.equal(state.config.capture.clip_dir, '');
+  validate();
+  await pending;
+  assert.equal(state.config.capture.clip_dir, 'D:/Clips');
+});

@@ -2,7 +2,7 @@ import { setReloadGuard, t as tr } from './i18n.js';
 // The frame: title bar, pages and theme.
 import { recordingActive, screenRecordingLabel } from './recording.js';
 import { icon } from './icons.js';
-import { $, change, empty, invoke, make, menu, onRefresh, refresh, settled, shutPopup, state, text, toast, unseen } from './ui.js';
+import { $, change, empty, invoke, make, menu, onRefresh, redraw, refresh, settled, shutPopup, state, text, toast, unseen } from './ui.js';
 import * as home from './home.js';
 import * as sonar from './sonar.js';
 import * as board from './board.js';
@@ -51,14 +51,23 @@ $('bar').onmousedown = e => {
   invoke('window', { action: e.detail === 2 ? 'maximize' : 'drag' });
 };
 
+// These two stay the same elements, so that the focus stays on them while the time goes on.
+const filming = make('button', { onclick: () => go('moments') }), unavailable = make('button', { textContent: tr("app.recording_unavailable", "Recording unavailable"), onclick: () => go('moments') });
+let live;
 onRefresh(() => {
   theme(['light', 'dark'].includes(state.config.general.theme) ? state.config.general.theme : '');
-  const game = state.status.game, screen = state.status.screen_recording;
-  const blocked = recordingActive(state.config.capture, state.status.manual_desktop_capture || !!screen) && state.status.capture_problem;
+  const screen = state.status.screen_recording, active = recordingActive(state.config.capture, state.status.manual_desktop_capture);
+  // One at a time, in the order of `captureLabel`: a screen recording, what keeps the capture from working, the game.
+  const blocked = !screen && active && state.status.capture_problem, game = !screen && !blocked && active && state.status.game;
   const voice = state.config.sound.voice.on && state.status.sound;
-  $('live').replaceChildren(...screen ? [Object.assign(document.createElement('i'), { className: 'dot recording' }), make('button', { textContent: screenRecordingLabel(screen), onclick: () => go('moments') })] : game ? [Object.assign(document.createElement('i'), { className: 'dot on' }), text('cut', tr("app.recording_game", "Recording {game}", { game }))] : [],
-    ...blocked ? [make('button', { textContent: tr("app.recording_unavailable", "Recording unavailable"), title: blocked, onclick: () => go('moments') })] : [],
-    ...voice ? [Object.assign(document.createElement('i'), { className: 'dot voice' }), tr("app.voice_changer_is_on", "Voice changer is on")] : []);
+  if (screen) { const label = screenRecordingLabel(screen); if (filming.textContent !== label) filming.textContent = label; }
+  if (blocked && unavailable.title !== blocked) unavailable.title = blocked;
+  const now = JSON.stringify([!!screen, !!blocked, game || '', !!voice]);
+  if (now === live) return;
+  live = now;
+  const dot = kind => make('i', { className: `dot ${kind}` });
+  redraw($('live'), ...screen ? [dot('recording'), filming] : blocked ? [unavailable] : game ? [dot('on'), text('cut', tr("app.recording_game", "Recording {game}", { game }))] : [],
+    ...voice ? [dot('voice'), tr("app.voice_changer_is_on", "Voice changer is on")] : []);
 });
 let clip, video;
 onRefresh(() => {

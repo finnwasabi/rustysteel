@@ -99,8 +99,20 @@ export const change = edit => queue = queue.then(async () => {
   return saved;
 });
 
-/// Ends when all settings are saved
-export const settled = () => queue;
+/// What is saved in several steps, from its start on, so that closing and reloading wait for all of it. It must not wait for `settled` itself.
+const saves = new Set();
+export function durable(work) {
+  const p = Promise.resolve(work).catch(() => {}).then(() => { saves.delete(p); });
+  saves.add(p);
+  return work;
+}
+/// Ends when all settings are saved, also those that were changed while it waited
+export const settled = async () => {
+  for (let now; now !== queue || saves.size;) {
+    now = queue;
+    await Promise.allSettled([now, ...saves]);
+  }
+};
 
 let away = false;
 /// Nobody can see the page. A minimised window does not count as hidden for the page, so the window tells.
@@ -119,12 +131,15 @@ export function latest(send) {
     next = { value };
     if (busy) return;
     busy = true;
-    while (next) {
-      const { value } = next;
-      next = undefined;
-      try { await send(value); } catch (e) { fail(tr("ui.not_changed", "Not changed"))(e); }
-    }
-    busy = false;
+    await durable((async () => {
+      try {
+        while (next) {
+          const { value } = next;
+          next = undefined;
+          try { await send(value); } catch (e) { fail(tr("ui.not_changed", "Not changed"))(e); }
+        }
+      } finally { busy = false; }
+    })());
   };
 }
 
@@ -236,7 +251,7 @@ export const question = ({ title, detail, action, bad, value }) => dialog('', cl
 export function follow(control, get) {
   onRefresh(() => {
     const now = get(state.config);
-    if (control.type === 'checkbox') control.checked = now;
+    if (control.type === 'checkbox') { control.checked = now; control.told = (control.told || 0) + 1; }
     else if (Date.now() - (control.held || 0) > 600 && control.valueAsNumber !== now) control.set(now);
   });
   return control;
@@ -300,7 +315,16 @@ export const decibels = v => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10} dB`;
 /// `onchange` may answer a promise. When that ends with false, the control goes back to what it was.
 export function toggle(label, on, onchange) {
   const i = make('input', { type: 'checkbox', checked: on, ariaLabel: label });
-  i.onchange = async () => { if (await onchange(i.checked) === false) i.checked = !i.checked; };
+  // `told` counts what the settings have said meanwhile, and they are right. Of several quick changes only the last one goes back.
+  let kept = on, pending = 0, turn = 0;
+  i.onchange = async () => {
+    const tried = i.checked, mine = ++turn, told = i.told;
+    if (!pending++) kept = !tried;
+    try {
+      if (await onchange(tried) !== false) kept = tried;
+      else if (mine === turn && i.told === told && i.checked === tried) i.checked = kept;
+    } finally { pending--; }
+  };
   return i;
 }
 

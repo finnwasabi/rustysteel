@@ -58,27 +58,45 @@ const act = action => ask({ type: 'mic', action }).catch(fail(tr("voice.micropho
 /// Which microphone, and how it sounds. Asks for news as long as it is on the page.
 export function check() {
   const device = make('div', { className: 'cut' });
-  let listed;
+  let listed, request = 0;
   // The microphone can be chosen in the mixer, in the settings and with a key as well.
   const list = () => {
     const s = state.config.sound, seen = JSON.stringify([s.inputs, s.excluded_inputs]);
     if (seen === listed || device.querySelector('select:open')) return;
     listed = seen;
+    const mine = ++request;
     ask({ type: 'inputs' }).then(({ inputs }) => {
+      if (mine !== request || seen !== listed) return;
       const now = state.config.sound.inputs[0] || '', all = [['', tr("voice.any_microphone", "Any microphone")], ...inputs.filter(([id]) => !state.config.sound.excluded_inputs.includes(id) || id === now)];
       if (!all.some(d => d[0] === now)) all.push([now, tr("voice.chosen_microphone_not_connected", "Chosen microphone, not connected")]);
       redraw(device, choose(tr("voice.microphone", "Microphone"), all, now, v => change(c => { c.sound.inputs = [v, ...c.sound.inputs.filter(i => i !== v)].filter(Boolean); })));
-    }).catch(fail(tr("voice.microphones_not_found", "Microphones not found")));
+    }).catch(e => {
+      if (mine !== request || seen !== listed) return;
+      fail(tr("voice.microphones_not_found", "Microphones not found"))(e);
+      redraw(device, make('button', { textContent: tr("settings.try_again", "Try again"), onclick: () => { listed = undefined; list(); } }));
+    });
   };
   list();
 
-  const news = text('dim'), listen = toggle(tr("voice.hear_yourself", "Hear yourself"), false, v => act(v ? 'listen' : 'deafen').then(tell));
+  // One after the other, or a late `listen` could win over the `deafen` for somebody who has left.
+  let turn = Promise.resolve(), steps = 0, busy = 0, hearing = false;
+  const visible = () => box.isConnected && box.checkVisibility() && !unseen();
+  const monitor = on => {
+    hearing = on;
+    steps++;
+    busy++;
+    return turn = turn.then(() => on && !visible() ? undefined : act(on ? 'listen' : 'deafen')).then(() => { steps++; busy--; });
+  };
+  // Nobody should hear themselves without seeing why.
+  const hush = () => { if (hearing) { listen.checked = false; monitor(false); } };
+  const news = text('dim'), listen = toggle(tr("voice.hear_yourself", "Hear yourself"), false, v => monitor(v).then(tell));
   const record = make('button', { icon: 'clip', onclick: () => act(record.ariaPressed === 'true' ? 'stop' : 'record').then(tell) });
   const play = make('button', { icon: 'play', onclick: () => act(play.ariaPressed === 'true' ? 'stop' : 'play').then(tell) });
   const box = make('div', { className: 'box check' }, icon('mic'), device, record, play, news, make('label', { title: tr("voice.use_headphones_or_it_will_howl", "Use headphones, or it will howl") }, tr("voice.hear_yourself", "Hear yourself"), listen));
 
   const label = (b, on, name, words) => { b.ariaPressed = on; b.replaceChildren(icon(on ? 'stop' : name), words); };
   async function tell() {
+    const before = steps;
     const { status } = await ask({ type: 'status' });
     const m = status.sound?.mic, off = !m;
     for (const c of [record, play, listen]) c.disabled = off;
@@ -88,21 +106,26 @@ export function check() {
     play.disabled ||= tuning || m.recording || !m.recorded;
     record.disabled ||= tuning || m.playing;
     listen.disabled ||= !!(m?.candidate && m?.playing);
-    listen.checked = !!m?.listening;
+    // An answer from before or during a change knows nothing of it.
+    if (before === steps && !busy) {
+      listen.checked = hearing = !!m?.listening;
+      if (!visible()) hush();
+    }
     news.textContent = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : m.problem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : tuning ? tr("voice.finish_tuning_first", "Finish voice tuning to record another test.") : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
     news.title = news.textContent;
   }
-  let timer, run = 0;
+  let timer, run = 0, wasVisible = true;
   async function loop() {
     clearTimeout(timer);
-    const mine = ++run, shown = box.checkVisibility();
-    if (shown && !unseen()) {
+    const mine = ++run, shown = box.isConnected && box.checkVisibility(), showing = shown && !unseen();
+    if (showing && !wasVisible) listed = undefined;
+    wasVisible = showing;
+    if (showing) {
       list();
       try { await tell(); } catch { /* the settings poll tells of a lost connection */ }
     }
     if (mine !== run) return;
-    // Nobody should hear themselves without seeing why.
-    if (!shown && listen.checked) { listen.checked = false; act('deafen'); }
+    if (!shown || unseen()) hush();
     if (!box.isConnected) { removeEventListener('away', loop); document.removeEventListener('visibilitychange', loop); return; }
     if (!unseen()) timer = setTimeout(loop, shown ? 250 : 1000);
   }
