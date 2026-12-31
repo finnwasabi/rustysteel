@@ -171,6 +171,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     // SAFETY: called once, before any other Media Foundation call.
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
     let stop = Arc::new(AtomicBool::new(false));
+    // The readers of the sound have their own, because the last sound of a game comes after its last picture.
+    let readers = Arc::new(audio::Control::default());
     let keep = cfg.clip_seconds as i64 * clock::SECOND;
     let title = game.as_ref().and_then(|g| Title::of(&played(&g.exe)));
     // Both can change while this records. The game is watched anyway, because clips saved by key say what is in them too.
@@ -200,7 +202,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut sound = vec![];
     for (name, source) in sources {
         let ring = new_ring(SOUND_MORE, ring::SOUND);
-        audio::start(name, source, ring.clone(), stop.clone());
+        audio::start(name, source, ring.clone(), readers.clone());
         sound.push((name, ring));
     }
 
@@ -317,7 +319,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     let mut looked = Instant::now();
     let mut other = 0;
     let (mut last_beat, mut silent) = (0, 0);
-    let mut ending = Ending::new(stop.clone());
+    let mut ending = Ending::new(stop.clone(), readers.clone());
     let mut focus_loss = None;
     // Identity and events follow foreground game; the screen encoder/rings do not.
     let mut screen_game: Option<game::Game> = None;
@@ -514,11 +516,18 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
         silent = if now == last_beat { silent + 1 } else { 0 };
         last_beat = now;
         let stuck = silent >= STUCK || silent >= STUCK_ALONE && target.gone();
-        if !ending.began() && (stuck || video.is_finished()) {
-            if stuck && !video.is_finished() {
+        let finished = video.is_finished();
+        if !ending.began() && (stuck || finished) {
+            if !finished {
                 log!("the recording is stuck");
             }
-            ending.begin(Instant::now());
+            if may_drain(finished && !stuck, game.is_some(), excluded.load(Relaxed)) {
+                // The thread of the picture has ended, so this is the last one.
+                let last = lock(&picture).end();
+                ending.drain(Instant::now(), clock::now(), last);
+            } else {
+                ending.begin(Instant::now());
+            }
         }
         // A screen capture must not keep recording a game after it takes focus
         // when only desktop recording is selected, or keep accepting saves for
@@ -629,7 +638,8 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 other = if another.is_some() { other + 1 } else { 0 };
                 if let Some(o) = another.filter(|_| other >= SETTLED && saves.is_empty()) {
                     log!("{} is played now", o.name);
-                    ending.begin(Instant::now()); // what has just happened still gets its clip
+                    // What has just happened still gets its clip, but this is another source, so no sound is waited for.
+                    ending.begin(Instant::now());
                 }
             }
         }
@@ -644,6 +654,7 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     };
     let gone = target.gone();
     stop.store(true, Relaxed);
+    readers.stop();
     // Everything that is being written is waited for, whether or not somebody is there to hear of it.
     let mut link = Link::after(&ended);
     if let Some(mut stream) = manual {
@@ -698,11 +709,18 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
     result
 }
 
-/// How a recording ends. Nothing takes that back, and from its first moment on neither picture nor sound is recorded any more.
-/// What is in memory already can still be saved.
+/// Whether the last sound may still be read: only for a game whose recording has ended by itself. A screen, a program that must
+/// not be recorded and a recording that hangs end at once.
+fn may_drain(finished: bool, game: bool, excluded: bool) -> bool {
+    finished && game && !excluded
+}
+
+/// How a recording ends. Nothing takes that back, and from its first moment on neither picture nor sound is recorded any more,
+/// except for the sound of a drain, which is from before the end of the last picture. What is in memory already can still be saved.
 struct Ending {
-    /// The flag that the threads of the picture and the sound look at
+    /// The flag that the thread of the picture and those that look for events and places look at
     producers: Arc<AtomicBool>,
+    readers: Arc<audio::Control>,
     since: Option<Instant>,
     /// The main process has said so. No key and no answer starts anything new.
     stopped: bool,
@@ -711,19 +729,32 @@ struct Ending {
 }
 
 impl Ending {
-    fn new(producers: Arc<AtomicBool>) -> Self {
+    fn new(producers: Arc<AtomicBool>, readers: Arc<audio::Control>) -> Self {
         Self {
             producers,
+            readers,
             since: None,
             stopped: false,
             switching: false,
         }
     }
 
-    /// By itself, as when the game was closed
+    /// For picture and sound at once. It also ends a drain.
     fn begin(&mut self, now: Instant) {
         self.producers.store(true, Relaxed);
+        self.readers.stop();
         self.since.get_or_insert(now);
+    }
+
+    /// By itself, as when the game was closed. The sound up to the end of the `last` picture may still come. `at` is `now` on the
+    /// clock of the packets.
+    fn drain(&mut self, now: Instant, at: i64, last: Option<i64>) {
+        let Some(last) = last.filter(|_| !self.began()) else {
+            return self.begin(now);
+        };
+        self.producers.store(true, Relaxed);
+        self.readers.drain(last, at);
+        self.since = Some(now);
     }
 
     fn stop(&mut self, now: Instant) {
@@ -1044,8 +1075,8 @@ fn lock(r: &Mutex<Ring>) -> std::sync::MutexGuard<'_, Ring> {
 fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path, game: &str) -> Result<Saved, String> {
     let last = lock(&tracks.picture).end().ok_or("nothing recorded yet")?;
     let (start, end) = span.map_or((last - keep, last), |(a, b)| (a, b.min(last)));
-    // Sound arrives up to a third of a second after the picture.
-    std::thread::sleep(Duration::from_millis(350));
+    // Sound arrives after the picture. A drain that has begun before this is over by then.
+    std::thread::sleep(audio::TAIL);
     let mut picture = lock(&tracks.picture).since(start);
     picture.retain(|p| p.time() < end);
     // The picture starts on a key frame, a little before the wanted time. The sound has to start there too.
@@ -1139,7 +1170,54 @@ mod tests {
 
     fn ending() -> (Ending, Arc<AtomicBool>) {
         let producers = Arc::new(AtomicBool::new(false));
-        (Ending::new(producers.clone()), producers)
+        (Ending::new(producers.clone(), Arc::default()), producers)
+    }
+
+    #[test]
+    fn only_a_game_that_ended_by_itself_is_drained() {
+        assert!(may_drain(true, true, false));
+        assert!(!may_drain(false, true, false), "the watchdog");
+        assert!(!may_drain(true, false, false), "a screen");
+        assert!(!may_drain(true, true, true), "a program that must not be recorded");
+    }
+
+    #[test]
+    fn a_drain_ends_the_picture_at_once_and_a_hard_end_ends_the_drain() {
+        let start = Instant::now();
+        let (at, last) = (100 * clock::SECOND, 99 * clock::SECOND);
+        let hard: [fn(&mut Ending, Instant); 3] = [Ending::begin, Ending::stop, Ending::switch];
+        for end in hard {
+            // On top of a drain
+            let (mut e, producers) = ending();
+            e.drain(start, at, Some(last));
+            assert!(producers.load(Relaxed) && e.began() && !e.stopped && !e.switching);
+            assert!(!e.readers.stopped());
+            assert_eq!(e.readers.draining().map(|d| d.cutoff), Some(last));
+            end(&mut e, start);
+            assert!(e.readers.stopped() && e.since == Some(start));
+
+            // Without one, and none comes after it.
+            let (mut e, producers) = ending();
+            end(&mut e, start);
+            assert!(producers.load(Relaxed) && e.readers.stopped());
+            e.drain(start, at, Some(last));
+            assert!(e.readers.stopped() && e.readers.draining().is_none());
+        }
+        // Without a picture there is nothing that the sound could belong to.
+        let (mut e, _) = ending();
+        e.drain(start, at, None);
+        assert!(e.began() && e.readers.stopped() && e.readers.draining().is_none());
+    }
+
+    #[test]
+    fn a_drain_keeps_the_time_for_a_late_key_and_fits_into_it() {
+        assert!(audio::TAIL < LINGER);
+        let start = Instant::now();
+        let (mut e, _) = ending();
+        e.drain(start, clock::SECOND, Some(clock::SECOND));
+        assert!(!e.over(start + LINGER, false));
+        assert!(e.over(start + LINGER + Duration::from_millis(1), false));
+        assert!(!e.over(start + LINGER * 9, true));
     }
 
     #[test]
