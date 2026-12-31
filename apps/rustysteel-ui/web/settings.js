@@ -328,5 +328,5 @@ function draw() {
   redraw(panel, ...pages[selected]());
   $('settings').scrollTop = at;
 }
-addEventListener('unsaved', () => { filled = undefined; });
+addEventListener('unsaved', () => { filled = undefined; if (document.activeElement?.held) document.activeElement.held = 0; });
 onRefresh(draw);
