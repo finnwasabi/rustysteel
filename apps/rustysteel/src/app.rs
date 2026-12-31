@@ -141,6 +141,14 @@ fn effective_capture(c: &config::Capture, manual: bool) -> config::Capture {
     c
 }
 
+/// A pure desktop recorder may finish its last clip after readiness was
+/// cleared. Keep the connection's source separate from the global UI label.
+/// Continuous Screen and Screen (game) preserve their previous review behavior.
+fn review_source(role: Option<Role>, last: Option<&str>, current: Option<&str>) -> bool {
+    let source = if role == Some(Role::Capture) { last.or(current) } else { current };
+    source != Some("Desktop")
+}
+
 fn next_master_recording(enabled: bool, manual: bool) -> bool {
     !(enabled || manual)
 }
@@ -1121,6 +1129,28 @@ impl App {
         self.manual_desktop.load(SeqCst) || cfg.capture.active()
     }
 
+    // Config then readiness lock, the same order as source changes. A restart
+    // either clears a request already queued or prevents a new one.
+    fn save_request(&self, enqueue: bool) -> bool {
+        if !enqueue && !self.save_clip.load(SeqCst) {
+            return false;
+        }
+        let cfg = lock(&self.config);
+        let game = lock(&self.game);
+        let active = self.manual_desktop.load(SeqCst) || cfg.capture.active();
+        let ready = active && !self.stopping.load(SeqCst) && !self.restart_capture.load(SeqCst) && game.is_some();
+        if !ready {
+            self.save_clip.store(false, SeqCst);
+            return false;
+        }
+        if enqueue {
+            self.save_clip.store(true, SeqCst);
+            true
+        } else {
+            self.save_clip.swap(false, SeqCst)
+        }
+    }
+
     /// A GetConfig answer is always the saved settings, except to the recorder.
     fn config_for(&self, role: Option<Role>) -> (Config, u64) {
         let cur = lock(&self.config);
@@ -1464,12 +1494,35 @@ impl App {
         Some(Response::Microphone { off })
     }
 
+    fn poll_command(&self, role: Option<Role>, known_mute: &mut Option<bool>, let_go: &mut bool) -> Option<Response> {
+        if self.stopping.load(SeqCst) || self.capture_should_stop(role) {
+            return Some(Response::Stop);
+        }
+        if role != Some(Role::Capture) {
+            return None;
+        }
+        // The recorder must apply a known mute change before handling a save
+        // or changing hotkeys. No extra poll or audio-thread work.
+        if let Some(answer) = self.mute_change(known_mute) {
+            return Some(answer);
+        }
+        if self.save_request(false) {
+            return Some(Response::SaveClip);
+        }
+        if self.keys_are_free() != *let_go {
+            *let_go = !*let_go;
+            return Some(Response::Keys { free: *let_go });
+        }
+        None
+    }
+
     fn talk(self: &Arc<Self>, mut conn: Conn) {
         let mut role = None;
         let mut gauges = Gauges::default();
         let mut told = None;
         let mut let_go = false;
         let mut known_mute = None;
+        let mut last_source = None::<String>;
         loop {
             let req = match conn.receive() {
                 Ok(Some(r)) => r,
@@ -1486,16 +1539,11 @@ impl App {
                 Request::Hello { role: r, pid } => {
                     log!("{r:?} connected, pid {pid}");
                     role = Some(r);
+                    last_source = None;
                     Response::Ok
                 }
-                Request::Poll if self.stopping.load(SeqCst) || self.capture_should_stop(role) => Response::Stop,
-                Request::Poll if role == Some(Role::Capture) && self.save_clip.swap(false, SeqCst) => Response::SaveClip,
-                Request::Poll if role == Some(Role::Capture) && self.keys_are_free() != let_go => {
-                    let_go = !let_go;
-                    Response::Keys { free: let_go }
-                }
                 Request::Poll => {
-                    if let Some(answer) = self.mute_change(&mut known_mute) {
+                    if let Some(answer) = self.poll_command(role, &mut known_mute, &mut let_go) {
                         answer
                     } else {
                         let cfg = lock(&self.config);
@@ -1532,12 +1580,14 @@ impl App {
                 }
                 Request::DesktopCapture { active } => done(self.desktop_capture(active)),
                 Request::SetRecordingEnabled { enabled } => done(self.set_recording_enabled(enabled)),
-                Request::SaveClip if self.restart_capture.load(SeqCst) || !self.capture_active() || lock(&self.game).is_none() => Response::Error {
-                    message: "no game is being recorded".into(),
-                },
                 Request::SaveClip => {
-                    self.save_clip.store(true, SeqCst);
-                    Response::Ok
+                    if self.save_request(true) {
+                        Response::Ok
+                    } else {
+                        Response::Error {
+                            message: "no game is being recorded".into(),
+                        }
+                    }
                 }
                 Request::Recording { game } => {
                     let cfg = lock(&self.config);
@@ -1547,6 +1597,14 @@ impl App {
                     let mut current = lock(&self.game);
                     if role != Some(Role::Capture) || active && !self.restart_capture.load(SeqCst) {
                         log!("recording: {game:?}");
+                        if role == Some(Role::Capture) {
+                            if let Some(source) = &game {
+                                last_source = Some(source.clone());
+                            } else {
+                                // The recorder can still report an in-flight save after clearing readiness.
+                                self.save_clip.store(false, SeqCst);
+                            }
+                        }
                         *current = game;
                     }
                     Response::Ok
@@ -1572,8 +1630,11 @@ impl App {
                     if let Ok(path) = &result {
                         self.note_clip(path, title, marks, config.capture.auto.keep);
                     }
-                    if let (Ok(path), true) = (&result, lock(&self.game).as_deref() != Some("Desktop")) {
-                        lock(&self.fresh).push(path.clone());
+                    if let Ok(path) = &result {
+                        let for_review = review_source(role, last_source.as_deref(), lock(&self.game).as_deref());
+                        if for_review {
+                            lock(&self.fresh).push(path.clone());
+                        }
                     }
                     *lock(&self.last_clip) = Some(result);
                     Response::Ok
@@ -1798,8 +1859,11 @@ impl App {
                     self.watch(c)
                 });
                 self.capture_pid.store(0, SeqCst);
-                *lock(&self.game) = None;
-                self.save_clip.store(false, SeqCst);
+                {
+                    let mut game = lock(&self.game);
+                    *game = None;
+                    self.save_clip.store(false, SeqCst);
+                }
                 match result {
                     Ok(true) => {
                         delay = Duration::from_millis(500);
@@ -2029,6 +2093,87 @@ mod tests {
         assert!(app.restart_capture.load(SeqCst));
         assert!(lock(&app.game).is_none());
         assert!(!app.save_clip.load(SeqCst));
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn an_in_flight_desktop_clip_does_not_become_a_game_clip_after_readiness_clears() {
+        for current in [None, Some("Another game"), Some("Screen")] {
+            assert!(!review_source(Some(Role::Capture), Some("Desktop"), current));
+            assert!(review_source(Some(Role::Capture), Some("Screen"), current));
+            assert!(review_source(Some(Role::Capture), Some("Screen (Valorant)"), current));
+            assert!(review_source(Some(Role::Capture), Some("Valorant"), current));
+            // An unknown/legacy peer keeps the existing fallback behavior.
+            assert_eq!(review_source(None, Some("Desktop"), current), current != Some("Desktop"));
+        }
+        assert!(!review_source(Some(Role::Capture), None, Some("Desktop")));
+        assert!(review_source(Some(Role::Capture), None, None));
+    }
+
+    #[test]
+    fn save_requests_are_bound_to_a_ready_buffer_and_mute_precedes_save() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-save-status-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.capture.enabled = true;
+        cfg.capture.games = true;
+        let app = App::new(dir.clone(), cfg, None);
+        assert!(!app.save_request(true));
+        *lock(&app.game) = Some("Screen".into());
+        assert!(app.save_request(true));
+        let mut known = Some(false);
+        let mut keys = false;
+        *lock(&app.free_keys) = Some(Instant::now() + Duration::from_secs(60));
+        app.mic_off.store(true, SeqCst);
+        assert_eq!(
+            app.poll_command(Some(Role::Capture), &mut known, &mut keys),
+            Some(Response::Microphone { off: true })
+        );
+        assert!(app.save_clip.load(SeqCst));
+        assert_eq!(app.poll_command(Some(Role::Capture), &mut known, &mut keys), Some(Response::SaveClip));
+        assert!(!app.save_clip.load(SeqCst));
+        assert_eq!(
+            app.poll_command(Some(Role::Capture), &mut known, &mut keys),
+            Some(Response::Keys { free: true })
+        );
+
+        assert!(app.save_request(true));
+        app.restart_capture();
+        assert!(!app.save_request(true));
+        assert!(!app.save_request(false));
+        app.mic_off.store(false, SeqCst);
+        assert_eq!(app.poll_command(Some(Role::Capture), &mut known, &mut keys), Some(Response::Stop));
+        assert_eq!(known, Some(true)); // Stop must not consume the pending mute.
+        app.restart_capture.store(false, SeqCst);
+        *lock(&app.game) = Some("new buffer".into());
+        assert!(!app.save_request(false), "a new buffer must not receive the old queued save");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_save_racing_restart_cannot_leak_to_the_next_buffer() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-save-race-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.capture.enabled = true;
+        cfg.capture.games = true;
+        let app = App::new(dir.clone(), cfg, None);
+        for _ in 0..24 {
+            app.restart_capture.store(false, SeqCst);
+            *lock(&app.game) = Some("Desktop".into());
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    app.save_request(true);
+                });
+                barrier.wait();
+                app.restart_capture();
+            });
+            assert!(!app.save_clip.load(SeqCst));
+            assert!(lock(&app.game).is_none());
+            app.restart_capture.store(false, SeqCst);
+            *lock(&app.game) = Some("another buffer".into());
+            assert!(!app.save_request(false));
+        }
         assert!(!dir.exists());
     }
 

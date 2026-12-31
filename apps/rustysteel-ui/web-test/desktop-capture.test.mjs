@@ -151,3 +151,16 @@ test('Start and Stop notifications acknowledge permission, not unverified video 
   await button('Stop Desktop Capture').onclick();
   assert.ok(T.toasts.some(t => t.includes('Temporary capture ended: After Stop, automatic desktop recording continues')));
 });
+
+test('automatic desktop or both modes wait for real frames, and the legacy desktop label is recognized', () => {
+  for (const games of [false, true]) {
+    configured({...paused, enabled: true, games, desktop: true});
+    assert.match(open().ariaLabel, /Waiting for desktop capture/);
+    state.status.game = 'Desktop';
+    assert.match(open().ariaLabel, /Capturing Desktop/);
+    state.status.game = null;
+    assert.match(open().ariaLabel, /Waiting for desktop capture/);
+  }
+  configured({...paused, enabled: true, games: true});
+  assert.match(open().ariaLabel, /Ready to Capture/);
+});

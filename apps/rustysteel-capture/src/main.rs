@@ -330,11 +330,11 @@ fn record(main: &mut Conn, cfg: &Capture, profiles: &[Profile], game: Option<gam
                 detail: if off {
                     Message::new(
                         "native.capture.mic_off_detail",
-                        "New microphone audio is muted; earlier buffered audio is kept.",
+                        "Mute applies on the next audio update; earlier buffered audio is kept.",
                         &[],
                     )
                 } else {
-                    Message::new("native.capture.mic_on_detail", "New microphone audio is included again.", &[])
+                    Message::new("native.capture.mic_on_detail", "Microphone audio resumes on the next audio update.", &[])
                 },
             })?;
         }

@@ -88,7 +88,7 @@ function capturePicker(anchor) {
     row(tr("capture-controls.clip_mic_track", "Include microphone track"), c.microphone, v => { close(); return change(x => { x.capture.microphone = v; }); }),
     make('p', { className: 'dim', textContent: tr("capture-controls.mic_track_restart", "Changing the microphone track restarts the buffer.") }),
     mute && make('label', { className: 'row' }, make('div', {}, text('', muteLabel)), mute),
-    c.microphone && make('p', { className: 'dim', textContent: tr("capture-controls.mic_mute_detail", "Mute affects new audio only; previous buffered audio is kept.") }),
+    c.microphone && make('p', { className: 'dim', textContent: tr("capture-controls.mic_mute_detail", "Mute takes effect on the next capture update; previous buffered audio is kept.") }),
     make('button', { className: 'capture-settings-link', icon: 'settings', textContent: tr("capture-controls.capture_settings", "Capture settings"), onclick: () => { close(); dispatchEvent(new CustomEvent('go', { detail: { page: 'settings', section: 'capture' } })); } }),
     make('p', { className: 'dim', textContent: tr("capture-controls.temporary_screen_capture_is_on_excluded_foreground_programs_and_discon", "Excluded foreground programs or a disconnected screen pause capture.") }),
     make('p', { className: 'dim', textContent: tr("capture-controls.changing_automatic_sources_the_selected_screen_or_master_pause_ends_te", "Changing sources, screen or master pause ends temporary capture. No extra auto-saves are enabled.") }));
@@ -98,9 +98,11 @@ function capturePicker(anchor) {
     const config = state.config.capture, status = state.status;
     // A hotkey or another settings page may change the operation while this menu is open.
     if (manual !== !!status.manual_desktop_capture || snapshot !== JSON.stringify(config)) { close(); return; }
-    statusDot.className = bufferActive(config, status) ? 'dot on' : 'dot';
-    statusText.textContent = captureLabel(config, status);
-    if (mute) mute.checked = !!status.clip_mic_muted;
+    const dot = bufferActive(config, status) ? 'dot on' : 'dot';
+    const label = captureLabel(config, status);
+    if (statusDot.className !== dot) statusDot.className = dot;
+    if (statusText.textContent !== label) statusText.textContent = label;
+    if (mute && mute.checked !== !!status.clip_mic_muted) mute.checked = !!status.clip_mic_muted;
   };
 
 }

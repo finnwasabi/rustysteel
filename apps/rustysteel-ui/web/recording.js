@@ -7,13 +7,13 @@ export function captureLabel(c, status) {
   const manual = status.manual_desktop_capture;
   if (recordingActive(c, manual) && status.capture_problem) return tr("recording.recording_unavailable", "Recording unavailable");
   if (recordingActive(c, manual) && status.game) return tr("recording.capturing", "Capturing {source}", { source: captureSourceLabel(status.game) });
-  if (manual) return tr("recording.waiting_for_screen", "Waiting for desktop capture");
+  if (manual || c.enabled && c.desktop) return tr("recording.waiting_for_screen", "Waiting for desktop capture");
   if (c.enabled && !recordingActive(c)) return tr("recording.no_automatic_source", "No automatic capture source");
   return masterRecordingEnabled(c, manual) ? tr("recording.ready_to_capture", "Ready to Capture") : tr("recording.recording_paused", "Recording paused");
 }
 
 function captureSourceLabel(source) {
-  if (source === 'Screen') return tr('recording.desktop','Desktop');
+  if (source === 'Screen' || source === 'Desktop') return tr('recording.desktop','Desktop');
   if (source.startsWith('Screen (') && source.endsWith(')')) return tr("recording.screen_with_game", "Desktop ({game})", { game: source.slice(8, -1) });
   return source;
 }
