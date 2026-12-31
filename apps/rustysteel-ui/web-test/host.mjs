@@ -74,7 +74,7 @@ export const fail = what => e => { T.toasts.push(`${what}: ${e}`); };
 export const onRefresh = f => { T.refreshers.push(f); };
 export const refresh = async () => T.onRefreshCall?.();
 export const change = async edit => { edit(state.config); for (const f of T.refreshers) f(); return true; };
-export const slider = options => { const s = fake(); s.out = fake(); T.sliders.push(options); return s; };
+export const slider = options => { const s = fake(); s.out = fake(); T.sliders.push({ ...options, node: s }); return s; };
 export const latest = send => value => send(value);
 export const durable = work => { T.durables.push(work); return work; };
 export const follow = control => control;

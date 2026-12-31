@@ -252,11 +252,11 @@ export function follow(control, get) {
   onRefresh(() => {
     const now = get(state.config);
     if (control.type === 'checkbox') { control.checked = now; control.told = (control.told || 0) + 1; }
-    else if (Date.now() - (control.held || 0) > 600 && control.matches?.(':active') !== true && control.typing !== true && control.valueAsNumber !== now) control.set(now);
+    else if (Date.now() - (control.held || 0) > 600 && control.matches?.(':active') !== true && (control.typing === true || control.valueAsNumber !== now)) control.set(now);
   });
   if (control.type !== 'checkbox') addEventListener('unsaved', () => {
     control.held = 0;
-    if (state.config && control.typing !== true) control.set(get(state.config));
+    if (state.config) control.set(get(state.config));
   });
   return control;
 }
@@ -269,17 +269,24 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
   const input = make('input', { type: 'range', min: least, max: most, step, ariaLabel: label, className: zero > least && zero < most ? 'middle' : '', css: { '--o': zero === least ? '0%' : zero === most ? '100%' : '50%' } });
   const out = write && make('output');
   const low = out && parseFloat(write(least)), high = out && parseFloat(write(most));
+  let pending;
   if (high > low) {
     out.title = tr("ui.double_click_to_type_a_number", "Double click to type a number");
     out.ondblclick = () => {
       if (input.disabled || out.firstElementChild) return;
-      const field = make('input', { type: 'text', inputMode: 'decimal', className: 'typed', ariaLabel: label, value: parseFloat(out.textContent) });
+      const initial = String(parseFloat(out.textContent));
+      let touched = false;
+      const field = make('input', { type: 'text', inputMode: 'decimal', className: 'typed', ariaLabel: label, value: initial });
+      field.oninput = () => { touched = true; };
       const done = keep => {
         field.onblur = null;
         input.typing = false;
-        const m = keep && String(field.value).trim().replace(',', '.').match(/^([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*[a-zA-Z%]+)?$/);
+        const text = String(field.value);
+        const changed = touched || text !== initial;
+        const m = keep && changed && text.trim().replace(',', '.').match(/^([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*[a-zA-Z%]+)?$/);
         const v = m ? Number(m[1]) : NaN;
-        if (!Number.isFinite(v)) return input.set(input.value);
+        if (!Number.isFinite(v)) return input.set(pending !== undefined ? pending : input.value);
+        pending = undefined;
         input.value = least + (v - low) / (high - low) * (most - least);
         input.oninput();
       };
@@ -291,12 +298,15 @@ export function slider({ least, most, step = 1, value, zero = least, label, writ
         done(e.key === 'Enter');
         input.focus({ focusVisible: false });
       };
+      pending = undefined;
       input.typing = true;
       out.replaceChildren(field);
       field.select();
     };
   }
   input.set = v => {
+    if (input.typing) { pending = v; return; }
+    pending = undefined;
     input.value = v;
     input.style.setProperty('--v', at(input.valueAsNumber));
     if (out) input.ariaValueText = out.textContent = write(input.valueAsNumber);
@@ -316,8 +326,8 @@ export function boost() {
   return s;
 }
 const send = latest(v => change(c => { c.sound.mic_boost = v; }));
-onRefresh(() => { for (const s of boosts) if (Date.now() - (s.held || 0) > 600 && s.matches?.(':active') !== true && s.typing !== true && s.valueAsNumber !== state.config.sound.mic_boost) s.set(state.config.sound.mic_boost); });
-addEventListener('unsaved', () => { for (const s of boosts) { s.held = 0; if (state.config && s.typing !== true) s.set(state.config.sound.mic_boost); } });
+onRefresh(() => { for (const s of boosts) if (Date.now() - (s.held || 0) > 600 && s.matches?.(':active') !== true && (s.typing === true || s.valueAsNumber !== state.config.sound.mic_boost)) s.set(state.config.sound.mic_boost); });
+addEventListener('unsaved', () => { for (const s of boosts) { s.held = 0; if (state.config) s.set(state.config.sound.mic_boost); } });
 export const decibels = v => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10} dB`;
 
 /// `onchange` may answer a promise. When that ends with false, the control goes back to what it was.

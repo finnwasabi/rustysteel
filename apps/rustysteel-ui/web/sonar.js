@@ -354,7 +354,7 @@ const chatmix = make('div', { id: 'chatmix' });
 const mix = slider({ least: -1, most: 1, step: 0.02, zero: 0, label: tr("sonar.chatmix_from_game_to_chat", "ChatMix, from game to chat"),
   write: v => { const side = Math.abs(v) < 0.01 ? '' : v < 0 ? 'game' : 'chat'; if (side) chatmix.dataset.channel = side; else delete chatmix.dataset.channel; return side ? tr("sonar.value_to_value", "{percent}% to {channel}", { percent: Math.round(Math.abs(v) * 100), channel: named(side === 'game' ? 1 : 3) }) : tr("sonar.even", "Even"); },
   oninput: latest(v => change(c => { c.sound.chat_mix = v; })) });
-addEventListener('unsaved', () => { mix.held = 0; if (state.config && mix.typing !== true) mix.set(state.config.sound.chat_mix); });
+addEventListener('unsaved', () => { mix.held = 0; if (state.config) mix.set(state.config.sound.chat_mix); });
 chatmix.append(make('h3', {}, 'ChatMix', mix.out), icon('game'), mix, icon('chat'));
 
 /// Shows what the window has to tell about the strips.
@@ -372,7 +372,7 @@ function mixer(all) {
     for (const [n] of CHANNELS) $(`tab${n}`).hidden = !strips.has(n);
     labels().catch(mixerFailed);
   }
-  if (Date.now() - (mix.held || 0) > 600 && mix.matches?.(':active') !== true && mix.typing !== true && mix.valueAsNumber !== state.config.sound.chat_mix) mix.set(state.config.sound.chat_mix);
+  if (Date.now() - (mix.held || 0) > 600 && mix.matches?.(':active') !== true && (mix.typing === true || mix.valueAsNumber !== state.config.sound.chat_mix)) mix.set(state.config.sound.chat_mix);
   for (const a of all) {
     const s = strips.get(a.channel);
     // Do not move the slider under the hand.

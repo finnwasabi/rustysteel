@@ -811,3 +811,29 @@ test('out-of-order concurrent saves where the newer fails first and the older fi
   await flush();
   assert.equal(await edit(1), 'A with the settings of recovered');
 });
+
+test('ChatMix passes external and unsaved updates to mix.set while typing so the latest value is kept', async () => {
+  const ui = await page();
+  T.elements.set('addaux', null);
+  T.config.sound.chat_mix = 0.2;
+  ui.listen();
+  const mixNode = T.sliders.find(s => /ChatMix/.test(s.label)).node;
+  const sets = [];
+  mixNode.set = v => { sets.push(v); };
+  mixNode.held = 0;
+  mixNode.valueAsNumber = 0.2;
+  mixNode.typing = true;
+
+  const levels = T.commands.find(([name]) => name === 'levels')[1].to;
+  T.config.sound.chat_mix = 0.6;
+  levels.onmessage([{ channel: 0, volume: 1, muted: false, sides: [0, 0] }]);
+  assert.equal(sets.at(-1), 0.6, 'mixer frame did not forward external ChatMix update while typing');
+
+  T.config.sound.chat_mix = 0.2;
+  levels.onmessage([{ channel: 0, volume: 1, muted: false, sides: [0, 0] }]);
+  assert.equal(sets.at(-1), 0.2, 'mixer frame did not forward returning ChatMix update while typing');
+
+  T.config.sound.chat_mix = -0.4;
+  dispatchEvent(new Event('unsaved'));
+  assert.equal(sets.at(-1), -0.4, 'unsaved did not forward ChatMix value while typing');
+});

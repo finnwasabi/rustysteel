@@ -224,12 +224,14 @@ test('followed and boost sliders snap back on a failed save and accept typed uni
     await refresh();
     assert.ok(s.out.firstElementChild, 'refresh destroyed the typed input');
     s.out.firstElementChild.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    assert.equal(s.valueAsNumber, 60, 'Escape should show latest external value');
+    page.config.general.level = 80;
     s.matches = sel => sel === ':active';
     await refresh();
-    assert.equal(s.valueAsNumber, 20, 'refresh moved an actively dragged slider');
+    assert.equal(s.valueAsNumber, 60, 'refresh moved an actively dragged slider');
     s.matches = () => false;
     await refresh();
-    assert.equal(s.valueAsNumber, 60);
+    assert.equal(s.valueAsNumber, 80);
   } finally { Date.now = realNow; }
 });
 
@@ -258,4 +260,120 @@ test('choose and segments keep the latest selection when an earlier change fails
   segResolvers[1](true);
   await s2;
   assert.equal(seg.children[2].ariaPressed, true);
+});
+
+test('untouched, cancelled, or refused typed slider input sends nothing and shows the latest external value', async () => {
+  page.answers.set_config = ({ config }) => { page.config = config; return {}; };
+  page.config.general.level = 20;
+  page.config.sound.mic_boost = 5;
+  page.config.sound.chat_mix = 0.2;
+  await refresh();
+
+  const s = follow(slider({ least: 0, most: 100, step: 1, value: 20, label: 'Level', write: v => `${v}%`, oninput: v => change(c => { c.general.level = v; }) }), c => c.general.level);
+  const b = boost();
+  // Mirror sonar.js ChatMix sync with a numeric slider to test the same sync contract
+  let mixExternal = 0.2;
+  const m = slider({ least: -1, most: 1, step: 0.02, zero: 0, value: 0.2, label: 'ChatMix', write: v => `${Math.round(v * 100)}%`, oninput: v => change(c => { c.sound.chat_mix = v; }) });
+  const syncMix = () => { if (Date.now() - (m.held || 0) > 600 && m.matches?.(':active') !== true && (m.typing === true || m.valueAsNumber !== mixExternal)) m.set(mixExternal); };
+
+  const realNow = Date.now;
+  try {
+    s.held = b.held = m.held = realNow() - 2000;
+
+    // 1. Untouched blur after external update: followed slider
+    s.out.ondblclick();
+    page.config.general.level = 60;
+    await refresh();
+    assert.ok(s.out.firstElementChild, 'refresh must keep the open editor');
+    const setsBefore = page.requests.filter(r => r.type === 'set_config').length;
+    s.out.firstElementChild.onblur();
+    await settled();
+    assert.equal(page.requests.filter(r => r.type === 'set_config').length, setsBefore, 'untouched blur sent a write');
+    assert.equal(s.valueAsNumber, 60, 'untouched blur did not show latest external value');
+    assert.equal(page.config.general.level, 60);
+
+    // 2. Untouched Enter after external update: boost slider
+    b.out.ondblclick();
+    page.config.sound.mic_boost = 18;
+    await refresh();
+    const boostSetsBefore = page.requests.filter(r => r.type === 'set_config').length;
+    b.out.firstElementChild.onkeydown({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+    await settled();
+    assert.equal(page.requests.filter(r => r.type === 'set_config').length, boostSetsBefore, 'untouched Enter on boost sent a write');
+    assert.equal(b.valueAsNumber, 18, 'untouched Enter on boost did not show latest external value');
+    assert.equal(page.config.sound.mic_boost, 18);
+
+    // 3. Untouched blur after external update: ChatMix slider
+    m.out.ondblclick();
+    mixExternal = 0.6;
+    syncMix();
+    const mixSetsBefore = page.requests.filter(r => r.type === 'set_config').length;
+    m.out.firstElementChild.onblur();
+    await settled();
+    assert.equal(page.requests.filter(r => r.type === 'set_config').length, mixSetsBefore, 'untouched blur on ChatMix sent a write');
+    assert.equal(m.valueAsNumber, 0.6, 'untouched blur on ChatMix did not show latest external value');
+
+    // 4. Escape after typing + external update (including external update back to 0)
+    s.out.ondblclick();
+    s.out.firstElementChild.value = '95';
+    page.config.general.level = 0;
+    await refresh();
+    s.out.firstElementChild.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    await settled();
+    assert.equal(s.valueAsNumber, 0, 'Escape did not show latest external value 0');
+
+    // 5. Refused text after external update
+    b.out.ondblclick();
+    b.out.firstElementChild.value = 'Infinity';
+    page.config.sound.mic_boost = 12;
+    await refresh();
+    b.out.firstElementChild.onblur();
+    await settled();
+    assert.equal(b.valueAsNumber, 12, 'refused text did not show latest external value');
+
+    // 6. External update to 80 and then back to the old value 0 while still typing
+    s.out.ondblclick();
+    page.config.general.level = 80;
+    await refresh();
+    page.config.general.level = 0;
+    await refresh();
+    s.out.firstElementChild.onblur();
+    await settled();
+    assert.equal(s.valueAsNumber, 0, 'returning external update was not tracked while typing');
+
+    // 7. Actually changing the text still commits the user edit over an external update
+    s.out.ondblclick();
+    page.config.general.level = 40;
+    await refresh();
+    s.out.firstElementChild.value = '75%';
+    s.out.firstElementChild.onblur();
+    await settled();
+    assert.equal(s.valueAsNumber, 75);
+    assert.equal(page.config.general.level, 75);
+
+    // 8. Explicitly re-entering the same value via input event counts as a real edit
+    s.held = realNow() - 2000;
+    s.out.ondblclick();
+    page.config.general.level = 30;
+    await refresh();
+    s.out.firstElementChild.oninput();
+    s.out.firstElementChild.onblur();
+    await settled();
+    assert.equal(s.valueAsNumber, 75);
+    assert.equal(page.config.general.level, 75);
+
+    // 9. A failed prior save completing while the editor is open updates the fallback shown on Escape
+    let failPrior;
+    page.answers.set_config = () => new Promise(resolve => { failPrior = () => { page.config.general.level = 15; resolve(refuse()); }; });
+    s.value = '90';
+    s.oninput();
+    await tick();
+    s.out.ondblclick();
+    failPrior();
+    await settled();
+    assert.ok(s.out.firstElementChild, 'failed save must not destroy the open editor');
+    s.out.firstElementChild.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    await settled();
+    assert.equal(s.valueAsNumber, 15);
+  } finally { Date.now = realNow; }
 });
