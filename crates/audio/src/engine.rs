@@ -1138,14 +1138,10 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             for i in inputs.iter().filter(|i| !i.resting) {
                 i.keep_pace()?;
             }
-            // The device had nothing left to play: this thread came too late. A little more in the queue helps from now on.
-            // SAFETY: the client is running.
-            let late = rounds > LOOSE && unsafe { out.GetCurrentPadding()? } == 0;
+            let loose = rounds <= LOOSE;
             rounds = rounds.saturating_add(1);
-            lead.look(late, woke);
-            queue.store(lead.now as u32, Relaxed);
             let mut first = None;
-            let free = loop {
+            let queued = loop {
                 for i in &mut inputs {
                     i.read(&shared.peaks[i.index])?;
                 }
@@ -1155,12 +1151,18 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 let first = *first.get_or_insert((queued, woke));
                 // A packet and our wake can land at the same moment, so a packet is sometimes just late.
                 if left(queued, first, Instant::now()) <= SPARE || !inputs.iter().any(|i| i.source.short(free)) {
-                    break free;
+                    break queued;
                 }
                 let since = Instant::now();
                 nap.until(&arrival);
                 waited += since.elapsed();
             };
+            // The device had nothing left to play: this thread came too late, or took too long once awake. A little more in the
+            // queue helps from now on.
+            let late = !loose && queued == 0;
+            lead.look(late, woke);
+            queue.store(lead.now as u32, Relaxed);
+            let free = lead.now.saturating_sub(queued);
             if free == 0 {
                 continue;
             }
@@ -1517,12 +1519,10 @@ mod tests {
             if rng.next() < busy {
                 t += stall;
             }
-            let late_now = dev.rounds > LOOSE && dev.fifo.is_empty();
+            let loose = dev.rounds <= LOOSE;
             dev.rounds = dev.rounds.saturating_add(1);
-            lead.look(late_now, at(t));
-            heard_late += late_now as u32;
             let mut first = None;
-            let free = loop {
+            let queued = loop {
                 while made_at <= t + 1.0 {
                     let n = sizes[size_at % sizes.len()];
                     size_at += 1;
@@ -1554,13 +1554,17 @@ mod tests {
                 let free = lead.now.saturating_sub(queued);
                 let first = *first.get_or_insert((queued, at(woke)));
                 if left(queued, first, at(t)) <= SPARE || !source.short(free) {
-                    break free;
+                    break queued;
                 }
                 // The nap: until the next packet, or about a millisecond.
                 let arrival = packets.front().map_or(f64::MAX, |p| p.1);
                 t = (t + 0.001).min(arrival.max(t));
                 naps += 1;
             };
+            let late_now = !loose && queued == 0;
+            lead.look(late_now, at(woke));
+            heard_late += late_now as u32;
+            let free = lead.now.saturating_sub(queued);
             if free == 0 {
                 continue;
             }
@@ -1600,6 +1604,28 @@ mod tests {
                 };
                 let h = simulate(&case);
                 assert_eq!(h.dry, 0, "packets of {sizes:?}, drift {drift}, held {held}: {h:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_that_takes_too_long_makes_the_queue_longer() {
+        // A game keeps the thread from running for 12 ms now and then, or makes the work take four times as long.
+        for (busy, cost) in [(0.0002, 0.0), (0.0, 1e-5)] {
+            for drift in [-0.0003, 0.0003] {
+                let case = Case {
+                    drift,
+                    sizes: vec![480],
+                    period: vec![480],
+                    busy,
+                    stall: 0.012,
+                    cost,
+                    seconds: 300.0,
+                    ..Case::default()
+                };
+                let h = simulate(&case);
+                assert!(h.noticed > 0 && h.lead > LEAD, "{h:?}");
+                assert!(h.dry <= 2 * h.noticed, "{h:?}");
             }
         }
     }

@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - A sound packet that comes late no longer makes every channel drop out. With a headset whose clock runs a little faster than the channels, this happened about twice a minute.
+- When a game keeps the sound thread busy for a moment, the sound now gets a longer queue after the first gap, instead of breaking again and again.
 
 ## [0.13.12] - 2026-12-31
 
