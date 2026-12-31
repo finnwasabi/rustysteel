@@ -1511,13 +1511,21 @@ mod tests {
 
     #[test]
     fn tuning_review_applies_only_the_correction_and_requires_same_route() {
-        let mut config = config::Sound::default();
-        config.enabled = true;
-        config.inputs = vec!["my mic".into()];
-        config.mic.preset = "preset".into();
-        config.studio.on = false;
-        config.studio.found = Some(serde_json::json!({"old":true}));
-        config.studio.level = true;
+        let mut config = config::Sound {
+            enabled: true,
+            inputs: vec!["my mic".into()],
+            mic: config::Channel {
+                preset: "preset".into(),
+                ..Default::default()
+            },
+            studio: config::Studio {
+                on: false,
+                found: Some(serde_json::json!({"old":true})),
+                level: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let before = config.clone();
         let r = TuneReview {
             generation: 1,
@@ -1541,10 +1549,15 @@ mod tests {
 
     #[test]
     fn discard_and_stale_workers_cannot_replace_saved_tuning() {
-        let mut config = config::Sound::default();
-        config.enabled = true;
-        config.studio.on = true;
-        config.studio.found = Some(correction());
+        let config = config::Sound {
+            enabled: true,
+            studio: config::Studio {
+                on: true,
+                found: Some(correction()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let before = config.clone();
         let mut sound = Sound::new(Path::new("unused"));
         let complete = || Ok(("mic".into(), vec![0.01; 20], correction()));
