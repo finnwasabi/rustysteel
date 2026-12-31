@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- Dropping files onto the Soundboard and blocking file drops on other pages now work in every language, and Soundboard clears stale playback state after a failed status check.
+
 ## [0.13.14] - 2026-12-31
 
 ### Fixed

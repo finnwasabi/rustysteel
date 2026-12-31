@@ -40,7 +40,7 @@ async function drop(files) {
   await bring(() => all);
 }
 // The rest of the window takes no files, see share.js. This page does, while no dialog lies above it.
-const ours = e => !page.hidden && e.dataTransfer.types.includes(tr("board.files", "Files")) && !document.querySelector('dialog[open]');
+const ours = e => !page.hidden && e.dataTransfer.types.includes('Files') && !document.querySelector('dialog[open]');
 addEventListener('dragover', e => { if (!ours(e)) return; e.preventDefault(); e.stopImmediatePropagation(); e.dataTransfer.dropEffect = 'copy'; page.classList.add('over'); }, true);
 addEventListener('dragleave', e => { if (!e.relatedTarget) page.classList.remove('over'); });
 addEventListener('drop', e => { page.classList.remove('over'); if (!ours(e)) return; e.preventDefault(); e.stopImmediatePropagation(); drop([...e.dataTransfer.files]); }, true);
@@ -49,8 +49,9 @@ const play = (id, quiet = false) => ask({ type: 'play_sound', id, quiet }).then(
 
 function options(anchor, id) {
   const n = sound(id);
+  if (!n) return;
   const name = make('input', { type: 'text', value: n.name, ariaLabel: tr("board.name", "Name"), maxLength: 60 });
-  name.onchange = () => { const v = name.value.trim(); if (v) edit(id, n => { n.name = v; }); else name.value = sound(id).name; };
+  name.onchange = () => { const v = name.value.trim(); if (v) edit(id, n => { n.name = v; }); else name.value = sound(id)?.name ?? ''; };
   const volume = slider({ least: 0, most: 2, step: 0.01, value: n.volume, zero: 1, label: tr("board.volume", "Volume"), write: percent, oninput: latest(v => edit(id, n => { n.volume = v; })) });
   const pop = popover(anchor, 'wide noise', make('label', { className: 'stack' }, text('dim', tr("board.name", "Name")), name),
     make('div', { className: 'stack' }, text('dim', tr("board.volume", "Volume")), make('label', { className: 'slide' }, volume, volume.out)),
@@ -62,6 +63,7 @@ function options(anchor, id) {
 }
 async function remove(id) {
   const at = board().sounds.findIndex(n => n.id === id), n = board().sounds[at];
+  if (!n) return;
   if (playing.some(p => p[0] === id)) await play(id);
   if (await change(c => { c.board.sounds = c.board.sounds.filter(n => n.id !== id); }) === false) return;
   toast(tr("board.value_removed", "{name} removed", { name: n.name }), '', false, [tr("board.undo", "Undo"), () => change(c => { if (!c.board.sounds.some(o => o.id === id)) c.board.sounds.splice(at, 0, { ...n, key: owner(c, n.key) ? '' : n.key }); })]);
@@ -155,7 +157,10 @@ async function look() {
     if (mine !== run) return;
     ({ playing, used } = r);
     if (!page.hidden) paint();
-  } catch { /* the page says so already */ }
+  } catch {
+    if (mine !== run) return;
+    if (playing.length || used) { playing = []; used = false; if (!page.hidden) paint(); }
+  }
   if (mine !== run || page.hidden || unseen()) return;
   timer = setTimeout(look, playing.length ? 50 : 500);
 }
