@@ -13,22 +13,28 @@ export function changer() {
   const on = follow(toggle(tr("changer.voice_changer", "Voice changer"), now().on, v => set({ on: v })), c => c.sound.voice.on);
   const voices = make('div', { className: 'voices', role: 'group', ariaLabel: tr("changer.voices", "Voices") });
   // A click on the voice in use brings the own one back.
-  const pick = kind => set(now().on && now().kind === kind ? { on: false } : { on: true, kind });
+  const pick = kind => change(c => { const v = c.sound.voice; Object.assign(v, v.on && v.kind === kind ? { on: false } : { on: true, kind }); });
   const one = (key, label, least, most, write) => slide(label, follow(slider({ least, most, step: least < 0 ? 0.5 : 0.01, value: now()[key], zero: least < 0 ? 0 : 1, label, write, oninput: latest(v => set({ [key]: v })) }), c => c.sound.voice[key]));
   const strength = one('strength', tr("changer.strength", "Strength"), 0, 1, percent), pitch = one('pitch', tr("changer.pitch", "Pitch"), -12, 12, semitones), size = one('formant', tr("changer.size_of_the_voice", "Size of the voice"), -8, 8, semitones);
   const own = make('div', { className: 'pair' }, pitch, size);
+  const key = hotkey(tr("changer.key_of_the_voice_changer", "Key of the voice changer"), () => now().key, (c, v) => { c.sound.voice.key = v; });
   const box = panel(tr("changer.voice_changer", "Voice changer"), on,
     make('p', { className: 'dim', textContent: tr("changer.everybody_who_hears_your_microphone_hears_the_voice_that_is_lit_record", "Everybody who hears your microphone hears the voice that is lit. Record a test above, or hear yourself, to know how you sound.") }), voices, strength, own,
-    make('label', { className: 'also' }, make('div', {}, make('h3', { textContent: tr("changer.key", "Key") }), make('p', { className: 'dim', textContent: tr("changer.switches_the_voice_changer_on_and_off_in_every_program", "Switches the voice changer on and off, in every program.") })), hotkey(tr("changer.key_of_the_voice_changer", "Key of the voice changer"), () => now().key, (c, v) => { c.sound.voice.key = v; })));
+    make('label', { className: 'also' }, make('div', {}, make('h3', { textContent: tr("changer.key", "Key") }), make('p', { className: 'dim', textContent: tr("changer.switches_the_voice_changer_on_and_off_in_every_program", "Switches the voice changer on and off, in every program.") })), key));
   const show = () => {
     box.classList.toggle('changed', now().on);
-    for (const b of voices.children) b.ariaPressed = now().on && now().kind === b.dataset.kind;
+    for (const b of voices.children) if (b.dataset.kind) b.ariaPressed = now().on && now().kind === b.dataset.kind;
     own.hidden = now().kind !== 'custom';
+    key.show?.();
   };
-  ask({ type: 'voices' }).then(r => {
+  const loadVoices = () => ask({ type: 'voices' }).then(r => {
     voices.replaceChildren(...[...r.voices, ['custom', tr("changer.your_own_mix", "Your own mix")]].map(([kind, name]) => make('button', { data: { kind }, onclick: () => pick(kind) }, name)));
     show();
-  }, fail(tr("changer.voices_not_found", "Voices not found")));
+  }, e => {
+    fail(tr("changer.voices_not_found", "Voices not found"))(e);
+    voices.replaceChildren(make('button', { textContent: tr("settings.try_again", "Try again"), onclick: loadVoices }));
+  });
+  loadVoices();
   onRefresh(show);
   return box;
 }
@@ -95,6 +101,7 @@ export function tuningSummary(openStudio) {
     graph.hidden = !found;
     graph.classList.toggle('off', status.kind !== 'active');
     use.checked = !!saved.on && !!found;
+    use.told = (use.told || 0) + 1;
     use.disabled = !found || !!mic?.tuning || !!mic?.analysing;
     note.textContent = mic?.candidate
       ? tr("changer.tuning_review_waiting", "A new correction is waiting for your review. Your saved tuning is unchanged.")
