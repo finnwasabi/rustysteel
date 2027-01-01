@@ -127,6 +127,7 @@ input:is([type=range], [type=checkbox]):disabled { opacity: .4; }
 .pop { position: fixed; inset: auto; margin: 6px 0; padding: 6px; min-width: 208px; position-area: block-end span-inline-start; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
 .pop.wide { width: 344px; padding: 20px; display: none; }
 .pop.wide:popover-open { display: grid; gap: 16px; }
+.pop.wide.clip-settings { max-width: calc(100vw - 24px); max-height: calc(100vh - 16px); overflow: auto; }
 .pop.start { position-area: block-end span-inline-end; }
 .pop.full { position-area: block-end; min-width: anchor-size(width); max-width: 320px; }
 .pop.right { position-area: inline-end span-block-start; margin: 0 6px; position-try-fallbacks: flip-inline; }
