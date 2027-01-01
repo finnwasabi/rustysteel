@@ -1677,7 +1677,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_that_drifts_leaves_no_channel_without_sound() {
+    fn a_drifting_clock_never_runs_the_device_dry_and_keeps_gaps_and_delay_small() {
         // Most gaps of the late channel, and most delay in ms. A slower channel slips a whole period every half minute at
         // 300 ppm: its packet is then late for a moment.
         let cases = [(-0.0003, 3, 32.0), (-0.0001, 1, 29.0), (0.0001, 0, 32.0), (0.0003, 0, 32.0)];
