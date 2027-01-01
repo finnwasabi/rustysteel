@@ -562,6 +562,8 @@ pub struct Mic {
     pub input: Option<String>,
     /// Why no app hears the microphone
     pub problem: Option<String>,
+    #[serde(default)]
+    pub echo_reference_failed: bool,
     pub recording: bool,
     pub playing: bool,
     pub listening: bool,

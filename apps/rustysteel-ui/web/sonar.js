@@ -1,6 +1,6 @@
 import { currentLanguage, t as tr } from './i18n.js';
 // Mixer and channel pages. All sound settings live in the main process, this only shows and changes them.
-import { $, ask, boost, change, decibels, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, readable, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
+import { $, ask, boost, change, decibels, durable, empty, fail, hotkey, invoke, keycaps, latest, make, menu, onRefresh, question, readable, redraw, refresh, search, segments, slider, square, state, text, toast, toggle, unseen } from './ui.js';
 import { icon } from './icons.js';
 import { CHANNELS, channel, copy, forget, fromFile, origin, pick, presets, remove, rename, reset, star, svg, tile, toFile, use } from './presets.js';
 import { devices, importSonar, ordered, prefer, sound } from './settings.js';
@@ -11,6 +11,7 @@ import { changer, studio, tuningSummary } from './changer.js';
 import { meter } from './meter.js';
 
 let page = 0; // 0 is the mixer
+let selection = 0, selectionWrite = Promise.resolve();
 const micActive = () => page === 2 && !$('sonar').hidden;
 const key = number => channel(number)[2];
 const named = number => number ? channel(number)[1] : 'Master';
@@ -31,6 +32,7 @@ $('tabs').onkeydown = e => {
   to.click();
 };
 export function open(n) {
+  if (page !== n) selection++;
   page = n;
   if (n !== held) reload = 0;
   silence();
@@ -451,6 +453,49 @@ let edits = 0; // counts edits to the shown preset so an older load cannot overw
 let settledEdit = 0; // newest finished edit generation (or edits at last load)
 let saving = 0; // save_preset requests currently in flight
 let reload = 0; // 0 none, 1 failed save, 2 skipped reload, 3 skipped fresh reload
+// A confirmed preset operation must come after the edits it depends on.
+// Freeze only the visible preset it touches, not the rest of the app.
+const operations = new Map();
+let invalidatedShown = false;
+const controlsLocked = () => invalidatedShown || operations.has(id);
+function presetControls() {
+  if (!current) return;
+  const locked = controlsLocked();
+  for (const control of current.controls || []) {
+    control.inert = locked;
+    control.ariaBusy = locked ? 'true' : null;
+  }
+  status();
+}
+function orderPreset(p, invalidate = false) {
+  return action => {
+    const target = p.id, previous = operations.get(target);
+    if (invalidate) {
+      if (target === id) invalidatedShown = true;
+      // A read already sent for this preset belongs to the pre-operation
+      // state. The action's reload, or a newer selection, will replace it.
+      if (trying && coming === target) {
+        ++loads;
+        trying = false;
+      }
+    }
+    const work = durable((async () => {
+      try {
+        await previous?.catch(() => {});
+        for (let pending; (pending = save.pending(target));) await pending;
+        return await action();
+      } finally {
+        if (operations.get(target) === work) {
+          operations.delete(target);
+          presetControls();
+        }
+      }
+    })());
+    operations.set(target, work);
+    presetControls();
+    return work;
+  };
+}
 const editing = () => saving > 0 || edits !== settledEdit;
 const samePreset = () => held === page && state.config?.sound[key(page)]?.preset === id;
 const catchUp = () => {
@@ -483,6 +528,18 @@ async function load(fresh = false, again = false, recover = 0) {
     if (want !== coming) failed = 0;
     coming = want;
     if (want !== id || number !== held) reload = 0;
+    // On a quick return, a read must not overtake the last queued edit for this preset.
+    // A confirmed operation may also be waiting for those writes. Do not
+    // reopen its old data while it is about to be reset or deleted.
+    for (let operation; (operation = operations.get(want));) {
+      await operation.catch(() => {});
+      if (gone()) return;
+    }
+    const pending = want !== id && save.pending(want);
+    if (pending) {
+      await pending;
+      if (gone()) return;
+    }
     if (staleSame(want)) return defer();
     all = await presets(number, fresh);
     if (gone()) return;
@@ -504,6 +561,7 @@ async function load(fresh = false, again = false, recover = 0) {
   failed = 0;
   reload = 0;
   settledEdit = edits;
+  invalidatedShown = false;
   list = all;
   id = want;
   held = number;
@@ -511,21 +569,54 @@ async function load(fresh = false, again = false, recover = 0) {
   if (r) ({ data, curve, changed, original } = r);
   draw();
 }
-const act = (what, ...rest) => what(...rest).then(() => load(true)).catch(fail(tr("sonar.not_changed", "Not changed")));
+const act = (what, p, invalidate = false) => what(p, orderPreset(p, invalidate)).then(() => {
+  if (page) return load(true);
+  forget();
+  return labels().catch(mixerFailed);
+}).catch(fail(tr("sonar.not_changed", "Not changed")));
+const selectPreset = (number, preset, when) => selectionWrite = use(number, preset, when);
 const choose = async p => {
+  selection++;
   const number = page, before = loads;
-  if (await use(number, p.id) === false || page !== number) return;
+  if (await selectPreset(number, p.id) === false || page !== number) return;
   if (loads === before) load().catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
 };
-const create = async p => { const made = await copy(p); if (!made) return; await use(page, made); browsing = false; load(true); };
+const create = async p => {
+  const number = page, order = orderPreset(p);
+  let mine, baseline;
+  const made = await copy(p, work => {
+    // A canceled name prompt is not a new selection. Read the baseline after
+    // older queued selections, not from the possibly stale displayed config.
+    if (number === page) {
+      mine = ++selection;
+      baseline = selectionWrite.then(() => ask({ type: 'get_config' }))
+        .then(({ config }) => config.sound[key(number)].preset).catch(() => undefined);
+    }
+    return order(work);
+  });
+  if (!made) return;
+  // The new preset belongs to the original channel even if the user has
+  // left it. Invalidate its cached list before updating any selection.
+  forget();
+  if (page !== number) return;
+  // Even the queued config write must respect later selection or navigation.
+  const from = await baseline;
+  const current = () => from !== undefined && page === number && selection === mine;
+  const eligible = c => current() && c.sound[key(number)].preset === from;
+  if (current()) await selectPreset(number, made, eligible);
+  if (page === number) {
+    if (state.config.sound[key(number)].preset === made) browsing = false;
+    load(true);
+  }
+};
 const bringFile = async () => { const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
 const more = (anchor, p) => menu(anchor, [
   [tr("sonar.save_as_a_new_preset", "Save as a new preset"), 'copy', () => create(p)],
-  [tr("sonar.save_to_a_file", "Save to a file"), 'folder', () => toFile(p)],
+  [tr("sonar.save_to_a_file", "Save to a file"), 'folder', () => toFile(p, orderPreset(p))],
   [tr("sonar.rename", "Rename"), 'rename', () => act(rename, p), { off: p.built_in }],
-  [tr("sonar.reset_to_original", "Reset to original"), 'reset', () => act(reset, p), { off: !(p.id === id ? changed : p.changed) }],
+  [tr("sonar.reset_to_original", "Reset to original"), 'reset', () => act(reset, p, true), { off: !(p.id === id ? changed : p.changed) }],
   null,
-  [tr("sonar.delete", "Delete"), 'bin', () => act(remove, p), { bad: true, off: p.built_in }]]);
+  [tr("sonar.delete", "Delete"), 'bin', () => act(remove, p, true), { bad: true, off: p.built_in }]]);
 const starred = p => { const b = square('star', p.favourite ? tr("sonar.remove_value_from_favourites", "Remove {preset} from favourites", { preset: p.name }) : tr("sonar.add_value_to_favourites", "Add {preset} to favourites", { preset: p.name }), () => act(star, p), 'square plain star'); b.ariaPressed = p.favourite; return b; };
 
 let part = ['studio', 'changer'].includes(localStorage.micPart) ? localStorage.micPart : 'preset';
@@ -549,6 +640,7 @@ function draw() {
   const rest = browsing ? [sheet()] : !list.length ? [make('div', { className: 'box' }, state.status.source.presets ? empty('bring', tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.bring_yours_over_from_steelseries_sonar_sonar_keeps_its_own_copy", "Bring yours over from SteelSeries Sonar. Sonar keeps its own copy."), make('button', { className: 'main', textContent: tr("sonar.import_from_sonar", "Import from Sonar"), onclick: importSonar })) : empty(symbol(page), tr("sonar.no_presets_yet", "No presets yet"), tr("sonar.import_one_from_a_file_with_the_button_above", "Import one from a file with the button above.")))]
     : !data ? [make('div', { className: 'box' }, empty(symbol(page), tr("sonar.no_preset_on_this_channel", "No preset on this channel"), tr("sonar.the_sound_goes_through_as_it_is_pick_a_preset_to_shape_it", "The sound goes through as it is. Pick a preset to shape it."), make('button', { className: 'main', textContent: tr("sonar.browse_presets", "Browse presets"), onclick: () => { browsing = true; draw(); } })))]
       : editor();
+  current.controls = !browsing && data ? rest : [];
   if (page !== 2) { redraw($('channel'), top, ...rest); mic?.sync?.(); own?.resumeTuning?.(); }
   else {
     // Browsing is about presets, so the other parts have to wait.
@@ -560,12 +652,12 @@ function draw() {
       ...shown === 'changer' ? [fun ??= changer()] : shown === 'studio' ? [own ??= studio(), gain ??= stronger()] : [correction ??= tuningSummary(openStudio), ...rest]);
     own?.resumeTuning?.();
   }
-  status();
+  presetControls();
   $('sonar').scrollTop = at;
 }
 function status() {
   const now = list.find(p => p.id === id);
-  current.note.textContent = !now ? tr("sonar.sound_goes_through_as_it_is", "Sound goes through as it is") : changed ? tr("sonar.changed_by_you", "Changed by you") : origin(now);
+  current.note.textContent = controlsLocked() ? tr("sonar.finishing_preset_changes", "Finishing preset changes…") : !now ? tr("sonar.sound_goes_through_as_it_is", "Sound goes through as it is") : changed ? tr("sonar.changed_by_you", "Changed by you") : origin(now);
 }
 
 function sheet() {
@@ -625,10 +717,10 @@ const save = latest(async ([to, value, gen]) => {
     current.tile = fresh;
   }
   catchUp();
-});
+}, ([to]) => to);
 // After a switch of the page, the controls of the channel before can stay for a moment. A change there is not saved.
 const edited = () => {
-  if (held !== page) return false;
+  if (held !== page || controlsLocked()) return false;
   const gen = ++edits;
   if (reload === 1) reload = 0;
   if (coming === id) failed = 0;

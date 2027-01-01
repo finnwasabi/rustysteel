@@ -5,10 +5,24 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available.
+
+## [0.13.18] - 2027-01-01
+
+### Fixed
+- Switching presets during a save preserves the last edit to each preset. Reset, Copy, Delete, Rename, and Export respect pending changes, and copying a preset no longer overrides a newer selection. This fixes reproducible preset-edit ordering issues; intermittent Chat audio clarity still needs real-world feedback.
+
+## [0.13.17] - 2027-01-01
+
+### Fixed
 - The peak limiter keeps its gain from one wave to the next, so very loud or boosted voices, deep ones most of all, sound less rough.
+- The shared microphone output writes on wake to reduce gaps caused by overslept write deadlines. This trades some shared-mode latency for continuity (about one or two output periods in synthetic scheduling checks); exclusive mode is unchanged. The Mic page warns when Windows cannot select the echo cancellation reference. Real-device validation is still pending.
 - The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
 - Game profiles on Home recover after a preset load error, ignore stale redraws when switching quickly, keep the selected profile if removal fails, and release removed icon URLs.
-- Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available.
+- During import, an unreadable Sonar preset is no longer selected, so a later import can select a working one.
+- A replacement sound channel is now recorded even when the default devices stay the same, so it is cleaned up after an exit or a crash.
+- With a large Windows text size or on a small screen, the bar for selected clips and the buttons and side panel of the clip editor are no longer cut off or covered.
+- Montage and clip settings stay scrollable in short windows; keyboard focus on clips clears the sticky library and selection bars.
 
 ## [0.13.16] - 2026-12-31
 

@@ -26,7 +26,7 @@ export function restart() {
   Object.assign(T, {
     config: { general: {}, sound: { game: { preset: 'A' }, chat: { preset: 'C' } } },
     lists: { read: 0, 1: [{ id: 'A', name: 'A', favourite: true }, { id: 'B', name: 'B', favourite: true }], 3: [{ id: 'C', name: 'C', favourite: true }] },
-    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null, onSave: null, onReset: null, onRename: null, forgets: 0, freshReads: 0,
+    listFails: 0, gets: [], saves: [], toasts: [], sliders: [], buttons: [], refreshers: [], elements: new Map(), onRefreshCall: null, onSave: null, onReset: null, onRename: null, onUse: null, cacheLists: false, knownLists: new Map(), onCopy: null, onRemove: null, onStar: null, onToFile: null, forgets: 0, freshReads: 0,
     requests: [], commands: [], questions: [], confirm: true, requestError: null, missing: {}, faders: new Map(), nodes: [], popovers: [], toggles: [], screens: undefined,
     previewResult: null, folderCheck: null, durables: [], responses: {}, requestErrors: {}, menus: [], choices: [], hotkeys: [], segments: [], editing: false, dialogHandler: null,
   });
@@ -53,6 +53,7 @@ export function ask(request) {
   if (request.type in T.requestErrors) return Promise.reject(T.requestErrors[request.type]);
   if (request.type in T.responses) return Promise.resolve(T.responses[request.type]);
   if (['restore_sonar', 'desktop_capture', 'set_recording_enabled'].includes(request.type) && T.requestError) return Promise.reject(T.requestError);
+  if (request.type === 'get_config') return Promise.resolve({config:structuredClone(state.config)});
   if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
   if (request.type === 'save_preset') {
     T.saves.push({ id: request.id, data: request.data });
@@ -75,7 +76,7 @@ export const onRefresh = f => { T.refreshers.push(f); };
 export const refresh = async () => T.onRefreshCall?.();
 export const change = async edit => { edit(state.config); for (const f of T.refreshers) f(); return true; };
 export const slider = options => { const s = fake(); s.out = fake(); T.sliders.push({ ...options, node: s }); return s; };
-export const latest = send => value => send(value);
+export const latest = (send, key) => T.latest ? T.latest(send, key) : Object.assign(value => send(value), { pending: () => null });
 export const durable = work => { T.durables.push(work); return work; };
 export const follow = control => control;
 export const square = (name, label, onclick) => make('button', { ariaLabel: label, onclick });
@@ -119,10 +120,15 @@ export async function presets(number, fresh = false) {
   T.lists.read++;
   if (fresh) T.freshReads++;
   if (T.listFails > 0) { T.listFails--; throw 'The list could not be read'; }
+  if (T.cacheLists) {
+    if (fresh || !T.knownLists.has(number)) T.knownLists.set(number, structuredClone(T.lists[number]));
+    return T.knownLists.get(number);
+  }
   return T.lists[number];
 }
-export const forget = () => { T.forgets++; }, origin = () => 'My preset', svg = fake, tile = fake;
-export const use = (number, id) => change(c => { c.sound[channel(number)[2]].preset = id; }), copy = async () => {}, fromFile = async () => {}, pick = async () => {}, remove = async () => {}, rename = async p => T.onRename?.(p), reset = async p => T.onReset?.(p), star = async () => {}, toFile = async () => {};
+export const forget = () => { T.forgets++; T.knownLists.clear(); }, origin = () => 'My preset', svg = fake, tile = fake;
+const immediately = action => action();
+export const use = (number, id, when=()=>true) => { const apply=()=>change(c => { if(when(c)) c.sound[channel(number)[2]].preset = id; }); return T.onUse ? T.onUse(number,id,apply) : apply(); }, copy = async (p, order = immediately) => T.confirm && order(() => T.onCopy?.(p)), fromFile = async () => {}, pick = async () => {}, remove = async (p, order = immediately) => order(() => T.onRemove?.(p)), rename = async (p, order = immediately) => order(() => T.onRename?.(p)), reset = async (p, order = immediately) => order(() => T.onReset?.(p)), star = async (p, order = immediately) => order(() => T.onStar?.(p)), toFile = async (p, order = immediately) => order(() => T.onToFile?.(p));
 
 // settings.js, setup.js, fit.js, voice.js, changer.js, meter.js and icons.js
 export const devices = async () => [], importSonar = () => {}, ordered = () => [], prefer = () => {}, sound = () => {};

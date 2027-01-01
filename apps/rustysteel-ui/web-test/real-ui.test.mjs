@@ -203,6 +203,31 @@ test('a failed Hear yourself request reverts the toggle even if status also fail
   assert.equal(listen.checked, false);
 });
 
+test('an echo reference failure is a warning, not a broken microphone', async t => {
+  const { box, mic } = await microphone(t);
+  const warning = box.children.find(c => c.className === 'check-problem');
+  const news = box.children.find(c => c.className === 'dim');
+  assert.equal(warning.hidden, true);
+  mic.echo_reference_failed = true;
+  mic.recording = true;
+  mic.recorded = 2;
+  runTimers();
+  await tick();
+  assert.equal(warning.hidden, false);
+  assert.match(warning.querySelector('p').textContent, /echo cancellation/);
+  assert.equal(news.hidden, false);
+  assert.match(news.textContent, /2.0/);
+  mic.problem = 'Unplugged';
+  runTimers();
+  await tick();
+  assert.match(warning.querySelector('p').textContent, /Unplugged/);
+  mic.problem = null;
+  mic.echo_reference_failed = false;
+  runTimers();
+  await tick();
+  assert.equal(warning.hidden, true);
+});
+
 test('microphone problems show in full as an alert without rewriting unchanged text, and link to Audio settings', async t => {
   const routes = [];
   const onGo = e => routes.push(e.detail);
@@ -451,4 +476,74 @@ test('untouched, cancelled, or refused typed slider input sends nothing and show
     await settled();
     assert.equal(s.valueAsNumber, 15);
   } finally { Date.now = realNow; }
+});
+
+test('preset operation barriers run after confirmation and before the actual IPC', async t => {
+  const { reset, remove, copy, toFile } = await import('../web/presets.js');
+  const createElement = document.createElement;
+  document.createElement = tag => {
+    const node = createElement(tag);
+    if (tag === 'dialog') {
+      node.showModal = () => {};
+      node.close = () => node.onclose?.();
+    }
+    return node;
+  };
+  t.after(() => { document.createElement = createElement; delete globalThis.showSaveFilePicker; });
+  const selected = {id:'ordered-test',name:'Ordered test'};
+  let release, calls=0, written;
+  const order = action => {
+    calls++;
+    return new Promise((resolve,reject)=>{ release=()=>Promise.resolve().then(action).then(resolve,reject); });
+  };
+  const click = label => {
+    const dialog = document.body.querySelectorAll('dialog').at(-1);
+    dialog.querySelectorAll('button').find(b=>b.textContent===label).onclick();
+  };
+  page.requests.length=0;
+  const cancelled=reset(selected,order);
+  assert.equal(calls,0);
+  click('Cancel');
+  await cancelled;
+  assert.equal(calls,0);
+  assert.deepEqual(page.requests,[]);
+  runTimers();
+  for (const [fn,label,type] of [[reset,'Reset preset','reset_preset'],[remove,'Delete preset','delete_preset'],[copy,'Create preset','copy_preset']]) {
+    page.requests.length=0;
+    page.answers[type]=()=>({id:'new-copy'});
+    const before=calls, work=fn(selected,order);
+    assert.equal(calls,before);
+    click(label);
+    await tick();
+    assert.equal(calls,before+1);
+    assert.deepEqual(page.requests,[]);
+    await release();
+    await work;
+    assert.equal(page.requests[0].type,type);
+    assert.equal(page.requests[0].id,selected.id);
+    runTimers();
+  }
+  page.requests.length=0;
+  globalThis.showSaveFilePicker=async()=>({name:'ordered.json',createWritable:async()=>({write:async s=>{written=s;},close:async()=>{}})});
+  page.answers.get_preset=()=>({data:{test:true}});
+  const work=toFile(selected,order);
+  await tick();
+  assert.deepEqual(page.requests,[]);
+  await release();
+  await work;
+  assert.equal(page.requests[0].type,'get_preset');
+  assert.equal(page.requests[0].id,selected.id);
+  assert.equal(JSON.parse(written).data.test,true);
+});
+test('review an obsolete preset-list response after invalidation cannot refill cache', async () => {
+  const { presets, forget }=await import('../web/presets.js');
+  forget();let old;
+  page.answers.presets=()=>new Promise(r=>{old=r;});
+  const stale=presets(1);
+  forget();
+  page.answers.presets=()=>({presets:[{id:'A'},{id:'N'}]});
+  assert.deepEqual((await presets(1)).map(p=>p.id),['A','N']);
+  old({presets:[{id:'A'}]});
+  await stale;
+  assert.deepEqual((await presets(1)).map(p=>p.id),['A','N']);
 });
