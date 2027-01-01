@@ -242,6 +242,10 @@ pub enum Request {
         id: String,
         quiet: bool,
     },
+    /// Stops one sound of the soundboard, if it plays.
+    StopSound {
+        id: String,
+    },
     StopSounds,
     /// Voices of the voice changer
     Voices,
@@ -803,6 +807,20 @@ mod tests {
         };
         let json = serde_json::to_string(&chosen).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), chosen);
+    }
+
+    #[test]
+    fn stop_sound_round_trips_by_id_separately_from_stop_sounds() {
+        let one = Request::StopSound { id: "s1".into() };
+        assert_eq!(serde_json::to_value(&one).unwrap(), serde_json::json!({"type": "stop_sound", "id": "s1"}));
+        assert_eq!(
+            serde_json::from_value::<Request>(serde_json::json!({"type": "stop_sound", "id": "s1"})).unwrap(),
+            one
+        );
+        assert_eq!(
+            serde_json::from_value::<Request>(serde_json::json!({"type": "stop_sounds"})).unwrap(),
+            Request::StopSounds
+        );
     }
 
     #[test]

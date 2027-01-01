@@ -5,13 +5,18 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available. Removing a sound also stops it when a key has just started it again.
+- A sound packet that comes late no longer makes every channel drop out.
+- After a gap caused by heavy load, the sound gets a longer queue instead of breaking again and again.
+
+## [0.13.20] - 2027-01-01
+
+### Fixed
 - Automatic clip retention verifies the identity of each newly recorded automatic clip before moving it to the Recycle Bin. Clips from older versions without recorded identity, and files no longer matching the recorded identity, size or modification time, are kept; they can still be removed manually.
 - Screen capture pauses when an exclusion policy applies but the foreground process cannot be identified. A reused window handle is checked against its new process ID.
 - The Master device display updates when its active primary output changes, even if all channels keep their individual routes.
 - Uninstall stops before deleting the program if shutdown or a recorded audio recovery cannot be confirmed, preserving the recovery executable.
 - A failed Windows startup registration no longer silently commits the new preferences. The app attempts to restore affected registry values and reports a rollback failure rather than hiding it.
-- A sound packet that comes late no longer makes every channel drop out.
-- After a gap caused by heavy load, the sound gets a longer queue instead of breaking again and again.
 
 ## [0.13.19] - 2027-01-01
 
