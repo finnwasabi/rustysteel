@@ -1,7 +1,7 @@
 //! Turns the sound settings into plans for the engine.
 use crate::switcher;
 use rustysteel_audio::{
-    board::Board,
+    board::{Board, Queue},
     device::{self, Choice, Com, Dial, Watch},
     engine::{Channel, Engine},
     heirs,
@@ -641,6 +641,8 @@ pub struct Sound {
     /// Filters in use. The same settings give the same filters, so an equaliser change does not touch surround.
     filters: Vec<(Settings, Arc<Filters>)>,
     board: Board,
+    #[cfg(test)]
+    test_mic: Option<Queue>,
     /// Plays what `audition` gets, whatever the soundboard is set to
     fitting: Board,
     /// The microphone is recorded as it is, to find what suits the voice.
@@ -669,6 +671,8 @@ impl Sound {
             keeper: None,
             filters: vec![],
             board: Board::default(),
+            #[cfg(test)]
+            test_mic: None,
             fitting: Board::default(),
             tuning: false,
             analysing: false,
@@ -687,6 +691,49 @@ impl Sound {
         self.engine.is_none() && !rustysteel_common::instance().is_empty()
     }
 
+    fn mic_board(&self) -> Option<&Queue> {
+        #[cfg(test)]
+        if let Some(q) = &self.test_mic {
+            return Some(q);
+        }
+        self.mic.as_ref().map(Mic::board)
+    }
+
+    fn mic_used(&self) -> bool {
+        #[cfg(test)]
+        if self.test_mic.is_some() {
+            return true;
+        }
+        self.mic.as_ref().is_some_and(Mic::used)
+    }
+
+    fn mic_listening(&self) -> bool {
+        #[cfg(test)]
+        if self.test_mic.is_some() {
+            return false;
+        }
+        self.mic.as_ref().is_some_and(Mic::listening)
+    }
+
+    #[cfg(test)]
+    pub fn with_test_board(&mut self) {
+        self.board = Board::silent();
+        self.board.set_gain(1.0);
+        let mic = Queue::default();
+        mic.set_gain(1.0);
+        self.test_mic = Some(mic);
+    }
+
+    #[cfg(test)]
+    pub fn own_queue(&self) -> &Queue {
+        self.board.own()
+    }
+
+    #[cfg(test)]
+    pub fn mic_queue(&self) -> Option<&Queue> {
+        self.mic_board()
+    }
+
     pub fn set_board(&mut self, config: &config::Config) {
         self.own = within(config.board.own, 1.0);
         let s = &config.sound;
@@ -698,30 +745,37 @@ impl Sound {
         };
         self.fitting.set(outputs.clone(), heard(s));
         self.board.set(outputs, self.own * heard(s));
-        if let Some(m) = &self.mic {
-            m.board().set_gain(within(config.board.mic, 1.0));
+        if let Some(m) = self.mic_board() {
+            m.set_gain(within(config.board.mic, 1.0));
         }
     }
 
-    /// Plays a sound, or stops it when it plays. `quiet` keeps it out of the microphone.
-    pub fn play(&self, noise: &config::Noise, board: &config::Board, quiet: bool) -> io::Result<()> {
+    /// Stops one sound if it already plays.
+    pub fn stop_if_playing(&self, id: &str) -> bool {
         self.tidy();
-        let mic = self.mic.as_ref();
-        if self.board.now(mic.map(Mic::board)).iter().any(|p| p.0 == noise.id) {
-            self.board.stop(Some(&noise.id), mic.map(Mic::board));
-            return Ok(());
+        let mic = self.mic_board();
+        if self.board.now(mic).iter().any(|p| p.0 == id) {
+            self.board.stop(Some(id), mic);
+            return true;
         }
-        let path = board::path(&self.dir, &noise.id).ok_or_else(|| io::Error::other("this sound has no file"))?;
-        let sound = board::read(&path)?;
+        false
+    }
+
+    pub fn load(&self, id: &str) -> io::Result<Vec<[i16; 2]>> {
+        let path = board::path(&self.dir, id).ok_or_else(|| io::Error::other("this sound has no file"))?;
+        board::read(&path)
+    }
+
+    /// Starts a loaded sound. `quiet` keeps it out of the microphone.
+    pub fn start(&self, noise: &config::Noise, board: &config::Board, sound: Vec<[i16; 2]>, quiet: bool) {
         if !board.overlap {
             self.stop_sounds();
         }
         let gain = within(noise.volume, 4.0) * if board.even { within(noise.even, 16.0) } else { 1.0 };
-        let into = mic.filter(|m| !quiet && m.used());
+        let into = self.mic_board().filter(|_| !quiet && self.mic_used());
         // Who hears the own voice hears the sound in it.
-        let heard = into.is_none_or(|m| !m.listening());
-        self.board.play(&noise.id, sound, gain, into.map(Mic::board), heard);
-        Ok(())
+        let heard = into.is_none_or(|_| !self.mic_listening());
+        self.board.play(&noise.id, sound, gain, into, heard);
     }
 
     /// Plays only to the user, and only one at a time.
@@ -732,14 +786,19 @@ impl Sound {
         }
     }
 
+    /// Stops one sound of the soundboard, if it plays.
+    pub fn stop_sound(&self, id: &str) {
+        self.board.stop(Some(id), self.mic_board());
+    }
+
     pub fn stop_sounds(&self) {
-        self.board.stop(None, self.mic.as_ref().map(Mic::board));
+        self.board.stop(None, self.mic_board());
     }
 
     pub fn board(&self) -> Response {
         Response::Board {
-            playing: self.board.now(self.mic.as_ref().map(Mic::board)),
-            used: self.mic.as_ref().is_some_and(Mic::used),
+            playing: self.board.now(self.mic_board()),
+            used: self.mic_used(),
         }
     }
 
@@ -754,12 +813,12 @@ impl Sound {
     pub fn tidy(&self) {
         self.board.tidy();
         self.fitting.tidy();
-        if let Some(m) = &self.mic {
-            if m.used() {
-                m.board().tidy();
+        if let Some(m) = self.mic_board() {
+            if self.mic_used() {
+                m.tidy();
             } else {
                 // Nobody reads it any more, so what is in there would seem to play for ever.
-                m.board().clear();
+                m.clear();
             }
         }
     }
@@ -1873,5 +1932,19 @@ mod tests {
                 assert_eq!(actual.1, if actual.0 == channel { target } else { original.1 });
             }
         }
+    }
+
+    #[test]
+    fn stop_sound_is_idempotent_when_idle() {
+        let sound = Sound::new(Path::new("."));
+        sound.stop_sound("missing");
+        sound.stop_sound("missing");
+        assert_eq!(
+            sound.board(),
+            Response::Board {
+                playing: vec![],
+                used: false
+            }
+        );
     }
 }

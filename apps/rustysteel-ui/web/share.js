@@ -366,7 +366,7 @@ export const share = once(async (c, seconds) => {
 });
 
 // A file that is dropped on the window would be opened instead of the page.
-for (const e of ['dragover', 'drop']) addEventListener(e, ev => { if (ev.dataTransfer.types.includes(tr("share.files", "Files"))) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'none'; } });
+for (const e of ['dragover', 'drop']) addEventListener(e, ev => { if (ev.dataTransfer.types.includes('Files')) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'none'; } });
 
 // Montage
 
