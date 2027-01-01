@@ -7,6 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Fixed
 - Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available. Removing a sound also stops it when a key has just started it again.
 - Clip changes that could not be saved are kept and tried again, also after leaving the clip. Saving a trim, sharing and exporting wait for them, a trim whose texts could not be written says so, and a clip whose details cannot be read can still be shared as a file. When a new file takes the place of a clip, none of the old changes go to it, nothing of the old one is dragged, copied, opened or exported any more, and an open editor of the old one closes and says so. A delete of the old one that ends later leaves the new one, its waiting changes and its place in the list as they are.
+- Devices with no readable name or adapter are no longer taken as a real microphone, so a virtual microphone cannot feed back.
 
 ## [0.13.20] - 2027-01-01
 
