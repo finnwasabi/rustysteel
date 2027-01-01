@@ -34,5 +34,5 @@ export function rules(anchor) {
     ...GAMES.map(([game, all]) => make('section', {}, make('h3', { textContent: game }), ...all.map(([name, title, detail]) =>
       make('label', { className: 'row' }, make('div', {}, text('', title), detail && make('p', { textContent: detail })), toggle(title, now.rules.includes(name), on => set(name, on)))))),
     make('label', { className: 'stack' }, text('dim', tr("auto.automatic_clips_to_keep", "Automatic clips to keep")), choose(tr("auto.automatic_clips_to_keep", "Automatic clips to keep"), keep, now.keep, v => change(c => { c.capture.auto.keep = Number(v); }))),
-    make('p', { className: 'dim', textContent: tr("auto.older_ones_go_to_the_recycle_bin_clips_with_a_star_always_stay", "Older ones go to the recycle bin. Clips with a star always stay.") }));
+    make('p', { className: 'dim', textContent: tr("auto.older_ones_go_to_the_recycle_bin_clips_with_a_star_always_stay", "Older verified automatic clips go to the recycle bin. Starred clips, clips from older versions, and files that no longer match their saved identity stay.") }));
 }

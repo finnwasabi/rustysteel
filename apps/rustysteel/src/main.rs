@@ -89,6 +89,17 @@ fn repair_channels(dir: &Path, name: &str, mut turn: Option<Single>, times: u32,
     true
 }
 
+/// Uninstall must retain the executable and recovery entry when a known journal remains, or we cannot check it.
+fn uninstall_clean(mut pending: impl FnMut() -> std::io::Result<bool>, repair: impl FnOnce()) -> std::io::Result<()> {
+    if pending()? {
+        repair();
+        if pending()? {
+            return Err(std::io::Error::other("audio recovery is still pending"));
+        }
+    }
+    Ok(())
+}
+
 /// Says why nothing happens: a program with more rights than this one neither answers it nor lets it look.
 fn tell_of_the_other() {
     // SAFETY: the HSTRING text and static title stay alive for the MessageBoxW call.
@@ -122,6 +133,27 @@ fn main() {
     }
     let (quit, repair) = (has("--quit"), has(autostart::REPAIR) || guards.is_some());
     let mut guard = Single::acquire(&name);
+    if has("--quit-clean") {
+        // Called only after the uninstall has asked the app to quit. The mutex is proof that nobody plays the channels now.
+        // Unlike --quit, a busy or inaccessible mutex is not success. Keep it held until the final journal check.
+        let Ok(Some(_turn)) = guard else {
+            std::process::exit(1);
+        };
+        let _ = logging::init(&dir, "main");
+        let result = uninstall_clean(
+            || takeover::recovery_pending(&dir),
+            || {
+                repair_channels(&dir, &name, None, 5, false);
+            },
+        );
+        if let Err(e) = result {
+            // On failure, keep the usual sign-in repair available. A clean uninstall removes it itself.
+            autostart::Rescue::default().write(true, false);
+            log!("cannot finish audio recovery before uninstalling: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Ok(None) = guard {
         if repair {
             return; // whoever runs plays the channels
@@ -241,6 +273,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_needs_no_repair_when_clean() {
+        assert!(uninstall_clean(|| Ok(false), || panic!("no recovery needed")).is_ok());
+    }
+
+    #[test]
+    fn uninstall_checks_that_repair_really_finished() {
+        let pending = std::cell::Cell::new(true);
+        assert!(uninstall_clean(|| Ok(pending.get()), || pending.set(false)).is_ok());
+        pending.set(true);
+        assert!(uninstall_clean(|| Ok(pending.get()), || {}).is_err());
+    }
+
+    #[test]
+    fn uninstall_refuses_an_unreadable_recovery_state() {
+        let unknown = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let result = uninstall_clean(|| Err(unknown()), || panic!("the state could not be checked"));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let checked = std::cell::Cell::new(false);
+        let result = uninstall_clean(|| if checked.replace(true) { Err(unknown()) } else { Ok(true) }, || {});
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    }
 
     #[test]
     fn a_start_waits_for_a_repair_but_not_for_a_running_app() {

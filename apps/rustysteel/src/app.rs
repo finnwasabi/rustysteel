@@ -455,14 +455,9 @@ impl App {
             return Ok(result);
         }
         keys::check(&cur, &new)?;
-        // Saved first, so memory and disk never disagree.
-        new.save(&self.dir)?;
-        if new.general.start_with_windows != cur.general.start_with_windows {
-            autostart::apply(new.general.start_with_windows)?;
-            if new.general.start_with_windows {
-                autostart::allow()?;
-            }
-        }
+        // Commit the whole config only after an explicit startup change can be applied. A failure leaves the old
+        // settings in memory and on disk, with any attempted registry changes restored where possible.
+        autostart::save_config(cur.general.start_with_windows, new.general.start_with_windows, || new.save(&self.dir))?;
         let exes = |c: &Config| c.sound.profiles.games.iter().map(|g| g.exe.clone()).collect::<Vec<_>>();
         if interrupt_video {
             // Only after the saved config change succeeded. In particular
@@ -1967,14 +1962,19 @@ impl App {
                     }
                     Response::Ok
                 }
-                Request::ClipSaved { result, title, marks } => {
+                Request::ClipSaved {
+                    result,
+                    title,
+                    auto_file,
+                    marks,
+                } => {
                     log!("clip: {result:?}");
                     let config = self.config();
                     if config.capture.notify {
                         tray::tell_clip(&result, &config.general, config.capture.notify_volume);
                     }
                     if let Ok(path) = &result {
-                        self.note_clip(path, title, marks, config.capture.auto.keep);
+                        self.note_clip(path, title, auto_file, marks, config.capture.auto.keep);
                     }
                     if let Ok(path) = &result {
                         let for_review = review_source(role, last_source.as_deref(), lock(&self.game).as_deref());
@@ -2139,14 +2139,14 @@ impl App {
 
     /// Writes down what happened in a clip and why it was made. An automatic one, which has a `title`, sends the oldest of them away
     /// when there are more than `keep`.
-    fn note_clip(self: &Arc<Self>, path: &str, title: Option<String>, marks: Vec<clips::Mark>, keep: u32) {
+    fn note_clip(self: &Arc<Self>, path: &str, title: Option<String>, auto_file: Option<clips::AutoFile>, marks: Vec<clips::Mark>, keep: u32) {
         let auto = title.is_some();
         if !auto && marks.is_empty() {
             return;
         }
         let noted = clips::edit(&self.dir, Path::new(path), |n| {
             if let Some(title) = title {
-                (n.title, n.auto) = (title, true);
+                (n.title, n.auto, n.auto_file) = (title, true, auto_file);
             }
             n.marks = marks;
         });
@@ -3009,13 +3009,18 @@ mod tests {
             name: "Kill".into(),
             time: 3.5,
         }];
-        app.note_clip("nothing.mp4", None, vec![], 0);
+        app.note_clip("nothing.mp4", None, None, vec![], 0);
         assert!(clips::notes(&dir).is_empty());
-        app.note_clip("key.mp4", None, marks.clone(), 0);
-        app.note_clip("auto.mp4", Some("Ace".into()), marks.clone(), 0);
+        app.note_clip("key.mp4", None, None, marks.clone(), 0);
+        let auto = dir.join("auto.mp4");
+        std::fs::write(&auto, "synthetic auto clip").unwrap();
+        let witness = clips::AutoFile::of(&auto).unwrap();
+        let auto = auto.display().to_string();
+        app.note_clip(&auto, Some("Ace".into()), Some(witness.clone()), marks.clone(), 0);
         let notes = clips::notes(&dir);
         assert!(!notes["key.mp4"].auto && notes["key.mp4"].marks == marks, "it must never be cleared away");
-        assert!(notes["auto.mp4"].auto && notes["auto.mp4"].title == "Ace" && notes["auto.mp4"].marks == marks);
+        assert!(notes[&auto].auto && notes[&auto].title == "Ace" && notes[&auto].marks == marks);
+        assert_eq!(notes[&auto].auto_file, Some(witness));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

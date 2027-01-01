@@ -1,6 +1,6 @@
 //! Named pipe protocol: one JSON object per line, the client asks and the main process answers.
 use crate::{
-    clips::Mark,
+    clips::{AutoFile, Mark},
     config::{AutoClip, Config},
     games::Game,
 };
@@ -100,6 +100,9 @@ pub enum Request {
         /// What happened, for clips that were saved automatically
         #[serde(default)]
         title: Option<String>,
+        /// A new automatic recording's witness, captured by its writer. Older capture processes may omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auto_file: Option<AutoFile>,
         /// What happened in it, whoever asked for it
         #[serde(default)]
         marks: Vec<Mark>,
@@ -775,6 +778,24 @@ mod tests {
             assert_eq!(previous.clip_mic_available, None);
             assert_eq!(previous.clip_mic_muted, muted);
         }
+    }
+
+    #[test]
+    fn clip_saved_witness_is_optional_and_preserves_exact_windows_identity() {
+        let old = Request::ClipSaved {
+            result: Ok("synthetic.mp4".into()),
+            title: Some("Ace".into()),
+            auto_file: None,
+            marks: vec![],
+        };
+        let mut json = serde_json::to_value(&old).unwrap();
+        assert!(json.get("auto_file").is_none(), "old requests may omit the witness");
+        assert_eq!(serde_json::from_value::<Request>(json.clone()).unwrap(), old);
+        let stamp = serde_json::json!({"volume": 42, "index": u64::MAX - 7, "bytes": 1234, "modified_ticks": 134_000_000_000_000_000u64});
+        json["auto_file"] = stamp.clone();
+        let new = serde_json::from_value::<Request>(json).unwrap();
+        assert!(matches!(new, Request::ClipSaved { auto_file: Some(_), .. }));
+        assert_eq!(serde_json::to_value(new).unwrap()["auto_file"], stamp);
     }
 
     #[test]

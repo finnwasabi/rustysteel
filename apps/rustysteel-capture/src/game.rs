@@ -100,6 +100,8 @@ pub fn process_path(pid: u32) -> Option<String> {
 enum Focus<T> {
     Game(T),
     Other,
+    /// A visible foreground window whose owning executable could not be read.
+    Unknown,
     Excluded,
     SmallGame,
 }
@@ -116,6 +118,7 @@ impl<T> Focus<T> {
         match self {
             Self::Game(g) => Focus::Game(f(g)),
             Self::Other => Focus::Other,
+            Self::Unknown => Focus::Unknown,
             Self::Excluded => Focus::Excluded,
             Self::SmallGame => Focus::SmallGame,
         }
@@ -133,13 +136,9 @@ fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> F
     let Some(r) = shown(window) else {
         return Focus::Other;
     };
-    let mut pid = 0;
-    // SAFETY: a stale window handle only makes this call fail.
-    unsafe {
-        GetWindowThreadProcessId(window, Some(&mut pid));
-    }
-    let Some(path) = process_path(pid).filter(|_| pid != 0) else {
-        return Focus::Other;
+    let pid = window_pid(window);
+    let Some(path) = (pid != 0).then(|| process_path(pid)).flatten() else {
+        return Focus::Unknown;
     };
     // An explicit exclusion must not become a desktop recording by accident.
     if listed(&cfg.ignored_games, file_name(&path)) {
@@ -159,6 +158,21 @@ fn check(window: HWND, in_front: bool, cfg: &Capture, profiles: &[Profile]) -> F
         exe: file_name(&path).to_string(),
         name: profile(profiles, &path, true).map_or_else(|| title(&path), |p| p.name.clone()),
     })
+}
+
+fn window_pid(window: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: the output is initialized; stale window handles simply fail.
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut pid));
+    }
+    pid
+}
+
+/// Desktop-only must distinguish games; mixed/explicit screen capture only
+/// needs this check when there are explicit foreground exclusions.
+fn needs_screen_classification(cfg: &Capture) -> bool {
+    !cfg.games || !cfg.ignored_games.is_empty()
 }
 
 fn foreground(cfg: &Capture, profiles: &[Profile]) -> Focus<Game> {
@@ -201,7 +215,7 @@ fn choose<T>(cfg: &Capture, foreground: Focus<T>, background: impl FnOnce() -> O
         return Selection::Wait;
     }
     if cfg.games && cfg.desktop {
-        return if matches!(foreground, Focus::Excluded) {
+        return if matches!(foreground, Focus::Excluded) || matches!(foreground, Focus::Unknown) && needs_screen_classification(cfg) {
             Selection::Wait
         } else {
             Selection::Continuous
@@ -211,7 +225,7 @@ fn choose<T>(cfg: &Capture, foreground: Focus<T>, background: impl FnOnce() -> O
         return if cfg.games { Selection::Game(g) } else { Selection::Wait };
     }
     if cfg.desktop {
-        return if matches!(foreground, Focus::Excluded | Focus::SmallGame) {
+        return if matches!(foreground, Focus::Excluded | Focus::SmallGame | Focus::Unknown) {
             Selection::Wait
         } else {
             Selection::Desktop
@@ -261,6 +275,7 @@ fn on_screen(game: &Game, screen: HMONITOR) -> bool {
 pub fn screen_focus(cfg: &Capture, profiles: &[Profile], screen: HMONITOR) -> (bool, Option<Game>) {
     match foreground(cfg, profiles) {
         Focus::Excluded => (true, None),
+        Focus::Unknown if needs_screen_classification(cfg) => (true, None),
         Focus::Game(g) if on_screen(&g, screen) => (false, Some(g)),
         _ => (false, None),
     }
@@ -305,46 +320,58 @@ pub fn fills_screen(game: &Game, screen: HMONITOR) -> bool {
     }
 }
 
-/// Screen capture is guarded on each frame. A process path is read only when
-/// the foreground HWND changes or is shown again, not at capture FPS. Screen capture still
-/// covers all visible content; exclusions deliberately concern foreground.
-pub struct ScreenGuard(Option<HWND>, bool);
+/// Screen capture is guarded on each frame. The executable is read only when
+/// its foreground HWND/PID identity changes or the previous lookup failed.
+/// Screen capture still covers all visible content; exclusions concern foreground.
+pub struct ScreenGuard(Option<(HWND, u32)>, bool);
 
 impl ScreenGuard {
     pub fn new() -> Self {
         Self(None, false)
     }
 
-    /// A window that is not shown blocks nothing, as in `check`. That is never remembered as the answer for its program, because
-    /// the same window can be shown a moment later.
-    fn cached(&mut self, window: HWND, shown: bool, classify: impl FnOnce() -> bool) -> bool {
+    /// A hidden window blocks nothing and is not remembered as the answer for
+    /// its program. An unknown visible program blocks while a policy needs its
+    /// identity; do not cache the failed lookup as a successful allow.
+    fn cached(&mut self, window: HWND, pid: u32, shown: bool, classify: impl FnOnce() -> Option<bool>) -> bool {
         if !shown {
             *self = Self::new();
             return false;
         }
-        if self.0 != Some(window) {
-            self.0 = Some(window);
-            self.1 = classify();
+        let identity = (window, pid);
+        if self.0 == Some(identity) {
+            return self.1;
         }
-        self.1
+        *self = Self::new();
+        if pid == 0 {
+            return true;
+        }
+        let Some(blocked) = classify() else {
+            return true;
+        };
+        self.0 = Some(identity);
+        self.1 = blocked;
+        blocked
     }
 
     /// Mixed or explicit full-screen capture blocks excluded programs. Desktop
     /// only also blocks known games, including ones too small for game capture.
     pub fn blocked(&mut self, cfg: &Capture, profiles: &[Profile]) -> bool {
+        // Without an exclusion/recognition policy, identifying a foreground
+        // process is unnecessary and a protected process must not stop recording.
+        if !needs_screen_classification(cfg) {
+            *self = Self::new();
+            return false;
+        }
         // SAFETY: no preconditions; stale handles fail below.
         let window = unsafe { GetForegroundWindow() };
-        // A cached allowed foreground stays allowed even if hidden, whereas a
-        // hidden window is never cached. No extra Win32 geometry checks at FPS
-        // for a stable allowed foreground; a blocked frame ends capture.
-        let visible = self.0 == Some(window) && !self.1 || shown(window).is_some();
-        self.cached(window, visible, || {
-            let mut pid = 0;
-            // SAFETY: output is initialized and stale window simply fails.
-            unsafe {
-                GetWindowThreadProcessId(window, Some(&mut pid));
-            }
-            pid != 0 && process_path(pid).is_some_and(|path| screen_blocks_path(&path, cfg, profiles))
+        let pid = window_pid(window);
+        // Query only the HWND's owning PID at capture FPS (not OpenProcess or
+        // process path). A reused HWND with a different owner is not a cache hit.
+        // A cached allowed foreground stays allowed even if hidden, as before.
+        let visible = self.0 == Some((window, pid)) && !self.1 || shown(window).is_some();
+        self.cached(window, pid, visible, || {
+            process_path(pid).map(|path| screen_blocks_path(&path, cfg, profiles))
         })
     }
 }
@@ -389,11 +416,11 @@ mod tests {
         let (mut a, mut b) = (0u8, 0u8);
         let desktop = HWND((&raw mut a).cast());
         let game = HWND((&raw mut b).cast());
-        assert!(!guard.cached(desktop, true, || false));
-        assert!(!guard.cached(desktop, true, || panic!("no process lookup on repeated frames")));
-        assert!(guard.cached(game, true, || true));
-        assert!(guard.cached(game, true, || panic!("no repeated lookup")));
-        assert!(!guard.cached(desktop, true, || false));
+        assert!(!guard.cached(desktop, 1, true, || Some(false)));
+        assert!(!guard.cached(desktop, 1, true, || panic!("no process lookup on repeated frames")));
+        assert!(guard.cached(game, 2, true, || Some(true)));
+        assert!(guard.cached(game, 2, true, || panic!("no repeated lookup")));
+        assert!(!guard.cached(desktop, 1, true, || Some(false)));
     }
 
     #[test]
@@ -402,15 +429,66 @@ mod tests {
         let mut a = 0u8;
         let game = HWND((&raw mut a).cast());
         // In front before it is visible: no lookup, and no answer that would stay when it appears.
-        assert!(!guard.cached(game, false, || panic!("no lookup for a hidden window")));
-        assert!(!guard.cached(game, false, || panic!("no lookup for a hidden window")));
-        assert!(guard.cached(game, true, || true));
-        assert!(guard.cached(game, true, || panic!("no repeated lookup")));
+        assert!(!guard.cached(game, 2, false, || panic!("no lookup for a hidden window")));
+        assert!(!guard.cached(game, 2, false, || panic!("no lookup for a hidden window")));
+        assert!(guard.cached(game, 2, true, || Some(true)));
+        assert!(guard.cached(game, 2, true, || panic!("no repeated lookup")));
         // Minimized and restored
-        assert!(!guard.cached(game, false, || panic!("no lookup for a minimized window")));
-        assert!(guard.cached(game, true, || true));
+        assert!(!guard.cached(game, 2, false, || panic!("no lookup for a minimized window")));
+        assert!(guard.cached(game, 2, true, || Some(true)));
         assert!(shown(HWND::default()).is_none());
         assert!(ScreenGuard::new().0.is_none());
+    }
+
+    #[test]
+    fn screen_guard_blocks_unknown_processes_and_retries_their_identity() {
+        let mut guard = ScreenGuard::new();
+        let mut a = 0u8;
+        let window = HWND((&raw mut a).cast());
+        // OpenProcess/QueryFullProcessImageNameW can fail for a visible window.
+        // An excluded program must not be cached as allowed during that failure.
+        assert!(guard.cached(window, 1, true, || None));
+        assert!(guard.0.is_none());
+        assert!(guard.cached(window, 1, true, || Some(true)));
+        assert!(guard.cached(window, 1, true, || panic!("known excluded identity is cached")));
+        // An allowed HWND can be reused by a different, excluded process.
+        assert!(!guard.cached(window, 2, true, || Some(false)));
+        assert!(!guard.cached(window, 2, true, || panic!("no repeated executable lookup")));
+        assert!(guard.cached(window, 3, true, || Some(true)));
+        // Failed PID read invalidates the old answer, without opening PID 0.
+        assert!(guard.cached(window, 0, true, || panic!("no lookup for PID 0")));
+        assert!(guard.0.is_none());
+        assert!(!guard.cached(window, 4, true, || Some(false)));
+        // Null/hidden foreground windows preserve existing all-screen behavior.
+        assert!(!guard.cached(HWND::default(), 0, false, || panic!("no lookup for hidden window")));
+        assert!(guard.0.is_none());
+    }
+
+    #[test]
+    fn unidentified_foreground_waits_only_when_screen_policy_requires_it() {
+        let mut cfg = Capture {
+            enabled: true,
+            games: true,
+            desktop: true,
+            ignored_games: vec!["private.exe".into()],
+            ..Default::default()
+        };
+        assert!(needs_screen_classification(&cfg));
+        assert_eq!(choose::<u32>(&cfg, Focus::Unknown, || None), Selection::Wait);
+        assert!(focus_changed::<u32>(&cfg, None, Focus::Unknown));
+        assert_eq!(choose::<u32>(&cfg, Focus::Other, || None), Selection::Continuous);
+        cfg.ignored_games.clear();
+        assert!(!needs_screen_classification(&cfg));
+        assert_eq!(choose::<u32>(&cfg, Focus::Unknown, || None), Selection::Continuous);
+        assert!(!focus_changed::<u32>(&cfg, None, Focus::Unknown));
+        cfg.games = false;
+        assert!(needs_screen_classification(&cfg));
+        assert_eq!(choose::<u32>(&cfg, Focus::Unknown, || None), Selection::Wait);
+        assert_eq!(choose::<u32>(&cfg, Focus::Other, || None), Selection::Desktop);
+        cfg.games = true;
+        cfg.desktop = false;
+        // Game-only can still capture an independently identified background game; never the unknown foreground.
+        assert_eq!(choose(&cfg, Focus::Unknown, || Some(42)), Selection::Game(42));
     }
 
     #[test]
