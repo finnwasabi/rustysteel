@@ -177,6 +177,17 @@ pub struct Board {
 }
 
 impl Board {
+    /// A board whose `own` queue is not driven by an audio output thread, for deterministic tests.
+    pub fn silent() -> Self {
+        let board = Self::default();
+        *lock(&board.shared.runs) = true;
+        board
+    }
+
+    pub fn own(&self) -> &Queue {
+        &self.shared.own
+    }
+
     pub fn set(&self, outputs: Choice, gain: f32) {
         let before = std::mem::replace(&mut *lock(&self.shared.outputs), outputs.clone());
         if before != outputs {
@@ -409,5 +420,91 @@ mod tests {
         }
         let q = queue(&[("a", 10); 40]);
         assert_eq!(q.now().len(), MOST);
+    }
+
+    #[test]
+    fn stop_by_id_is_idempotent_and_stops_only_that_sound_in_both_queues() {
+        let board = Board::default();
+        board.set_gain(1.0);
+        let mic = Queue::default();
+        mic.set_gain(1.0);
+
+        board.stop(Some("missing"), Some(&mic));
+        board.stop(Some("missing"), None);
+        assert!(board.now(Some(&mic)).is_empty());
+        assert!(!board.shared.own.busy() && !mic.busy());
+
+        for id in ["a", "b"] {
+            let samples = Arc::new(vec![[16384, 16384]; 9000]);
+            board.shared.own.add(id, samples.clone(), 1.0);
+            mic.add(id, samples, 1.0);
+        }
+        assert_eq!(board.now(Some(&mic)).len(), 2);
+
+        board.stop(Some("a"), Some(&mic));
+        assert_eq!(board.now(Some(&mic)).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(board.shared.own.now().iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(mic.now().iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["b"]);
+
+        let mut own_out = [[0.0; 2]; 240];
+        let mut mic_out = [[0.0; 1]; 240];
+        assert!(board.shared.own.mix(&mut own_out));
+        assert!(mic.mix(&mut mic_out));
+
+        let end_before = (
+            lock(&board.shared.own.list).iter().find(|p| &*p.id == "a").unwrap().end,
+            lock(&mic.list).iter().find(|p| &*p.id == "a").unwrap().end,
+        );
+        board.stop(Some("a"), Some(&mic));
+        board.stop(Some("missing"), Some(&mic));
+        assert_eq!(
+            (
+                lock(&board.shared.own.list).iter().find(|p| &*p.id == "a").unwrap().end,
+                lock(&mic.list).iter().find(|p| &*p.id == "a").unwrap().end,
+            ),
+            end_before
+        );
+
+        for _ in 0..3 {
+            board.shared.own.mix(&mut [[0.0; 2]; 240]);
+            mic.mix(&mut [[0.0; 1]; 240]);
+        }
+        board.tidy();
+        mic.tidy();
+        assert_eq!(lock(&board.shared.own.list).iter().map(|p| &*p.id).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(lock(&mic.list).iter().map(|p| &*p.id).collect::<Vec<_>>(), ["b"]);
+
+        let mut own_after = [[0.0; 2]; 16];
+        let mut mic_after = [[0.0; 1]; 16];
+        assert!(board.shared.own.mix(&mut own_after));
+        assert!(mic.mix(&mut mic_after));
+        assert_eq!(own_after[0], [0.5, 0.5]);
+        assert!((mic_after[0][0] - 0.5).abs() < 1e-6);
+
+        board.stop(Some("a"), Some(&mic));
+        assert_eq!(board.now(Some(&mic)).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test]
+    fn stop_by_id_handles_own_only_and_mic_only_sounds() {
+        let board = Board::default();
+        board.set_gain(1.0);
+        let mic = Queue::default();
+        mic.set_gain(1.0);
+
+        board.shared.own.add("private", Arc::new(vec![[16384, 16384]; 4000]), 1.0);
+        board.stop(Some("private"), Some(&mic));
+        board.stop(Some("private"), Some(&mic));
+        assert!(board.now(Some(&mic)).is_empty());
+        assert!(!mic.busy() && !mic.mix(&mut [[0.0; 1]; 16]));
+
+        board.play("mic_only", vec![[16384, 16384]; 4000], 1.0, Some(&mic), false);
+        assert_eq!(board.now(Some(&mic)).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["mic_only"]);
+        board.stop(Some("mic_only"), Some(&mic));
+        assert!(board.now(Some(&mic)).is_empty());
+        for _ in 0..4 {
+            mic.mix(&mut [[0.0; 1]; 240]);
+        }
+        assert!(!mic.busy());
     }
 }

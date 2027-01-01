@@ -57,6 +57,53 @@ RustySteel does the job of **Sonar** and **Moments** in SteelSeries GG: it split
 
 ## How light
 
+**RustySteel 0.13.20 vs SteelSeries GG 126.0.0 — 1 January 2027.** Measured sequentially on the same Windows 11 PC (Ryzen 7 5700X3D, Radeon RX 7800 XT, driver 26.12.1), with only one product running at a time. Both used Sonar's virtual channels, the same physical output and microphone, and no other capture app.
+
+| Product footprint | SteelSeries GG | RustySteel | Difference |
+|---|---:|---:|---:|
+| Installed program files | 1,260.1 MiB | **38.4 MiB** | −97.0% |
+| Tray: private resident RAM | 259.2 MiB (5 processes) | **11.7 MiB (2 processes)** | −95.5% |
+| Tray: private committed memory | 325.7 MiB | **14.8 MiB** | −95.5% |
+| Tray: CPU (whole machine) | 0.065% | 0.065% | essentially equal |
+| Mixer open: private resident RAM | 651.2 MiB | **150.0 MiB** | −77.0% |
+| Mixer open: private committed memory | 893.6 MiB | **247.7 MiB** | −72.3% |
+| Mixer open: CPU | 1.71% | **0.60%** | −64.7% |
+| Game, capture off: private resident RAM | 254.1 MiB | **10.9 MiB** | −95.7% |
+| Game, capture off: CPU | **0.065%** | 0.197% | +0.132 percentage points |
+| Game, capture on: private resident RAM | 524.2 MiB | **208.0 MiB** | −60.3% |
+| Game, capture on: private committed memory | 1,276.0 MiB | **239.7 MiB** | −81.2% |
+| Game, capture on: CPU | 1.93% | **0.32%** | −83.4% |
+| Game, capture on: dedicated GPU memory | 298.9 MiB | **90.1 MiB** | −69.9% |
+
+### Real-game benchmark
+
+The built-in Assassin's Creed Black Flag Resynced benchmark (v1.0.9, 138 seconds) was run with identical game settings: 2560×1440 borderless, uncapped frame rate, VSync off, Native AA, AMD FSR 2× frame generation. Average FPS is reported by the game and includes generated frames. The low figures are arithmetic means of the lowest 1% or 0.1% of the game's exported FPS samples (rounded up to a whole sample), not standardized frame-time percentiles. **One run per app and capture state.**
+
+| Game-reported metric | SteelSeries GG | RustySteel |
+|---|---:|---:|
+| Capture off: average FPS | 61 | 67 |
+| Capture off: lowest 1% FPS samples | 46 | 49 |
+| Capture off: lowest 0.1% FPS samples | 28 | 24 |
+| Capture on: average FPS | 55 | 70 |
+| Capture on: lowest 1% FPS samples | 41 | 55 |
+| Capture on: lowest 0.1% FPS samples | 24 | 36 |
+
+With rolling capture active, RustySteel recorded a 60.78-second H.264 clip at 1920×1080, 60 fps (16.56 Mbit/s total, 125.83 MB), verified with ffprobe. GG was confirmed capturing gameplay at High / 1080p60 / one minute, but its saved clip could not be verified. RustySteel's target was 20 Mbit/s; GG's actual codec/bitrate and visual quality were not verified. Microphone and other optional capture audio were disabled for testing.
+
+<details>
+<summary>Measurement method and limitations</summary>
+
+- Resource values are sample medians. RAM is summed **private resident memory** (MiB); committed memory is reported separately. CPU is a percentage of the entire 16-logical-CPU machine, not one core. Installed size counts logical file bytes under each product's program directory, excluding shared drivers/runtimes, user settings, caches and clips.
+- Product trees include background workers and UI children; Windows Audio (`audiodg`), DWM and the game are counted separately. During the no-capture game run, median Windows Audio CPU was 0.449% with GG and 0.327% with RustySteel; the app's CPU alone was higher with RustySteel in this condition.
+- Resource samples were taken about every 3 seconds: tray 60 seconds (two RustySteel measurement windows, one GG window; per-run medians, plus a separate 30-second RustySteel check); mixer 30 seconds each; game 135 seconds except GG capture (90 seconds). Capture resource windows therefore differ. Video Encode utilization was unavailable and is **not** reported as zero.
+- This is a first-pass comparison on one machine, not a guarantee of FPS improvement or equal recording quality. The runs were sequential, not randomized; performance variation is visible (RustySteel's capture-on run even exceeded its capture-off run). Repeat trials, matched output-quality tests, extended memory testing, controlled active-audio CPU and physical audio latency remain unverified for these versions.
+- GG also manages devices, lighting, mice, keyboards and headsets. This comparison is for people using Sonar and Moments.
+
+</details>
+
+<details>
+<summary>Historical measurements — older RustySteel versions</summary>
+
 Historical comparison (not a fresh measurement of the current releases): both programs measured on one PC (Ryzen 7 5700X3D, RX 7800 XT, Windows 11) with the same script, one right after the other, on 28 December 2026. Both ran with their window closed. Percentages are of one CPU core. Your numbers will differ.
 
 | | SteelSeries GG 126 | RustySteel 0.8 |
@@ -70,6 +117,8 @@ Historical comparison (not a fresh measurement of the current releases): both pr
 Recording was compared once, on 24 December 2026, in the lobby of VALORANT at 1080p60 with RustySteel 0.3: GG took 27.70% and 30.79% of a core and 1353.83 to 1359.25 MB, RustySteel 5.40% and 5.01% and 305.95 MB.
 
 GG does more than RustySteel (lights, mice, keyboards, headsets), so this is for people who only use Sonar and Moments.
+
+</details>
 
 ### Recent capture regression check (31 December 2026)
 
@@ -248,6 +297,53 @@ Mình thích **Sonar** và **Moments**, nhưng không thích phải chạy cả 
 
 ## Nhẹ cỡ nào
 
+**RustySteel 0.13.20 so với SteelSeries GG 126.0.0 — ngày 01/01/2027.** Đo lần lượt trên cùng một máy Windows 11 (Ryzen 7 5700X3D, Radeon RX 7800 XT, driver 26.12.1), mỗi lúc chỉ chạy một app. Cả hai dùng kênh âm thanh ảo Sonar, cùng loa và mic vật lý, không chạy phần mềm ghi hình khác.
+
+| Mức sử dụng tài nguyên | SteelSeries GG | RustySteel | Chênh lệch |
+|---|---:|---:|---:|
+| Dung lượng chương trình sau khi cài | 1.260,1 MiB | **38,4 MiB** | −97,0% |
+| Chạy ở khay hệ thống: RAM riêng đang dùng | 259,2 MiB (5 tiến trình) | **11,7 MiB (2 tiến trình)** | −95,5% |
+| Chạy ở khay hệ thống: bộ nhớ riêng đã cấp | 325,7 MiB | **14,8 MiB** | −95,5% |
+| Chạy ở khay hệ thống: CPU toàn máy | 0,065% | 0,065% | gần như bằng nhau |
+| Mở mixer: RAM riêng đang dùng | 651,2 MiB | **150,0 MiB** | −77,0% |
+| Mở mixer: bộ nhớ riêng đã cấp | 893,6 MiB | **247,7 MiB** | −72,3% |
+| Mở mixer: CPU | 1,71% | **0,60%** | −64,7% |
+| Trong game, tắt ghi hình: RAM riêng đang dùng | 254,1 MiB | **10,9 MiB** | −95,7% |
+| Trong game, tắt ghi hình: CPU | **0,065%** | 0,197% | +0,132 điểm phần trăm |
+| Trong game, bật ghi hình: RAM riêng đang dùng | 524,2 MiB | **208,0 MiB** | −60,3% |
+| Trong game, bật ghi hình: bộ nhớ riêng đã cấp | 1.276,0 MiB | **239,7 MiB** | −81,2% |
+| Trong game, bật ghi hình: CPU | 1,93% | **0,32%** | −83,4% |
+| Trong game, bật ghi hình: VRAM riêng | 298,9 MiB | **90,1 MiB** | −69,9% |
+
+### Đo hiệu năng trong game thật
+
+Chạy bài benchmark tích hợp trong Assassin's Creed Black Flag Resynced (v1.0.9, 138 giây) với cài đặt game giống nhau: 2560×1440 borderless, không giới hạn FPS, tắt VSync, Native AA, AMD FSR tạo khung hình 2×. FPS trung bình do game báo, bao gồm cả khung hình được tạo thêm. Các chỉ số low là trung bình số học của 1% hoặc 0,1% mẫu FPS thấp nhất trong báo cáo xuất ra từ game (làm tròn lên đến một mẫu nguyên), không phải phân vị frame-time chuẩn. **Mỗi app và mỗi chế độ ghi hình chạy một lượt.**
+
+| Chỉ số trong game | SteelSeries GG | RustySteel |
+|---|---:|---:|
+| Tắt ghi hình: FPS trung bình | 61 | 67 |
+| Tắt ghi hình: 1% mẫu FPS thấp nhất | 46 | 49 |
+| Tắt ghi hình: 0,1% mẫu FPS thấp nhất | 28 | 24 |
+| Bật ghi hình: FPS trung bình | 55 | 70 |
+| Bật ghi hình: 1% mẫu FPS thấp nhất | 41 | 55 |
+| Bật ghi hình: 0,1% mẫu FPS thấp nhất | 24 | 36 |
+
+Khi bật ghi hình cuốn chiếu, RustySteel lưu thành công clip dài 60,78 giây, H.264 1920×1080, 60 fps (tổng 16,56 Mbit/s, 125,83 MB), đã kiểm tra bằng ffprobe. GG được xác nhận đang ghi game ở mức High / 1080p60 / một phút, nhưng chưa xác minh được file clip đã lưu. RustySteel đặt mục tiêu 20 Mbit/s; chưa đo được codec, bitrate thực tế hay chất lượng hình ảnh của GG. Mic và các nguồn âm thanh ghi hình bổ sung đều đã tắt trong bài test.
+
+<details>
+<summary>Cách đo và giới hạn của kết quả</summary>
+
+- Các số liệu tài nguyên là trung vị của các mẫu đo. RAM là tổng bộ nhớ riêng đang nằm trong RAM vật lý (MiB); bộ nhớ riêng đã cấp được ghi riêng. CPU tính trên toàn máy 16 luồng, không phải một nhân. Dung lượng cài đặt chỉ tính độ dài file trong thư mục chương trình mỗi app, không tính driver/runtime dùng chung, cài đặt cá nhân, cache hay clip.
+- Tính cả tiến trình nền và tiến trình giao diện con; Windows Audio (`audiodg`), DWM và game được tính riêng. Khi chơi game không ghi, CPU trung vị của Windows Audio là 0,449% với GG và 0,327% với RustySteel; riêng CPU app ở chế độ này của RustySteel cao hơn.
+- Lấy mẫu khoảng 3 giây/lần: chạy khay hệ thống 60 giây (hai lượt RustySteel, một lượt GG; lấy trung vị từng lượt, thêm một lượt RustySteel 30 giây để tham khảo); mở mixer 30 giây mỗi app; trong game 135 giây, riêng GG bật ghi hình 90 giây. Do đó thời lượng lấy mẫu khi ghi của hai app chưa bằng nhau. Không đọc được chỉ số Video Encode, **không** coi là 0%.
+- Đây là kết quả bước đầu trên một máy, không phải lời đảm bảo tăng FPS hay chất lượng clip tương đương. Các lượt chạy nối tiếp, chưa đảo thứ tự ngẫu nhiên; kết quả có dao động (lượt RustySteel bật ghi hình thậm chí cao hơn lượt tắt). Chưa hoàn tất các lượt lặp, so sánh chất lượng video tương đương, kiểm tra RAM dài hạn, CPU khi phát tín hiệu âm thanh có kiểm soát và độ trễ âm thanh vật lý của hai phiên bản này.
+- Nói cho công bằng: GG còn quản lý thiết bị, đèn, chuột, bàn phím, tai nghe. Bảng này dành cho ai chủ yếu dùng Sonar và Moments.
+
+</details>
+
+<details>
+<summary>Số đo lịch sử — các bản RustySteel cũ</summary>
+
 Số đo tham khảo của các bản cũ, không phải kết quả của các bản mới nhất. Mình đo cả hai app trên cùng một máy (Ryzen 7 5700X3D, RX 7800 XT, Windows 11), cùng một script, đo liền nhau ngày 28/12/2026, app nào cũng đóng cửa sổ. Phần trăm tính trên một nhân CPU. Máy bạn sẽ ra số khác.
 
 | | SteelSeries GG 126 | RustySteel 0.8 |
@@ -261,6 +357,8 @@ Số đo tham khảo của các bản cũ, không phải kết quả của các 
 Phần quay video mình mới so được một lần, ngày 24/12/2026, ở sảnh VALORANT 1080p60, hồi RustySteel còn bản 0.3. GG ăn 27,70% và 30,79% một nhân, RAM 1353,83 tới 1359,25 MB. RustySteel ăn 5,40% và 5,01%, RAM 305,95 MB.
 
 Nói cho công bằng: GG còn lo đèn, chuột, bàn phím, tai nghe, những thứ RustySteel không làm. Bảng này dành cho ai chỉ dùng Sonar và Moments.
+
+</details>
 
 ### Kiểm tra hiệu năng ghi hình gần đây (31/12/2026)
 
