@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.20] - 2027-01-01
+
 ### Fixed
 - Automatic clip retention verifies the identity of each newly recorded automatic clip before moving it to the Recycle Bin. Clips from older versions without recorded identity, and files no longer matching the recorded identity, size or modification time, are kept; they can still be removed manually.
 - Screen capture pauses when an exclusion policy applies but the foreground process cannot be identified. A reused window handle is checked against its new process ID.
