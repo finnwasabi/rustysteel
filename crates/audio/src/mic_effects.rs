@@ -1,6 +1,7 @@
 //! The output thread never waits for a neural network block.
 use super::*;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::thread::JoinHandle;
 
 const FRAMES: usize = 4800;
 
@@ -35,10 +36,13 @@ struct Job {
     packets: Packets,
     /// The most that one packet made
     most: usize,
-    /// The recording that `input` was collected for, the frames of it from before that began, and what they made
+    /// The recording that `input` was collected for. Frames `old..end` of it came while it ran, and made `skip..cut` of
+    /// the output.
     take: usize,
     old: usize,
+    end: usize,
     skip: usize,
+    cut: usize,
 }
 
 impl Job {
@@ -52,13 +56,16 @@ impl Job {
         }
         self.output.clear();
         self.most = 0;
-        let (mut at, mut skip) = (0, None);
+        let (mut at, mut skip, mut cut) = (0, None, None);
         for &size in &self.packets.sizes[..self.packets.count] {
-            let end = at + size as usize;
-            let old = self.old.clamp(at, end);
-            for part in [at..old, old..end] {
+            let next = at + size as usize;
+            let (old, end) = (self.old.clamp(at, next), self.end.clamp(at, next));
+            for part in [at..old, old..end, end..next] {
                 if part.start == self.old && skip.is_none() {
                     skip = Some(self.output.len());
+                }
+                if part.start == self.end && cut.is_none() {
+                    cut = Some(self.output.len());
                 }
                 if !part.is_empty() {
                     let before = self.output.len();
@@ -66,33 +73,48 @@ impl Job {
                     self.most = self.most.max(self.output.len() - before);
                 }
             }
-            at = end;
+            at = next;
         }
         self.skip = skip.unwrap_or(self.output.len());
+        self.cut = cut.unwrap_or(self.output.len());
     }
 }
 
-struct Worker {
-    send: SyncSender<Box<Job>>,
+/// What the worker frees when it is no longer needed, so that the audio thread does not have to
+#[allow(dead_code, reason = "only dropped")]
+struct Rest {
+    buffers: [Vec<[f32; 1]>; 2],
+    output: Vec<f32>,
     ready: Receiver<Box<Job>>,
+}
+
+enum Work {
+    Job(Box<Job>),
+    End(#[allow(dead_code, reason = "only dropped")] Rest),
+}
+
+struct Worker {
+    send: SyncSender<Work>,
+    ready: Receiver<Box<Job>>,
+    thread: JoinHandle<()>,
 }
 
 impl Worker {
     fn start() -> Self {
-        let (send, jobs) = sync_channel::<Box<Job>>(1);
+        let (send, jobs) = sync_channel::<Work>(1);
         let (done, ready) = sync_channel(1);
-        named("microphone effects", move || {
+        let thread = named("microphone effects", move || {
             let mut task = 0;
             // SAFETY: the task index lives through the call. Priority is optional.
             let _priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
-            while let Ok(mut job) = jobs.recv() {
+            while let Ok(Work::Job(mut job)) = jobs.recv() {
                 job.process();
                 if done.send(job).is_err() {
                     break;
                 }
             }
         });
-        Self { send, ready }
+        Self { send, ready, thread }
     }
 }
 
@@ -100,13 +122,20 @@ impl Worker {
 pub(super) struct Effects {
     job: Option<Box<Job>>,
     worker: Option<Worker>,
+    /// A worker that was told to end. Kept so that its channel is not freed here.
+    #[allow(dead_code, reason = "only kept")]
+    ended: Option<(SyncSender<Work>, JoinHandle<()>)>,
     waiting: Vec<[f32; 1]>,
     plan: Option<Plan>,
     /// The packets in `waiting`
     packets: Packets,
-    /// The recording that `waiting` is collected for, and how many of its frames came before that began
+    /// The recording that `waiting` is collected for, how many of its frames came before that began, and where it
+    /// stopped
     take: usize,
     old: usize,
+    end: Option<usize>,
+    /// Frames with the worker, or waiting for it, that go on the tape
+    owed: usize,
     /// Fades over sound that did not fit into `waiting`
     splice: Splice,
     dropping: bool,
@@ -124,14 +153,19 @@ impl Effects {
                 most: 0,
                 take: 0,
                 old: 0,
+                end: 0,
                 skip: 0,
+                cut: 0,
             })),
             worker: None,
+            ended: None,
             waiting: Vec::new(),
             plan: None,
             packets: Packets::default(),
             take: 0,
             old: 0,
+            end: None,
+            owed: 0,
             splice: Splice::default(),
             dropping: false,
         };
@@ -146,6 +180,7 @@ impl Effects {
         job.input.reserve(FRAMES);
         job.output.reserve(FRAMES + 480);
         self.waiting.reserve(FRAMES);
+        self.ended = None;
         self.worker = Some(Worker::start());
     }
 
@@ -161,7 +196,9 @@ impl Effects {
         if self.job.is_none() {
             match self.worker.as_ref().unwrap().ready.try_recv() {
                 Ok(job) => {
-                    out.batch(&job.output, job.most, job.take, job.skip);
+                    out.batch(&job.output, job.most, job.take, job.skip..job.cut);
+                    self.owed -= job.end - job.old;
+                    out.shared.owed.store(self.owed, Release);
                     self.job = Some(job);
                 }
                 Err(TryRecvError::Empty) => {}
@@ -176,6 +213,16 @@ impl Effects {
                 if let Some(plan) = self.plan.take() {
                     job.chain.set(&plan);
                 }
+                if let Some(worker) = self.worker.take() {
+                    // The last job of the AI is back, and nothing waits. The worker frees its buffers and ends.
+                    let rest = Rest {
+                        buffers: [std::mem::take(&mut job.input), std::mem::take(&mut self.waiting)],
+                        output: std::mem::take(&mut job.output),
+                        ready: worker.ready,
+                    };
+                    _ = worker.send.try_send(Work::End(rest));
+                    self.ended = Some((worker.send, worker.thread));
+                }
                 self.splice.packet(mono, false, false);
                 self.dropping = false;
                 out.packet(&mut job.chain, mono);
@@ -187,7 +234,12 @@ impl Effects {
         }
         let take = out.shared.takes.load(Relaxed);
         if take != self.take {
-            (self.take, self.old) = (take, self.waiting.len());
+            // What waits belongs to no tape now.
+            self.owed -= self.end.unwrap_or(self.waiting.len()) - self.old;
+            (self.take, self.old, self.end) = (take, self.waiting.len(), None);
+        }
+        if self.end.is_none() && !out.shared.recording.load(Relaxed) {
+            self.end = Some(self.waiting.len());
         }
         let n = mono.len().min(FRAMES - self.waiting.len());
         // What does not fit is a gap, like a packet that Windows dropped.
@@ -203,6 +255,10 @@ impl Effects {
         self.waiting.extend_from_slice(&mono[..n]);
         if n > 0 {
             self.packets.add(n);
+            if self.end.is_none() {
+                self.owed += n;
+                out.shared.owed.store(self.owed, Release);
+            }
         }
         if self.job.is_some() {
             self.send()?;
@@ -216,12 +272,13 @@ impl Effects {
         std::mem::swap(&mut job.input, &mut self.waiting);
         self.waiting.clear();
         job.packets = std::mem::take(&mut self.packets);
+        job.end = self.end.take().unwrap_or(job.input.len());
         (job.take, job.old) = (self.take, std::mem::take(&mut self.old));
         self.worker
             .as_ref()
             .unwrap()
             .send
-            .try_send(job)
+            .try_send(Work::Job(job))
             .map_err(|_| AUDCLNT_E_DEVICE_INVALIDATED.into())
     }
 }
@@ -265,23 +322,75 @@ mod tests {
 
     /// The worker, run by the test. It works at once, but gives the job back only when told to.
     struct Hand {
-        jobs: Receiver<Box<Job>>,
+        jobs: Receiver<Work>,
         done: SyncSender<Box<Job>>,
         busy: Option<Box<Job>>,
         copy: bool,
+        /// Workers that were replaced before they looked at their end
+        old: Vec<Receiver<Work>>,
+        /// Workers that were told to end, and the bytes of the buffers they got to free
+        ends: usize,
+        freed: usize,
     }
 
     impl Hand {
+        fn new(copy: bool) -> (Self, Worker) {
+            let (send, jobs) = sync_channel(1);
+            let (done, ready) = sync_channel(1);
+            let hand = Self {
+                jobs,
+                done,
+                busy: None,
+                copy,
+                old: vec![],
+                ends: 0,
+                freed: 0,
+            };
+            (hand, Worker { send, ready, thread: std::thread::spawn(|| ()) })
+        }
+
+        /// A new worker. The last one may not have looked at its end yet.
+        fn worker(&mut self) -> Worker {
+            let (hand, worker) = Self::new(self.copy);
+            self.old.push(std::mem::replace(&mut self.jobs, hand.jobs));
+            self.done = hand.done;
+            worker
+        }
+
         fn pick(&mut self) -> bool {
-            let Ok(mut job) = self.jobs.try_recv() else { return false };
-            assert!(self.busy.is_none(), "two jobs at once");
-            if self.copy {
-                copy(&mut job);
-            } else {
-                job.process();
+            match self.jobs.try_recv() {
+                Ok(Work::Job(mut job)) => {
+                    assert!(self.busy.is_none(), "two jobs at once");
+                    if self.copy {
+                        copy(&mut job);
+                    } else {
+                        job.process();
+                    }
+                    self.busy = Some(job);
+                    true
+                }
+                Ok(Work::End(rest)) => {
+                    self.end(rest);
+                    false
+                }
+                Err(_) => false,
             }
-            self.busy = Some(job);
-            true
+        }
+
+        /// The old workers end now.
+        fn pick_old(&mut self) {
+            for old in std::mem::take(&mut self.old) {
+                while let Ok(work) = old.try_recv() {
+                    let Work::End(rest) = work else { panic!("a job for a worker that was replaced") };
+                    self.end(rest);
+                }
+            }
+        }
+
+        fn end(&mut self, rest: Rest) {
+            self.ends += 1;
+            let [input, waiting] = &rest.buffers;
+            self.freed += (input.capacity() + waiting.capacity() + rest.output.capacity()) * 4;
         }
 
         fn give(&mut self) {
@@ -294,15 +403,8 @@ mod tests {
     fn effects(plan: &Plan, copy: bool) -> (Effects, Hand) {
         let mut fx = Effects::new(plan);
         assert!(fx.worker.is_none());
-        let (send, jobs) = sync_channel(1);
-        let (done, ready) = sync_channel(1);
-        fx.worker = Some(Worker { send, ready });
-        let hand = Hand {
-            jobs,
-            done,
-            busy: None,
-            copy,
-        };
+        let (hand, worker) = Hand::new(copy);
+        fx.worker = Some(worker);
         (fx, hand)
     }
 
@@ -331,36 +433,32 @@ mod tests {
     }
 
     // Release measurements for Noisy room with Deep voice. In each second use
-    // 98 median blocks, one p99 and one worst block. The last shared read is
-    // 2.5 ms before the write. No real clock or audio device is involved.
+    // 98 median blocks, one p99 and one worst block. The shared mixer takes
+    // 10 ms and is written on wake too, so the 10 ms row holds for it. No real
+    // clock or audio device is involved.
     #[test]
     fn ai_blocks_do_not_hold_up_the_last_write() {
         for period in [3000, 5000, 10000] {
-            for shared in [false, true] {
-                if shared && period != 10000 {
-                    continue;
-                }
-                // In halves of the measured load
-                for load in [2, 3, 4, 8] {
-                    let dry = simulate(period, shared, load);
-                    println!("{period} us, shared {shared}, load {}: dry {dry}", load as f32 / 2.0);
-                    if load == 2 {
-                        assert_eq!(dry, 0);
-                    }
+            // In halves of the measured load
+            for load in [2, 3, 4, 8] {
+                let dry = simulate(period, load);
+                println!("{period} us, load {}: dry {dry}", load as f32 / 2.0);
+                if load == 2 {
+                    assert_eq!(dry, 0);
                 }
             }
         }
     }
 
-    fn simulate(period: usize, shared: bool, load: usize) -> u32 {
+    fn simulate(period: usize, load: usize) -> u32 {
         let state = Shared::default();
         let mut out = out(&state, "");
         let mut health = Health::default();
         let mut fx = Effects::new(&voice_plan(0.0));
         assert!(fx.worker.is_none());
-        let (send, jobs) = sync_channel(1);
-        let (done, ready) = sync_channel(1);
-        fx.worker = Some(Worker { send, ready });
+        let (hand, worker) = Hand::new(true);
+        fx.worker = Some(worker);
+        let (jobs, done) = (hand.jobs, hand.done);
         let mut plan = voice_plan(0.0);
         plan.settings.clean = Some(0.004);
         fx.set(&plan);
@@ -368,43 +466,39 @@ mod tests {
         let (mut next, mut finished, mut blocks, mut received, mut overruns) = (7000, 0, 0, 0, 0);
         let mut piece = [0.; 480];
         let mut packet = [[0.1]; 480];
-        for wake in (0..2_000_000).step_by(period) {
-            let reads = if shared { &[0, 5500, 7500][..] } else { &[0][..] };
-            for offset in reads {
-                let now = wake + offset;
-                out.new = 0;
-                if now >= finished {
-                    if let Some(job) = busy.take() {
-                        done.send(job).unwrap();
-                    }
+        for now in (0..2_000_000).step_by(period) {
+            out.new = 0;
+            if now >= finished {
+                if let Some(job) = busy.take() {
+                    done.send(job).unwrap();
                 }
-                let input: &mut [[f32; 1]] = if now >= next {
-                    next += 10000;
-                    &mut packet
-                } else {
-                    &mut []
-                };
-                fx.feed(input, &mut health, &mut out).unwrap();
-                if blocks == 0 {
-                    assert_eq!(out.new, 0, "the wire processed the first packet itself");
+            }
+            let input: &mut [[f32; 1]] = if now >= next {
+                next += 10000;
+                &mut packet
+            } else {
+                &mut []
+            };
+            fx.feed(input, &mut health, &mut out).unwrap();
+            if blocks == 0 {
+                assert_eq!(out.new, 0, "the wire processed the first packet itself");
+            }
+            received += out.new;
+            if let Ok(Work::Job(mut job)) = jobs.try_recv() {
+                assert!(busy.is_none());
+                copy(&mut job);
+                finished = now;
+                for _ in job.input.as_chunks::<480>().0 {
+                    let cost = match blocks % 100 {
+                        40 => 2654,
+                        80 => 4274,
+                        _ => 1236,
+                    };
+                    finished += load * cost / 2;
+                    blocks += 1;
                 }
-                received += out.new;
-                if let Ok(mut job) = jobs.try_recv() {
-                    assert!(busy.is_none());
-                    copy(&mut job);
-                    finished = now;
-                    for _ in job.input.as_chunks::<480>().0 {
-                        let cost = match blocks % 100 {
-                            40 => 2654,
-                            80 => 4274,
-                            _ => 1236,
-                        };
-                        finished += load * cost / 2;
-                        blocks += 1;
-                    }
-                    overruns += usize::from(finished > wake + period);
-                    busy = Some(job);
-                }
+                overruns += usize::from(finished > now + period);
+                busy = Some(job);
             }
             out.line.take(&mut piece[..period * 48 / 1000], out.new);
         }
@@ -412,7 +506,7 @@ mod tests {
         // few packets may still be in flight when the virtual clock stops.
         assert!(blocks >= 198 && received >= 197 * 480);
         assert_eq!(health.truncated_frames, 0);
-        if shared || period == 3000 {
+        if period == 3000 {
             assert!(overruns > 0);
         }
         out.line.dry
@@ -440,11 +534,13 @@ mod tests {
         let mut reference = Chain::new(&plain);
         let mut expected = vec![];
         let mut fx = Effects::new(&plain);
-        let (send, jobs) = sync_channel(1);
-        let (done, ready) = sync_channel(1);
-        fx.worker = Some(Worker { send, ready });
+        let (hand, worker) = Hand::new(true);
+        let mut worker = Some(worker);
+        let (jobs, done) = (hand.jobs, hand.done);
         for i in 0..9 {
             if i == 1 || i == 5 {
+                // In place of the worker that switching AI on starts
+                fx.worker = fx.worker.take().or(worker.take());
                 let plan = if i == 1 { &ai } else { &plain };
                 reference.set(plan);
                 fx.set(plan);
@@ -452,7 +548,7 @@ mod tests {
             let mut input: [[f32; 1]; 480] = std::array::from_fn(|j| [((i * 480 + j) as f32 * 0.03).sin() * 0.25]);
             reference.process(&input, |x| expected.extend_from_slice(x.as_flattened()));
             fx.feed(&mut input, &mut health, &mut out).unwrap();
-            if let Ok(mut job) = jobs.try_recv() {
+            if let Ok(Work::Job(mut job)) = jobs.try_recv() {
                 assert!((1..=6).contains(&i));
                 job.process();
                 done.send(job).unwrap();
@@ -676,8 +772,11 @@ mod tests {
 
     struct Both {
         tapes: [Vec<f32>; 2],
-        /// A recording was stopped while sound for it was still with the worker.
-        lost: bool,
+        /// Recordings that were stopped while sound for them was still with the worker
+        lost: u32,
+        /// What the worker still owed the tape at the end, and how often it ended
+        owed: usize,
+        ends: usize,
         passed: [usize; 2],
         gaps: u64,
         discontinuities: u64,
@@ -695,7 +794,7 @@ mod tests {
         let (mut fx, mut hand) = effects(&plain, false);
         let mut chain = Chain::new(&plain);
         let (mut made, mut passed, mut piece) = (0, [0; 2], [0.0; 480]);
-        let (mut gaps, mut dropping, mut needless, mut lost) = (0, false, 0, false);
+        let (mut gaps, mut dropping, mut needless, mut lost) = (0, false, 0, 0);
         for step in steps {
             out.new = 0;
             sync.new = 0;
@@ -723,10 +822,9 @@ mod tests {
                 Step::Record(one_input, frames) => {
                     begin(&a, one_input, frames);
                     begin(&b, one_input, frames);
-                    lost = false;
                 }
                 Step::Stop => {
-                    lost |= fx.job.is_none() || !fx.waiting.is_empty();
+                    lost += u32::from(fx.job.is_none() || !fx.waiting.is_empty());
                     a.recording.store(false, Relaxed);
                     b.recording.store(false, Relaxed);
                 }
@@ -734,6 +832,9 @@ mod tests {
                     // Settings that change while packets wait are used for those too, a little early.
                     if fx.waiting.is_empty() {
                         let plan = if on { &ai } else { &plain };
+                        if on && fx.worker.is_none() {
+                            fx.worker = Some(hand.worker());
+                        }
                         fx.set(plan);
                         chain.set(plan);
                     }
@@ -755,10 +856,13 @@ mod tests {
                 break;
             }
         }
+        hand.pick_old();
         let tapes = [lock(&a.tape).samples.clone(), lock(&b.tape).samples.clone()];
         Both {
             tapes,
             lost,
+            owed: a.owed.load(Relaxed),
+            ends: hand.ends,
             passed,
             gaps,
             discontinuities: health.discontinuities,
@@ -767,14 +871,9 @@ mod tests {
         }
     }
 
-    /// The tape of the worker is that of the audio thread, or the start of it when sound was on its way at the end.
+    /// The tape of the worker is that of the audio thread, and it has all of it.
     fn same_tape(r: &Both) -> bool {
-        let [worker, sync] = &r.tapes;
-        if r.lost {
-            sync.starts_with(worker)
-        } else {
-            worker == sync
-        }
+        r.tapes[0] == r.tapes[1] && r.owed == 0
     }
 
     #[test]
@@ -860,11 +959,177 @@ mod tests {
             let steps: Vec<Step> = warm.iter().chain(order.iter()).copied().collect();
             let r = both(&steps);
             let [worker, sync] = &r.tapes;
-            println!("order {i}: {} frames on tape, {} on the audio thread", worker.len(), sync.len());
-            assert!(!r.lost && !sync.is_empty(), "order {i}");
+            println!("order {i}: {} frames on tape, {} on the audio thread, worker ended {} times", worker.len(), sync.len(), r.ends);
+            assert!(r.lost == 0 && !sync.is_empty(), "order {i}");
             assert!(same_tape(&r), "order {i}: {} frames instead of {}", worker.len(), sync.len());
             assert_eq!(r.passed[0], r.passed[1], "order {i}");
             assert_eq!((r.gaps, r.discontinuities, r.needless, r.dropped), (0, 0, 0, 0), "order {i}");
         }
+    }
+
+    #[test]
+    fn stop_keeps_the_sound_that_was_already_captured() {
+        use Step::*;
+        let p = Packet(480);
+        let warm = [Ai(true), p, Back, Poll, p, Back, Poll];
+        let orders: [&[Step]; 5] = [
+            // At a batch boundary: the first packet is back, the second with the worker
+            &[Record(false, 48_000), p, p, Back, Poll, Stop, Back, Poll, p, Back, Poll],
+            // One packet with the worker, one waiting
+            &[Record(false, 48_000), p, p, Stop, Back, Poll, Back, Poll, p, Back, Poll],
+            // In the middle of a batch: more comes after the stop, into the same batch
+            &[Record(false, 48_000), p, p, Stop, p, p, Back, Poll, Back, Poll],
+            // A new recording begins while the end of the old one is on its way.
+            &[Record(false, 48_000), p, p, Stop, Record(false, 48_000), p, Back, Poll, Back, Poll, p, Back, Poll],
+            // The tape is full in the end that comes late.
+            &[Record(false, 700), p, p, Stop, Back, Poll, Back, Poll],
+        ];
+        let mut wrong = vec![];
+        for (i, order) in orders.iter().enumerate() {
+            let steps: Vec<Step> = warm.iter().chain(order.iter()).copied().collect();
+            let r = both(&steps);
+            let [worker, sync] = &r.tapes;
+            println!(
+                "stop {i}: {} frames on tape, {} on the audio thread, {} and {} passed, {} owed",
+                worker.len(),
+                sync.len(),
+                r.passed[0],
+                r.passed[1],
+                r.owed
+            );
+            assert!(r.lost > 0 && !sync.is_empty(), "order {i}");
+            if !same_tape(&r) || r.passed[0] != r.passed[1] {
+                wrong.push(i);
+            }
+        }
+        assert!(wrong.is_empty(), "orders {wrong:?}");
+    }
+
+    #[test]
+    fn the_worker_ends_when_ai_is_off_and_comes_back() {
+        let state = Shared::default();
+        begin(&state, false, 1 << 16);
+        let mut out = out(&state, "");
+        let mut health = Health::default();
+        let (plain, ai) = plans();
+        let (mut fx, mut hand) = effects(&plain, true);
+        fx.worker = None;
+        let mut made = 0;
+        for cycle in 0..5usize {
+            assert!(fx.worker.is_none());
+            // The buffers of a real start, and then the worker of the test. The last one has not looked at its end yet.
+            fx.start();
+            fx.worker = Some(hand.worker());
+            fx.set(&ai);
+            assert_eq!(hand.ends, cycle.saturating_sub(1));
+            for _ in 0..4 {
+                let mut mono: Vec<[f32; 1]> = (made..made + 480).map(|k| [wave(k)]).collect();
+                made += 480;
+                assert!(fast(&mut fx, &mut hand, &mut mono, &mut health, &mut out));
+            }
+            hand.pick_old();
+            assert_eq!(hand.ends, cycle);
+            fx.set(&plain);
+            for packet in 0.. {
+                assert!(packet < 50, "cycle {cycle}: the worker stays");
+                feed_wave(&mut fx, &mut made, 480, &mut health, &mut out);
+                if fx.worker.is_none() {
+                    break;
+                }
+                assert!(hand.pick(), "cycle {cycle}: the worker stays with nothing to do");
+                hand.give();
+                fx.feed(&mut [], &mut health, &mut out).unwrap();
+            }
+            let job = fx.job.as_ref().unwrap();
+            let kept = job.input.capacity() + job.output.capacity() + fx.waiting.capacity();
+            println!("cycle {cycle}: {} bytes kept, {} freed by the workers so far", kept * 4, hand.freed);
+            assert_eq!(kept, 0);
+        }
+        hand.pick();
+        assert_eq!((hand.ends, hand.freed), (5, 5 * 59_520));
+        let kept: Vec<usize> = (0..made).collect();
+        check_order(&lock(&state.tape).samples, &kept);
+    }
+
+    /// Waits for the worker to give back what it has.
+    fn home(fx: &mut Effects, health: &mut Health, out: &mut Out<'_>) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while fx.job.is_none() || !fx.waiting.is_empty() {
+            assert!(Instant::now() < until, "the worker does not answer");
+            std::thread::sleep(Duration::from_millis(1));
+            fx.feed(&mut [], health, out).unwrap();
+        }
+    }
+
+    #[test]
+    fn ai_on_again_while_the_worker_ends() {
+        let (a, b) = (Shared::default(), Shared::default());
+        begin(&a, false, 1 << 20);
+        begin(&b, false, 1 << 20);
+        let (mut out, mut sync) = (out(&a, ""), out(&b, ""));
+        let mut health = Health::default();
+        let (plain, ai) = plans();
+        let mut fx = Effects::new(&plain);
+        let mut chain = Chain::new(&plain);
+        let (mut made, mut ended, mut alive) = (0, vec![], 0);
+        for cycle in 0..5usize {
+            if let Some((_, thread)) = fx.ended.take() {
+                alive += usize::from(!thread.is_finished());
+                ended.push(thread);
+            }
+            fx.set(&ai);
+            chain.set(&ai);
+            assert!(fx.worker.is_some());
+            for _ in 0..3 {
+                let mono = feed_wave(&mut fx, &mut made, 480, &mut health, &mut out);
+                sync.packet(&mut chain, &mono);
+                home(&mut fx, &mut health, &mut out);
+            }
+            fx.set(&plain);
+            chain.set(&plain);
+            for packet in 0.. {
+                if fx.worker.is_none() {
+                    break;
+                }
+                assert!(packet < 50, "cycle {cycle}: the worker stays");
+                let mono = feed_wave(&mut fx, &mut made, 480, &mut health, &mut out);
+                sync.packet(&mut chain, &mono);
+                home(&mut fx, &mut health, &mut out);
+            }
+            println!("cycle {cycle}: the worker was told to end");
+        }
+        ended.extend(fx.ended.take().map(|(_, thread)| thread));
+        let until = Instant::now() + Duration::from_secs(5);
+        while ended.iter().any(|t| !t.is_finished()) {
+            assert!(Instant::now() < until, "a worker does not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("{} workers ended, {alive} of them still ran when AI came back", ended.len());
+        assert_eq!(ended.len(), 5);
+        assert_eq!(lock(&a.tape).samples, lock(&b.tape).samples);
+        assert_eq!(a.owed.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn play_waits_a_little_for_the_end_of_the_recording() {
+        let s = Arc::new(Shared::default());
+        let t = Instant::now();
+        s.settle();
+        assert!(t.elapsed() < Duration::from_millis(50));
+        s.owed.store(480, Relaxed);
+        let t = Instant::now();
+        s.settle();
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(250) && waited < Duration::from_secs(2), "{waited:?}");
+        let other = s.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            other.owed.store(0, Release);
+        });
+        let t = Instant::now();
+        s.settle();
+        println!("gave up after {waited:?}, got the end after {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_millis(200));
+        worker.join().unwrap();
     }
 }

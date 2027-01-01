@@ -16,7 +16,10 @@ use rustysteel_dsp::{
 };
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU32, AtomicUsize,
+            Ordering::{Acquire, Relaxed, Release},
+        },
         Arc, Mutex,
     },
     thread::JoinHandle,
@@ -168,6 +171,8 @@ struct Shared {
     recording: AtomicBool,
     /// Goes up with every recording that begins, under the lock of `tape`
     takes: AtomicUsize,
+    /// Frames for the tape that the effects worker still has. They come within a few milliseconds.
+    owed: AtomicUsize,
     /// Odd while playing. The generation prevents an old playback from stopping a newer one.
     play_token: AtomicUsize,
     /// The test recording. Only ever in memory.
@@ -200,6 +205,14 @@ impl Shared {
         self.taped.store(0, Relaxed);
         self.cut_off.store(0, Relaxed);
         self.recording.store(true, Relaxed);
+    }
+
+    /// Waits until the tape has what the effects worker still had of it, but not long. Not for the audio thread.
+    fn settle(&self) {
+        let until = Instant::now() + Duration::from_millis(250);
+        while self.owed.load(Acquire) > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -289,6 +302,7 @@ impl Mic {
                 self.record_test(false);
             }
             Test::Playing => {
+                s.settle();
                 self.play_sample(lock(&s.tape).samples.clone());
             }
         }
@@ -323,6 +337,7 @@ impl Mic {
 
     /// Hand the tuning recording over to the review. It is never written to disk.
     pub fn take_tuning_tape(&self) -> std::io::Result<(String, Vec<f32>)> {
+        self.shared.settle();
         let tape = std::mem::take(&mut *lock(&self.shared.tape));
         self.shared.taped.store(0, Relaxed);
         if tape.changed {
@@ -867,10 +882,10 @@ impl Out<'_> {
     }
 
     /// Sound that the effects worker made from several packets at once. The queues wait as if it had come one packet at a
-    /// time, `most` being the most that one packet made. Only what came from sound recorded for recording `take`, from
-    /// `skip` on, goes on its tape.
-    fn batch(&mut self, x: &[f32], most: usize, take: usize, skip: usize) {
-        if let Some(new) = x.get(skip..).filter(|new| !new.is_empty()) {
+    /// time, `most` being the most that one packet made. Only `taped`, what came from sound captured while recording
+    /// `take` ran, goes on its tape, also when it has stopped since.
+    fn batch(&mut self, x: &[f32], most: usize, take: usize, taped: std::ops::Range<usize>) {
+        if let Some(new) = x.get(taped).filter(|new| !new.is_empty()) {
             self.tape(new, Some(take));
         }
         for x in x.chunks(most.max(1)) {
@@ -903,9 +918,11 @@ impl Out<'_> {
         }
     }
 
+    /// Sound of recording `take` came in while it ran, so it counts even when the recording has stopped since.
     fn tape(&self, x: &[f32], take: Option<usize>) {
-        if self.shared.recording.load(Relaxed) {
-            // Only starting a new recording holds this lock, and that throws the old sound away anyway.
+        if take.is_some() || self.shared.recording.load(Relaxed) {
+            // Only starting a new recording holds this lock, and that throws the old sound away anyway. The others wait
+            // for `owed` first.
             if let Ok(mut tape) = self.shared.tape.try_lock() {
                 // The number changes only under this lock.
                 if take.is_some_and(|take| take != self.shared.takes.load(Relaxed)) {
@@ -1052,6 +1069,8 @@ fn echo_reference(shared: &Shared, result: Result<()>) {
 fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let mut health = Health::default();
     let result = run_session(shared, setup, &mut health);
+    // What the worker had went with the session.
+    shared.owed.store(0, Release);
     log!("microphone session: {health:?}");
     result
 }
