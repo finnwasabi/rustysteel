@@ -980,13 +980,57 @@ impl Drop for Nap {
     }
 }
 
-/// Frames of time, at most, until the device runs dry. It takes `period` frames at each pass, which wakes the thread, and its
-/// padding only falls then: it runs dry at the first pass that finds less than a period, not before. `first` is the padding
-/// at the first look, and when the thread woke. Nothing left means it ran dry already, or the thread woke that late.
-fn left(queued: usize, first: (usize, Instant), period: usize, now: Instant) -> usize {
-    let gone = (now.saturating_duration_since(first.1).as_secs_f64() * RATE as f64) as usize;
-    let passes = |queued: usize| if queued == 0 { 0 } else { (queued / period + 1) * period };
-    passes(queued).min(passes(first.0).saturating_sub(gone))
+/// When the device runs dry. It takes a period at each pass, which wakes the thread, and its padding only falls then: it runs
+/// dry at the first pass that finds less than a period, not before. The period is how far the padding falls between two looks,
+/// because Windows may change it while the stream runs, when another program asks for a shorter one. Then the period that it
+/// tells is wrong. The smaller of the last two falls counts, in case the thread slept through a pass, unless a fall came too
+/// quickly to hold two passes.
+struct Passes {
+    level: usize,
+    falls: [usize; 2],
+    /// Not after the last pass
+    last: Instant,
+    looked: Instant,
+}
+
+impl Passes {
+    /// `period` is what Windows tells, until the padding has fallen once.
+    fn new(period: usize, now: Instant) -> Self {
+        Self {
+            level: 0,
+            falls: [period; 2],
+            last: now,
+            looked: now,
+        }
+    }
+
+    /// The padding at a look, at `now`. A pass since the last look came after that look, and the pass sets off the wake.
+    fn saw(&mut self, queued: usize, woke: Instant, now: Instant) {
+        if queued < self.level {
+            let fall = self.level - queued;
+            // Two passes in it would take at least half of it in time.
+            let one = now.saturating_duration_since(self.looked).as_secs_f64() * 2.0 * (RATE as f64) < fall as f64;
+            self.falls = if one { [fall; 2] } else { [self.falls[1], fall] };
+            self.last = self.looked.max(woke);
+        }
+        self.level = queued;
+        self.looked = now;
+    }
+
+    /// The padding after a write
+    fn wrote(&mut self, queued: usize) {
+        self.level = queued;
+    }
+
+    /// Frames of time, at most, until the device runs dry. Nothing queued means it ran dry already, or the thread woke that late.
+    fn left(&self, queued: usize, now: Instant) -> usize {
+        if queued == 0 {
+            return 0;
+        }
+        let period = self.falls[0].min(self.falls[1]).max(1);
+        let gone = (now.saturating_duration_since(self.last).as_secs_f64() * RATE as f64) as usize;
+        ((queued / period + 1) * period).saturating_sub(gone)
+    }
 }
 
 /// Real time priority for the current thread.
@@ -1125,6 +1169,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
     };
     // In frames. The period is in 100 ns.
     let period = (period as u64 * RATE as u64 / 10_000_000).max(1) as usize;
+    let mut passes = Passes::new(period, Instant::now());
     let mut lead = Lead::new(size as usize, Instant::now());
     let mut mix = vec![[0f32; 2]; size as usize];
     let mut limiter = Limiter::default();
@@ -1141,6 +1186,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
         }
     };
     begin(lead.now)?;
+    passes.wrote(lead.now);
     let result = (|| {
         let (mut underruns, mut cuts, mut rounds, mut last) = (0, 0, 0u32, 0f32);
         while !stop.load(Relaxed) {
@@ -1165,17 +1211,17 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             }
             let loose = rounds <= LOOSE;
             rounds = rounds.saturating_add(1);
-            let mut first = None;
             let queued = loop {
                 for i in &mut inputs {
                     i.read(&shared.peaks[i.index])?;
                 }
+                let now = Instant::now();
                 // SAFETY: the client is running.
                 let queued = unsafe { out.GetCurrentPadding()? } as usize;
+                passes.saw(queued, woke, now);
                 let free = lead.now.saturating_sub(queued);
-                let first = *first.get_or_insert((queued, woke));
                 // A packet and our wake can land at the same moment, so a packet is sometimes just late.
-                if left(queued, first, period, Instant::now()) <= SPARE || !inputs.iter().any(|i| i.source.short(free)) {
+                if passes.left(queued, now) <= SPARE || !inputs.iter().any(|i| i.source.short(free)) {
                     break queued;
                 }
                 let since = Instant::now();
@@ -1213,6 +1259,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 std::slice::from_raw_parts_mut(b as *mut [f32; 2], free).copy_from_slice(mix);
                 speaker.ReleaseBuffer(free as u32, 0)?;
             }
+            passes.wrote(queued + free);
             let sum = |f: fn(&Source) -> u32| inputs.iter().map(|i| f(&i.source)).sum::<u32>();
             let (u, c) = (sum(|s| s.underruns), sum(|s| s.cuts));
             shared.underruns.fetch_add((missed || u > underruns) as u32, Relaxed);
@@ -1240,6 +1287,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 }
                 lead.rest(Instant::now());
                 begin(lead.now)?;
+                passes.wrote(lead.now);
                 rounds = 0;
             }
         }
@@ -1432,13 +1480,18 @@ mod tests {
         sum: f64,
         count: usize,
         rounds: u32,
+        switch: Option<(f64, f64, Vec<usize>)>,
     }
 
     impl Pass {
         fn run_to(&mut self, t: f64) {
             while self.next <= t {
-                let p = self.period[self.pass % self.period.len()];
                 let now = self.next;
+                let period = match &self.switch {
+                    Some((from, until, other)) if (*from..*until).contains(&now) => other,
+                    _ => &self.period,
+                };
+                let p = period[self.pass % period.len()];
                 self.pass += 1;
                 self.next += p as f64 / RATE as f64;
                 self.signaled = true;
@@ -1483,6 +1536,10 @@ mod tests {
         cost: f64,
         /// Every ten seconds one packet comes this many seconds late
         lag: f64,
+        /// The period that Windows tells, when it is not the real one
+        reported: Option<usize>,
+        /// From `.0` to `.1` seconds the device takes periods of `.2` instead, because another program asked for them
+        switch: Option<(f64, f64, Vec<usize>)>,
         seconds: f64,
     }
 
@@ -1500,6 +1557,8 @@ mod tests {
             stall,
             cost,
             lag,
+            reported,
+            ref switch,
             seconds,
         } = *c;
         let seed = 7;
@@ -1523,6 +1582,7 @@ mod tests {
             sum: 0.0,
             count: 0,
             rounds: 0,
+            switch: switch.clone(),
         };
         // Packets: when made and when delivered, first frame, size
         let mut packets = std::collections::VecDeque::<(f64, f64, usize, usize)>::new();
@@ -1530,8 +1590,7 @@ mod tests {
         let (mut newest, mut t, mut index, mut naps, mut heard_late) = (0.0f64, 0.0f64, 0usize, 0u64, 0u32);
         let mut lag_at = 10.0;
         let mut buf = vec![[0f32; 2]; 1056];
-        // What Windows tells as the period of the device
-        let pass = period.iter().sum::<usize>() / period.len();
+        let mut passes = Passes::new(reported.unwrap_or(period.iter().sum::<usize>() / period.len()), at(0.0));
         let tone = |k: usize| (std::f64::consts::TAU * HZ * k as f64 / rate).sin() as f32 * 0.5;
         loop {
             let mut wake = t;
@@ -1552,7 +1611,6 @@ mod tests {
             }
             let loose = dev.rounds <= LOOSE;
             dev.rounds = dev.rounds.saturating_add(1);
-            let mut first = None;
             let queued = loop {
                 while made_at <= t + 1.0 {
                     let n = sizes[size_at % sizes.len()];
@@ -1587,9 +1645,9 @@ mod tests {
                 }
                 dev.run_to(t);
                 let queued = dev.fifo.len();
+                passes.saw(queued, at(woke), at(t));
                 let free = lead.now.saturating_sub(queued);
-                let first = *first.get_or_insert((queued, at(woke)));
-                if left(queued, first, pass, at(t)) <= SPARE || !source.short(free) {
+                if passes.left(queued, at(t)) <= SPARE || !source.short(free) {
                     break queued;
                 }
                 // The nap: until the next packet, or about a millisecond.
@@ -1613,6 +1671,7 @@ mod tests {
             for (j, v) in out.iter().enumerate() {
                 dev.fifo.push_back((*v, (k + j).saturating_sub(free)));
             }
+            passes.wrote(dev.fifo.len());
         }
         let mut heard = dev.heard;
         heard.underruns = source.underruns;
@@ -1713,6 +1772,51 @@ mod tests {
                 let h = simulate(&case);
                 let what = format!("period {period:?}, drift {drift}: {h:?}");
                 assert_eq!(h.dry, 0, "{what}");
+                assert!(h.underruns <= gaps && h.mean / 48.0 < delay, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_period_other_than_the_one_windows_tells_is_found_in_the_padding() {
+        // Another program may have asked for a shorter period, or Windows tells one that is too short: what the padding shows
+        // counts, so it is as if Windows told the real one.
+        for (real, told) in [(128, 480), (144, 480), (160, 480), (480, 128), (480, 160)] {
+            for lag in [0.005, 0.008, 0.012] {
+                let case = |reported| Case {
+                    sizes: vec![480],
+                    period: vec![real],
+                    reported: Some(reported),
+                    lag,
+                    seconds: 120.0,
+                    ..Case::default()
+                };
+                let (h, right) = (simulate(&case(told)), simulate(&case(real)));
+                let what = format!("period {real}, told {told}, {} ms late: {h:?}, told right: {right:?}", lag * 1000.0);
+                assert_eq!(h.dry, 0, "{what}");
+                assert!(h.underruns == right.underruns && (h.mean - right.mean).abs() < 1.0, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_period_that_changes_while_sound_plays() {
+        // Another program asks for a shorter period from 5 to 60 s, or the period is longer for that time.
+        for (real, other) in [(480, 128), (480, 144), (480, 160), (128, 480), (160, 480)] {
+            for lag in [0.0, 0.005, 0.012] {
+                let case = Case {
+                    sizes: vec![480],
+                    period: vec![real],
+                    reported: Some(real),
+                    switch: Some((5.0, 60.0, vec![other])),
+                    lag,
+                    seconds: 120.0,
+                    ..Case::default()
+                };
+                let h = simulate(&case);
+                let what = format!("period {real}, {other} for a while, {} ms late: {h:?}", lag * 1000.0);
+                assert_eq!(h.dry, 0, "{what}");
+                let (gaps, delay) = if lag > 0.005 { (4, 36.0) } else { (2, 32.5) };
                 assert!(h.underruns <= gaps && h.mean / 48.0 < delay, "{what}");
             }
         }
