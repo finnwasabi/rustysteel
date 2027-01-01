@@ -3,7 +3,7 @@ import { currentLanguage, t as tr } from './i18n.js';
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
 import { choose, fail, invoke, make, menu, popover, redraw, segments, shutPopup, slider, square, text, toast, unseen } from './ui.js';
-import { address, clock, details, discard, edit, fill, found, lost, megabytes, reach, restore, retitle, reveal, settle, star, want, wanted } from './moments.js';
+import { address, clock, details, discard, edit, fill, found, lost, megabytes, reach, refuse, restore, retitle, reveal, settle, stale, star, want, wanted } from './moments.js';
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, lettering, saveTrim, share, siteName } from './share.js';
 
@@ -27,6 +27,8 @@ function drag(e, move, done) {
 }
 
 export async function play(c) {
+  // The file of an older look may be another recording now.
+  if (refuse(c)) return;
   document.getElementById('viewer')?.leave();
   const all = found(), at = all.indexOf(c), step = n => all[at + n] && play(all[at + n]);
   // What is wanted, also when it is not saved yet
@@ -399,6 +401,8 @@ export async function play(c) {
     dirty = undefined;
     const n = want(c, { edit: {} });
     await edit(c, {});
+    // Replaced meanwhile: that was said, and nothing was undone.
+    if (stale(c)) return;
     // Not saved, and that was said. The edits stay, and are saved later. Where the clip was opened again meanwhile, it shows them.
     if (restore(c, n, { edit: before })) { if (closed && document.getElementById('viewer')?.clip === c) play(c); return; }
     // A trim made after it stays.

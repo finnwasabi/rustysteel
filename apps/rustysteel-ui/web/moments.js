@@ -46,6 +46,7 @@ export async function load(quiet = false) {
     const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
     listed = now;
     // The same clip stays the same object, because an open editor or dialog holds on to it. Also one that left the list for a while.
+    // Another file time is another recording: whoever holds the old object keeps the old recording, and nothing is done with it.
     const old = new Map(library.clips.map(c => [c.id, c]));
     for (const c of [$('viewer')?.clip, ...[...drafts.values()].map(d => d.c)]) if (c && !old.has(c.id)) old.set(c.id, c);
     const keep = new Set(next.clips.map(n => n.id));
@@ -53,13 +54,16 @@ export async function load(quiet = false) {
     const time = clipTime();
     next.clips = next.clips.map(n => {
       const c = old.get(n.id);
-      if (!c) return Object.assign(n, read(n, time));
+      if (c && c.time !== undefined && c.time !== n.time) { replaced.add(c); known.delete(n.id); }
+      if (!c || replaced.has(c)) return Object.assign(n, read(n, time));
       for (const k in c) if (!(k in n)) delete c[k];
       return Object.assign(c, n, read(n, time));
     });
     look(next.clips);
     library = next;
     loaded = true;
+    const v = $('viewer');
+    if (v?.clip && refuse(v.clip)) v.close();
     bar();
     if (!quiet || !same) fill();
   })();
@@ -209,9 +213,20 @@ const saving = new Set();
 // One without a time is for a file just made here, which the list may not know yet: it is written all the same, and takes
 // the time of the file when a list first has it.
 const drafts = new Map();
+/// Objects of clips whose file is another recording now, and the numbers of changes that went with a draft of a clip that is gone
+const replaced = new WeakSet(), dropped = new Set();
+const drop = d => { d.gone = true; drafts.delete(d.c.id); for (const [, [, n]] of d.fields) dropped.add(n); };
+/// Whether the file of this clip is another recording now
+export const stale = c => replaced.has(c) || c.time !== undefined && library.clips.some(x => x.id === c.id && x.time !== c.time);
+/// Says that a clip is gone when it was replaced, or when change `n` went with it. True then.
+export const refuse = (c, n) => {
+  if (!stale(c) && !dropped.has(n)) return false;
+  toast(tr("share.this_clip_is_gone", "This clip is gone"), tr("moments.its_file_was_deleted_or_moved", "Its file was deleted or moved."), true);
+  return true;
+};
 const draft = c => {
   let d = drafts.get(c.id);
-  if (!d || d.time !== c.time) { if (d) d.gone = true; drafts.set(c.id, d = { c, time: c.time, fields: new Map(), shares: [], missed: 0, busy: 0 }); }
+  if (!d || d.time !== c.time) { if (d) drop(d); drafts.set(c.id, d = { c, time: c.time, fields: new Map(), shares: [], missed: 0, busy: 0 }); }
   d.c = c;
   return d;
 };
@@ -227,7 +242,7 @@ const look = clips => {
     const n = byId.get(id);
     if (!n) continue;
     d.time ??= n.time;
-    if (n.time !== d.time) { d.gone = true; drafts.delete(id); } else d.c = n;
+    if (n.time !== d.time) drop(d); else d.c = n;
   }
 };
 /// What a clip is meant to be: as saved, with what is not saved yet over it
@@ -237,8 +252,9 @@ export const wanted = c => {
   if (d?.shares.length) w.shared = [...c.shared || [], ...d.shares];
   return d?.fields.has('title') ? Object.assign(w, read(w)) : w;
 };
-/// Puts fields into the draft of a clip, to be saved with its next save. Gives the number of this change.
+/// Puts fields into the draft of a clip, to be saved with its next save. Gives the number of this change, or 0 for a replaced clip.
 export const want = (c, what) => {
+  if (stale(c)) return 0;
   const d = draft(c), n = ++number;
   for (const k in what) if (k === 'shared') d.shares.push({ site: what.shared, time: Date.now() }); else d.fields.set(k, [what[k], n]);
   return n;
@@ -250,6 +266,7 @@ const tidy = d => { if (!d.busy && !waiting(d) && drafts.get(d.c.id) === d) draf
 export const saved = async () => { for (const d of drafts.values()) if (waiting(d) && !held(d)) edit(d.c, {}); while (saving.size) await Promise.allSettled([...saving]); };
 /// Saves these fields, with what is still wanted from before, after all saves that came first. True when that went well.
 export const edit = (c, what) => {
+  if (refuse(c)) return Promise.resolve(false);
   edits++;
   want(c, what);
   const d = draft(c);
@@ -279,6 +296,7 @@ export const edit = (c, what) => {
 /// Saves what is still wanted for a clip, also what comes while it saves, but not for ever. True when nothing is left of it and nothing was refused meanwhile.
 /// With `say`, it says so when the clip is not in the list.
 export const settle = async (c, say = false) => {
+  if (say ? refuse(c) : stale(c)) return false;
   const d = draft(c), missed = d.missed;
   d.busy++;
   try {
@@ -292,16 +310,16 @@ export const settle = async (c, say = false) => {
   } finally { d.busy--; tidy(d); }
 };
 /// Before a clip is shared or exported from anywhere: what is wanted for it is saved first.
-export const saveWaiting = c => mine(c) ? settle(c, true) : true;
+export const saveWaiting = c => !refuse(c) && (mine(c) ? settle(c, true) : true);
 /// A deleted clip: no older look brings it back, and what was wanted for it is gone.
-export const forget = c => { edits++; known.delete(c.id); const d = drafts.get(c.id); if (d) d.gone = true; drafts.delete(c.id); library.clips = library.clips.filter(x => x !== c); };
+export const forget = c => { edits++; known.delete(c.id); const d = drafts.get(c.id); if (d) drop(d); library.clips = library.clips.filter(x => x !== c); };
 /// Whether the file of a clip is gone. Then the list knows it as well.
 export async function lost(c) {
   await load(true).catch(() => {});
   return !library.clips.some(x => x.id === c.id);
 }
 export async function discard(c) {
-  if (!await question({ title: tr("moments.delete_value", "Delete {name}?", { name: c.label }), detail: tr("moments.the_clip_goes_to_the_recycle_binvalue", "The clip goes to the recycle bin{detail}.", { detail: c.gg ? tr("moments.and_steelseries_moments_loses_it_too", ", and SteelSeries Moments loses it too") : '' }), action: tr("moments.delete_clip", "Delete clip"), bad: true })) return false;
+  if (!await question({ title: tr("moments.delete_value", "Delete {name}?", { name: c.label }), detail: tr("moments.the_clip_goes_to_the_recycle_binvalue", "The clip goes to the recycle bin{detail}.", { detail: c.gg ? tr("moments.and_steelseries_moments_loses_it_too", ", and SteelSeries Moments loses it too") : '' }), action: tr("moments.delete_clip", "Delete clip"), bad: true }) || refuse(c)) return false;
   try { await invoke('delete_clip', { id: c.id }); } catch (e) {
     if (!await lost(c)) { fail(tr("moments.not_deleted", "Not deleted"))(e); return false; }
     forget(c);
@@ -348,7 +366,7 @@ function tools() {
     make('button', { icon: 'bin', disabled: !n, onclick: async () => {
       if (!await question({ title: trCount("moments.delete_value_value", n === 1 ? "Delete {n} clip?" : "Delete {n} clips?", n), detail: tr("moments.they_go_to_the_recycle_binvalue", "They go to the recycle bin{detail}.", { detail: all.some(c => c.gg) ? tr("moments.and_steelseries_moments_loses_its_own_too", ", and SteelSeries Moments loses its own too") : '' }), action: tr("moments.delete", "Delete"), bad: true })) return;
       let gone = 0;
-      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; forget(c); picked.delete(c.id); } catch (e) { if (await lost(c)) { gone++; forget(c); } else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
+      for (const c of all) if (!refuse(c)) try { await invoke('delete_clip', { id: c.id }); gone++; forget(c); picked.delete(c.id); } catch (e) { if (await lost(c)) { gone++; forget(c); } else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
       if (gone) { listed = undefined; toast(trCount("moments.value_value_deleted", gone === 1 ? "{n} clip deleted" : "{n} clips deleted", gone), tr("moments.you_can_still_get_them_back_from_the_recycle_bin", "You can still get them back from the recycle bin.")); }
       picking = false; picked.clear(); fill();
     } }, tr("moments.delete", "Delete")), join, square('close', tr("moments.stop_selecting", "Stop selecting"), stop));

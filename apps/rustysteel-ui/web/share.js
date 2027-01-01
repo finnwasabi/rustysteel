@@ -1,7 +1,7 @@
 import { t as tr } from './i18n.js';
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
 import { ask, choose, dialog, fail, invoke, make, menu, once, readable, segments, square, text, toast, toggle } from './ui.js';
-import { address, clock, details, edit, fill, library, load, lost, megabytes, renew, saveWaiting, show, want } from './moments.js';
+import { address, clock, details, edit, fill, library, load, lost, megabytes, refuse, renew, saveWaiting, show, want } from './moments.js';
 
 // Texts and pictures on a video
 
@@ -43,6 +43,8 @@ export const addSticker = async (kind, data) => invoke('add_sticker', new Uint8A
 
 /// Turns a clip with its edits into what the export wants. `clean` leaves out all but the trim, `tall` is the shape of the video.
 export async function part(c, e = c.edit || {}, clean = false, tall = e.tall) {
+  // The file is read by its ID, so not with the edits of the recording it was before. That was said, and the job stops.
+  if (refuse(c)) throw 'stopped';
   const p = { path: c.id, from: e.from || 0, to: e.to || 0 };
   if (clean) return p;
   // A track can be muted without ever having had its volume changed.
@@ -128,8 +130,10 @@ export async function saveTrim(c) {
   // writes only what no newer change has taken the place of.
   await load(true).catch(() => {});
   const trimmed = library.clips.find(x => x.id === made.id) || { id: made.id, name: made.name };
-  want(trimmed, { ...c.title && { title: `${c.title}, trimmed` }, marks, ...isEdited(next) && { edit: next } });
+  const n = want(trimmed, { ...c.title && { title: `${c.title}, trimmed` }, marks, ...isEdited(next) && { edit: next } });
+  // A new file in its place, or one deleted, did not get these texts: that is said, and there is nothing to try again.
   const note = async () => {
+    if (refuse(trimmed, n)) return;
     if (await edit(trimmed, {})) toast(tr("share.trim_saved", "Trim saved"), tr("share.value_as_a_new_clip_the_original_stays_as_it_is", "{duration} as a new clip. The original stays as it is.", { duration: clock(made.seconds) }));
     else toast(tr("share.the_trim_is_saved_but_not_its_texts_and_settings", "The trim is saved, but not its texts and settings"), '', true, [tr("share.try_again", "Try again"), () => note().then(fill)]);
   };
@@ -253,7 +257,7 @@ export const grabClip = c => async e => {
   try {
     const apart = await soundsOf(c) > 1, made = apart && await invoke('prepared', { job: await shareJob(c, '0') });
     if (await carry(e, box, made ? made.id : c.id, box.querySelector('img'), c.label, megabytes(made ? made.bytes : c.size)) && apart && !made) toast(tr("share.the_clip_has_its_sounds_apart", "The clip has its sounds apart"), tr("share.most_programs_play_only_the_first_one_the_game_share_the_clip_to_get_a", "Most programs play only the first one, the game. Share the clip to get a file with all of them."));
-  } catch (err) { fail(tr("share.the_clip_cannot_be_dragged", "The clip cannot be dragged"))(err); }
+  } catch (err) { if (err !== 'stopped') fail(tr("share.the_clip_cannot_be_dragged", "The clip cannot be dragged"))(err); }
 };
 
 /// Turns a card a little towards the mouse, as if it lay on a cushion.

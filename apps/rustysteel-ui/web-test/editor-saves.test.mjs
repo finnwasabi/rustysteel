@@ -1100,3 +1100,116 @@ test('Save trim, Share and Export say once that the clip is gone when it is not 
   assert.equal(writes.length, 0, 'nothing is written');
   o.v.leave();
 });
+
+// A clip is one recording: its ID with its file time. A new file with the same ID is another one, and gets nothing of the old.
+const replacement = c => ({ ...c, time: c.time + 60000, title: '', edit: undefined });
+const listed = async c => { mock.clipsHandler = listOf(c); await moments.load(); return moments.library.clips.find(x => x.id === c.id); };
+test('an editor open on a clip whose file was replaced writes nothing to the new recording', async () => {
+  const first = fresh('r-viewer');
+  const c = await listed(first);
+  gate();
+  const o = await open(c);
+  o.trim('from', 6);
+  flushTimers();
+  await answerAll();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].what.edit.from, 6);
+  const now = await listed(replacement(first));
+  assert.notEqual(now, c, 'the new recording is another object');
+  assert.equal(c.time, first.time, 'the old object keeps its recording');
+  assert.equal(said('This clip is gone'), 1, 'the open editor says it');
+  assert.equal(document.getElementById('viewer'), null, 'and closes');
+  // Whatever the old editor still does
+  o.trim('to', 9);
+  flushTimers();
+  await answerAll();
+  assert.equal(writes.length, 1, 'nothing is written to the new recording');
+  assert.equal(moments.wanted(now).edit, undefined);
+});
+test('Try again after Save trim says the clip is gone when a new file took the place of the trim', async () => {
+  for (const late of [false, true]) {
+    mock.toasts.length = 0;
+    const c = fresh(`r-trim-${late}`);
+    // With `late` the list has the new file only after the first try, and then its time is taken.
+    const { o, made, notes } = await trimOf(c, made => late ? listOf(c) : listOf(c, made));
+    mock.editHandler = args => { if (args.id === made.id) { notes.push(args.what); return Promise.reject(new Error('disk full')); } };
+    await o.button('Save trim').onclick();
+    const partly = mock.toasts.find(t => t.title === 'The trim is saved, but not its texts and settings');
+    if (late) { mock.clipsHandler = listOf(c, made); await moments.load(); }
+    mock.clipsHandler = listOf(c, replacement(made));
+    await moments.load();
+    mock.editHandler = args => { if (args.id === made.id) notes.push(args.what); };
+    await partly.action[1]();
+    assert.equal(notes.length, 1, 'nothing is written to the new file');
+    assert.equal(said('Trim saved'), 0, 'not said when nothing of it was written');
+    assert.equal(said('This clip is gone'), 1);
+    o.v.leave();
+  }
+});
+test('Undo, Bring them back, Share, Export, Save trim, a title and Delete after the file was replaced do nothing to the new one and say so', async () => {
+  // Bring them back, offered before the new file came
+  const one = fresh('r-back');
+  one.edit = { from: 3 };
+  const b = await listed(one);
+  gate();
+  const ob = await open(b);
+  const undone = ob.menu('Undo all edits');
+  await answerAll();
+  await undone;
+  const back = mock.toasts.find(t => t.title === 'Edits undone');
+  assert.ok(back?.action);
+  document.getElementById('viewer').leave();
+  // Undo with its write on its way when the new file comes
+  const first = fresh('r-all');
+  first.edit = { from: 3 };
+  mock.clipsHandler = listOf(one, first);
+  await moments.load();
+  const c = moments.library.clips.find(x => x.id === first.id);
+  gate();
+  mock.toasts.length = 0;
+  const o = await open(c);
+  const undo = o.menu('Undo all edits');
+  await tick();
+  assert.equal(writes.length, 1);
+  mock.clipsHandler = listOf(replacement(one), replacement(first));
+  await moments.load();
+  assert.equal(said('This clip is gone'), 1, 'the open editor says it');
+  writes[0].ok();
+  await undo;
+  await settle();
+  assert.equal(said('Edits undone'), 0, 'nothing of the new one was undone');
+  await back.action[1]();
+  let files = 0;
+  mock.exportHandler = () => { files++; return { id: 'x', name: 'x', seconds: 1, bytes: 1 }; };
+  await share.share(c, 30);
+  await share.exportClip(c, 30);
+  await share.saveTrim(c);
+  assert.equal(await moments.edit(c, { title: 'Old' }), false);
+  mock.invokes.length = 0;
+  assert.equal(await moments.discard(c), false);
+  assert.ok(!mock.invokes.some(([cmd]) => cmd === 'delete_clip'), 'the new file is not deleted');
+  assert.equal(said('This clip is gone'), 7, 'each one says it, once');
+  assert.equal(writes.length, 1, 'nothing more is written');
+  assert.equal(files, 0, 'no file is made from the new recording with the old edits');
+  assert.equal(mock.dialogs, 0);
+  // The new recording itself can be shared.
+  await share.share(moments.library.clips.find(x => x.id === first.id), 30);
+  assert.equal(mock.dialogs, 1);
+});
+test('a trim, a star and a title keep the recording: the editor stays open on the same object', async () => {
+  const first = fresh('r-same');
+  const c = await listed(first);
+  const o = await open(c);
+  o.trim('from', 4);
+  flushTimers();
+  await settle();
+  await moments.edit(c, { starred: true });
+  await moments.edit(c, { title: 'Ace' });
+  // What edit_clip writes are notes beside the file: its time stays.
+  mock.clipsHandler = listOf({ ...first, title: 'Ace', edit: { from: 4 } });
+  await moments.load();
+  assert.equal(moments.library.clips.find(x => x.id === c.id), c);
+  assert.equal(document.getElementById('viewer')?.clip, c);
+  assert.equal(said('This clip is gone'), 0);
+  o.v.leave();
+});
