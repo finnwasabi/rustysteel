@@ -263,6 +263,135 @@ test('Vietnamese first-run Welcome preselects the detected language and saves it
   }
 });
 
+/// What each row of a device list says, without its controls: the number if it has one, the name, the role and the state
+const ranks = at => walk(panel()).filter(n => n.className === 'priority')[at];
+const said = at => walk(ranks(at)).filter(n => n.tag === 'li').map(li => li.children.slice(0, 2).flatMap(walk).map(n => n.textContent).filter(t => typeof t === 'string' && t));
+const note = at => ranks(at).children.find(n => n?.tag === 'p')?.textContent;
+const press = name => walk(panel()).find(n => n.tag === 'button' && n.ariaLabel === name);
+
+test('only ranked and allowed devices have a number, and moves keep excluded and unplugged places', async () => {
+  const settings = await page();
+  const sound = state.config.sound;
+  Object.assign(sound, { outputs: ['off', 'head', 'away', 'speaker', 'old'], excluded: ['off'] });
+  T.responses.outputs = { heads: ['standard'], outputs: [['speaker', 'Speakers'], ['off', 'Monitor'], ['extra', 'Dock'], ['head', 'Headset']] };
+  state.status.sound = { output: 'speaker', outputs: [], mic: { input: null } };
+  await settings.show('audio');
+  assert.deepEqual(said(0), [
+    ['1', 'Headset', 'Preferred'], ['2', 'Unavailable device', 'Backup', 'Not connected'], ['3', 'Speakers', 'Backup', 'In use'],
+    ['Dock', 'Automatic'], ['Monitor', 'Not used'],
+  ]);
+  assert.equal(note(0), undefined);
+  // No app records, so nothing says that the microphone is in use.
+  assert.deepEqual(said(1), [['1', 'Microphone', 'Preferred']]);
+  assert.equal(press('Move up Headset').ariaDisabled, 'true');
+  assert.equal(press('Move up Headset').onclick, undefined);
+  assert.equal(press('Move down Speakers').ariaDisabled, 'true');
+  assert.equal(press('Move up Monitor'), undefined);
+  await press('Move up Speakers').onclick();
+  assert.deepEqual(sound.outputs, ['off', 'head', 'speaker', 'away', 'old']);
+  await press('Move up Speakers').onclick();
+  assert.deepEqual(sound.outputs, ['off', 'speaker', 'head', 'away', 'old']);
+  await press('Add as backup Dock').onclick();
+  assert.deepEqual(sound.outputs, ['off', 'speaker', 'head', 'extra', 'away', 'old']);
+  assert.deepEqual(said(0).map(r => r[0]), ['1', '2', '3', 'Monitor']);
+  assert.deepEqual(sound.excluded, ['off']);
+  await toggle('Use Monitor').edit(true);
+  assert.deepEqual(said(0)[0], ['1', 'Monitor', 'Preferred']);
+  await toggle('Use Monitor').edit(false);
+  assert.deepEqual(sound.outputs, ['off', 'speaker', 'head', 'extra', 'away', 'old']);
+  // The mark follows the status and never the order.
+  Object.assign(state.status.sound, { output: 'extra', mic: { input: 'mic' } });
+  refresh();
+  assert.deepEqual(said(0).filter(r => r.includes('In use')).map(r => r[1]), ['Dock']);
+  assert.deepEqual(said(1), [['1', 'Microphone', 'Preferred', 'In use']]);
+});
+
+test('an unplugged preferred device says what happens with and without the next one, and never shows its id', async () => {
+  const settings = await page();
+  Object.assign(state.config.sound, { outputs: ['gone-id', 'speaker'], inputs: ['gone-mic-id'] });
+  await settings.show('audio');
+  const next = 'Not connected. RustySteel uses the next available device until it returns.', wait = 'Not connected. RustySteel waits until it returns.';
+  assert.deepEqual(said(0), [['1', 'Unavailable device', 'Preferred', next], ['2', 'Speakers', 'Backup']]);
+  assert.deepEqual(said(1), [['1', 'Unavailable microphone', 'Preferred', next], ['Microphone', 'Automatic']]);
+  assert.ok(!walk(panel()).some(n => /gone-/.test(`${n.textContent} ${n.ariaLabel} ${n.title}`)));
+  await toggle('Use the next device when one is unplugged').edit(false);
+  assert.deepEqual([said(0)[0][3], said(1)[0][3]], [wait, wait]);
+  assert.ok(walk(panel()).some(n => n.textContent === 'RustySteel waits for number 1 in each list instead of using another device. A list without a priority still picks automatically.'));
+  // Plugged in after the lists were read: it has no name yet, but it is not missing.
+  state.status.sound = { output: 'gone-id', mic: {} };
+  refresh();
+  assert.deepEqual(said(0)[0], ['1', 'Device not in list yet', 'Preferred', 'In use']);
+  await press('Set as preferred Microphone').onclick();
+  assert.deepEqual(state.config.sound.inputs, ['mic', 'gone-mic-id']);
+});
+
+test('without a usable priority the lists say so and number nothing', async () => {
+  const settings = await page();
+  const sound = state.config.sound;
+  Object.assign(sound, { outputs: [], inputs: ['mic'], excluded_inputs: ['mic'], fallback: false });
+  T.responses.outputs = { heads: ['standard'], outputs: [['speaker', 'Speakers'], ['head', 'Headset']] };
+  await settings.show('audio');
+  assert.deepEqual(said(0), [['Speakers', 'Automatic'], ['Headset', 'Automatic']]);
+  assert.match(note(0), /^No priority set\./);
+  assert.equal(press('Add as backup Headset'), undefined);
+  assert.deepEqual(said(1), [['Microphone', 'Not used']]);
+  assert.match(note(1), /^Every connected device is switched off here/);
+  await press('Set as preferred Headset').onclick();
+  assert.deepEqual(sound.outputs, ['head']);
+  assert.deepEqual(said(0), [['1', 'Headset', 'Preferred'], ['Speakers', 'Automatic']]);
+  assert.equal(note(0), undefined);
+  Object.assign(sound, { inputs: [], excluded_inputs: [] });
+  T.responses.inputs = { inputs: [] };
+  await settings.show('audio');
+  assert.equal(note(1), 'No connected device found.');
+  assert.deepEqual(said(1), []);
+});
+
+test('all verified routed outputs can be marked in use, without inventing a route from a preference', async () => {
+  const settings = await page();
+  Object.assign(state.config.sound, { outputs: ['head', 'speaker'] });
+  T.responses.outputs = { heads: ['standard'], outputs: [['head', 'Headset'], ['speaker', 'Speakers'], ['dock', 'Dock']] };
+  state.status.sound = { output: 'head', outputs: [[1, 'head'], [3, 'speaker']], mic: { input: null } };
+  await settings.show('audio');
+  assert.deepEqual(said(0).filter(r => r.includes('In use')).map(r => r[1]), ['Headset', 'Speakers']);
+  assert.deepEqual(said(1), [['1', 'Microphone', 'Preferred']]);
+  const calls = T.requests.length;
+  state.status.sound = { output: 'speaker', outputs: [[3, 'speaker'], [4, 'dock']], mic: { input: 'mic' } };
+  refresh();
+  assert.deepEqual(said(0).filter(r => r.includes('In use')), [['2', 'Speakers', 'Backup', 'In use'], ['Dock', 'Automatic', 'In use']]);
+  assert.deepEqual(said(1), [['1', 'Microphone', 'Preferred', 'In use']]);
+  // An actual live route may appear before the device list is refreshed. It must not disappear or expose its raw id.
+  state.status.sound = { output: 'unknown-output-id', outputs: [[1, 'unknown-output-id'], [3, 'dock']], mic: { input: 'unknown-input-id' } };
+  refresh();
+  assert.deepEqual(said(0).filter(r => r.includes('In use')), [['Dock', 'Automatic', 'In use'], ['Device not in list yet', 'In use']]);
+  assert.deepEqual(said(1).filter(r => r.includes('In use')), [['Device not in list yet', 'In use']]);
+  assert.ok(!walk(panel()).some(n => /unknown-(output|input)-id/.test(`${n.textContent} ${n.ariaLabel} ${n.title}`)));
+  const unknownRows = walk(panel()).filter(n => n.tag === 'li' && walk(n).some(t => t.textContent === 'Device not in list yet'));
+  assert.equal(unknownRows.length, 2);
+  assert.ok(unknownRows.every(n => !walk(n).some(t => t.tag === 'button' || t.tag === 'input')));
+  state.status.sound = null;
+  refresh();
+  assert.ok(!said(0).some(r => r.includes('In use')));
+  assert.ok(!said(1).some(r => r.includes('In use')));
+  assert.equal(T.requests.length, calls, 'status-only change never refetches devices');
+});
+test('the device lists speak Vietnamese', async () => {
+  const { chooseLanguage } = await import('../web/i18n.js');
+  const { readFile } = await import('node:fs/promises');
+  const catalog = JSON.parse(await readFile(new URL('../web/locales.json', import.meta.url), 'utf8'));
+  chooseLanguage(catalog, 'vi');
+  try {
+    const settings = await page();
+    Object.assign(state.config.sound, { outputs: ['speaker', 'head'], excluded: ['off'], inputs: [] });
+    T.responses.outputs = { heads: ['standard'], outputs: [['speaker', 'Loa'], ['head', 'Tai nghe'], ['extra', 'Dock'], ['off', 'Màn hình']] };
+    state.status.sound = { output: 'speaker', mic: {} };
+    await settings.show('audio');
+    assert.deepEqual(said(0), [['1', 'Loa', 'Ưu tiên', 'Đang dùng'], ['2', 'Tai nghe', 'Dự phòng'], ['Dock', 'Tự động'], ['Màn hình', 'Không sử dụng']]);
+    assert.ok(press('Chuyển lên Tai nghe') && press('Đặt làm ưu tiên Dock') && press('Thêm làm dự phòng Dock'));
+    assert.match(note(1), /^Chưa đặt ưu tiên\./);
+  } finally { chooseLanguage(catalog, 'en'); }
+});
+
 test('clip-folder validation is tracked before its settings save starts', async () => {
   const settings = await page();
   await settings.show('capture');
