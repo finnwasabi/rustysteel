@@ -5,12 +5,16 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- Clip changes that could not be saved are kept and tried again, also after leaving the clip. Saving a trim, sharing and exporting wait for them, a trim whose texts could not be written says so, and a clip whose details cannot be read can still be shared as a file. When a new file takes the place of a clip, none of the old changes go to it, and an open editor of the old one closes and says so.
+
+## [0.13.20] - 2027-01-01
+
+### Fixed
 - Automatic clip retention verifies the identity of each newly recorded automatic clip before moving it to the Recycle Bin. Clips from older versions without recorded identity, and files no longer matching the recorded identity, size or modification time, are kept; they can still be removed manually.
 - Screen capture pauses when an exclusion policy applies but the foreground process cannot be identified. A reused window handle is checked against its new process ID.
 - The Master device display updates when its active primary output changes, even if all channels keep their individual routes.
 - Uninstall stops before deleting the program if shutdown or a recorded audio recovery cannot be confirmed, preserving the recovery executable.
 - A failed Windows startup registration no longer silently commits the new preferences. The app attempts to restore affected registry values and reports a rollback failure rather than hiding it.
-- Clip changes that could not be saved are kept and tried again, also after leaving the clip. Saving a trim, sharing and exporting wait for them, a trim whose texts could not be written says so, and a clip whose details cannot be read can still be shared as a file. When a new file takes the place of a clip, none of the old changes go to it, and an open editor of the old one closes and says so.
 
 ## [0.13.19] - 2027-01-01
 
