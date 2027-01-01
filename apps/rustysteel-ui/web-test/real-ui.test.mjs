@@ -477,3 +477,73 @@ test('untouched, cancelled, or refused typed slider input sends nothing and show
     assert.equal(s.valueAsNumber, 15);
   } finally { Date.now = realNow; }
 });
+
+test('preset operation barriers run after confirmation and before the actual IPC', async t => {
+  const { reset, remove, copy, toFile } = await import('../web/presets.js');
+  const createElement = document.createElement;
+  document.createElement = tag => {
+    const node = createElement(tag);
+    if (tag === 'dialog') {
+      node.showModal = () => {};
+      node.close = () => node.onclose?.();
+    }
+    return node;
+  };
+  t.after(() => { document.createElement = createElement; delete globalThis.showSaveFilePicker; });
+  const selected = {id:'ordered-test',name:'Ordered test'};
+  let release, calls=0, written;
+  const order = action => {
+    calls++;
+    return new Promise((resolve,reject)=>{ release=()=>Promise.resolve().then(action).then(resolve,reject); });
+  };
+  const click = label => {
+    const dialog = document.body.querySelectorAll('dialog').at(-1);
+    dialog.querySelectorAll('button').find(b=>b.textContent===label).onclick();
+  };
+  page.requests.length=0;
+  const cancelled=reset(selected,order);
+  assert.equal(calls,0);
+  click('Cancel');
+  await cancelled;
+  assert.equal(calls,0);
+  assert.deepEqual(page.requests,[]);
+  runTimers();
+  for (const [fn,label,type] of [[reset,'Reset preset','reset_preset'],[remove,'Delete preset','delete_preset'],[copy,'Create preset','copy_preset']]) {
+    page.requests.length=0;
+    page.answers[type]=()=>({id:'new-copy'});
+    const before=calls, work=fn(selected,order);
+    assert.equal(calls,before);
+    click(label);
+    await tick();
+    assert.equal(calls,before+1);
+    assert.deepEqual(page.requests,[]);
+    await release();
+    await work;
+    assert.equal(page.requests[0].type,type);
+    assert.equal(page.requests[0].id,selected.id);
+    runTimers();
+  }
+  page.requests.length=0;
+  globalThis.showSaveFilePicker=async()=>({name:'ordered.json',createWritable:async()=>({write:async s=>{written=s;},close:async()=>{}})});
+  page.answers.get_preset=()=>({data:{test:true}});
+  const work=toFile(selected,order);
+  await tick();
+  assert.deepEqual(page.requests,[]);
+  await release();
+  await work;
+  assert.equal(page.requests[0].type,'get_preset');
+  assert.equal(page.requests[0].id,selected.id);
+  assert.equal(JSON.parse(written).data.test,true);
+});
+test('review an obsolete preset-list response after invalidation cannot refill cache', async () => {
+  const { presets, forget }=await import('../web/presets.js');
+  forget();let old;
+  page.answers.presets=()=>new Promise(r=>{old=r;});
+  const stale=presets(1);
+  forget();
+  page.answers.presets=()=>({presets:[{id:'A'},{id:'N'}]});
+  assert.deepEqual((await presets(1)).map(p=>p.id),['A','N']);
+  old({presets:[{id:'A'}]});
+  await stale;
+  assert.deepEqual((await presets(1)).map(p=>p.id),['A','N']);
+});

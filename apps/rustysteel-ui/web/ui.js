@@ -124,23 +124,35 @@ export const fail = what => e => { if (!lost || document.querySelector('#viewer,
 /// What went wrong, without the number that Windows gives it
 export const readable = e => String(e?.message ?? e).replace(/\s*\(os error -?\d+\)/g, '');
 
-/// Sends only the newest value while an older one is on its way.
-export function latest(send) {
-  let busy = false, next;
-  return async value => {
-    next = { value };
+/// Keep the newest value per target while a send is in flight.
+export function latest(send, key) {
+  const pending = key && new Map();
+  let busy = false, next, active, draining;
+  const enqueue = async value => {
+    if (pending) pending.set(key(value), value);
+    else next = { value };
     if (busy) return;
     busy = true;
-    await durable((async () => {
+    draining = durable((async () => {
       try {
-        while (next) {
-          const { value } = next;
-          next = undefined;
-          try { await send(value); } catch (e) { fail(tr("ui.not_changed", "Not changed"))(e); }
+        while (pending ? pending.size : next) {
+          let item;
+          if (pending) {
+            active = pending.keys().next().value;
+            item = pending.get(active);
+            pending.delete(active);
+          } else {
+            item = next.value;
+            next = undefined;
+          }
+          try { await send(item); } catch (e) { fail(tr("ui.not_changed", "Not changed"))(e); }
         }
-      } finally { busy = false; }
+      } finally { busy = false; active = undefined; draining = undefined; }
     })());
+    await draining;
   };
+  if (pending) enqueue.pending = id => busy && (active === id || pending.has(id)) ? draining : null;
+  return enqueue;
 }
 
 // Messages

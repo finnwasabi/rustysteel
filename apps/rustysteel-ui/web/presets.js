@@ -6,12 +6,16 @@ export const CHANNELS = [[1, 'Game', 'game'], [3, 'Chat', 'chat'], [4, 'Media', 
 export const channel = number => CHANNELS.find(c => c[0] === number);
 
 const known = new Map();
+let revision = 0;
 /// The list of a channel. It is kept until something here changes it.
 export async function presets(number, fresh = false) {
-  if (fresh || !known.has(number)) known.set(number, (await ask({ type: 'presets', channel: number })).presets);
-  return known.get(number);
+  if (!fresh && known.has(number)) return known.get(number);
+  const before = revision, all = (await ask({ type: 'presets', channel: number })).presets;
+  // A delayed response from before a mutation must not restore its old list.
+  if (before === revision) known.set(number, all);
+  return all;
 }
-export const forget = () => known.clear();
+export const forget = () => { revision++; known.clear(); };
 
 const svg = (tag, attributes) => {
   const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -30,32 +34,33 @@ export function tile(preset, wide = 100, high = 100) {
 }
 export const origin = p => p.built_in ? tr("presets.steelseries_preset", "SteelSeries preset") : tr("presets.my_preset", "My preset");
 
-export const use = (number, id) => change(c => { c.sound[channel(number)[2]].preset = id; });
+export const use = (number, id, when = () => true) => change(c => { if (when(c)) c.sound[channel(number)[2]].preset = id; });
 
-export const rename = p => question({ title: tr("presets.rename_preset", "Rename preset"), value: p.name, action: tr("presets.rename", "Rename") }).then(name => name && ask({ type: 'edit_preset', id: p.id, name })).catch(fail(tr("presets.not_renamed", "Not renamed")));
-export const star = p => ask({ type: 'edit_preset', id: p.id, favourite: !p.favourite }).catch(fail(tr("presets.not_changed", "Not changed")));
-export async function copy(p) {
+const immediately = work => work();
+export const rename = (p, order = immediately) => question({ title: tr("presets.rename_preset", "Rename preset"), value: p.name, action: tr("presets.rename", "Rename") }).then(name => name && order(() => ask({ type: 'edit_preset', id: p.id, name }))).catch(fail(tr("presets.not_renamed", "Not renamed")));
+export const star = (p, order = immediately) => order(() => ask({ type: 'edit_preset', id: p.id, favourite: !p.favourite })).catch(fail(tr("presets.not_changed", "Not changed")));
+export async function copy(p, order = immediately) {
   const name = await question({ title: tr("presets.new_preset", "New preset"), detail: tr("presets.starts_with_the_settings_of_value", "Starts with the settings of {preset}.", { preset: p.name }), value: `${p.name} copy`, action: tr("presets.create_preset", "Create preset") });
   if (!name) return;
-  try { return (await ask({ type: 'copy_preset', id: p.id, name })).id; } catch (e) { fail(tr("presets.not_copied", "Not copied"))(e); }
+  try { return (await order(() => ask({ type: 'copy_preset', id: p.id, name }))).id; } catch (e) { fail(tr("presets.not_copied", "Not copied"))(e); }
 }
-export async function remove(p) {
+export async function remove(p, order = immediately) {
   if (await question({ title: tr("presets.delete_value", "Delete {name}?", { name: p.name }), detail: tr("presets.its_settings_are_gone_for_good_channels_and_games_that_use_it_are_left", "Its settings are gone for good. Channels and games that use it are left without a preset."), action: tr("presets.delete_preset", "Delete preset"), bad: true })) {
-    await ask({ type: 'delete_preset', id: p.id }).catch(fail(tr("presets.not_deleted", "Not deleted")));
+    await order(() => ask({ type: 'delete_preset', id: p.id })).catch(fail(tr("presets.not_deleted", "Not deleted")));
   }
 }
-export async function reset(p) {
+export async function reset(p, order = immediately) {
   if (await question({ title: tr("presets.reset_value", "Reset {name}?", { name: p.name }), detail: tr("presets.your_changes_to_this_preset_are_lost_it_goes_back_to_how_it_was_when_i", "Your changes to this preset are lost. It goes back to how it was when it came here."), action: tr("presets.reset_preset", "Reset preset"), bad: true })) {
-    await ask({ type: 'reset_preset', id: p.id }).catch(fail(tr("presets.not_reset", "Not reset")));
+    await order(() => ask({ type: 'reset_preset', id: p.id })).catch(fail(tr("presets.not_reset", "Not reset")));
   }
 }
 
 const KIND = { description: tr("presets.rustysteel_preset", "RustySteel preset"), accept: { 'application/json': ['.json'] } };
 const cancelled = e => e.name === 'AbortError';
-export async function toFile(p) {
+export async function toFile(p, order = immediately) {
   try {
     const file = await showSaveFilePicker({ suggestedName: `${p.name.replace(/[<>:"/\\|?*]/g, '')}.json`, types: [KIND] });
-    const { data } = await ask({ type: 'get_preset', id: p.id });
+    const { data } = await order(() => ask({ type: 'get_preset', id: p.id }));
     const out = await file.createWritable();
     await out.write(JSON.stringify({ rustysteel: 1, name: p.name, data }, null, 2));
     await out.close();
