@@ -4,8 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.18] - 2027-01-01
+
 ### Fixed
-- Switching presets during a save no longer lets an edit in the new preset discard the last change in the previous one.
+- Switching presets during a save preserves the last edit to each preset. Reset, Copy, Delete, Rename, and Export respect pending changes, and copying a preset no longer overrides a newer selection. This fixes reproducible preset-edit ordering issues; intermittent Chat audio clarity still needs real-world feedback.
 
 ## [0.13.17] - 2027-01-01
 
