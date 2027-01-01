@@ -10,7 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - The Master device display updates when its active primary output changes, even if all channels keep their individual routes.
 - Uninstall stops before deleting the program if shutdown or a recorded audio recovery cannot be confirmed, preserving the recovery executable.
 - A failed Windows startup registration no longer silently commits the new preferences. The app attempts to restore affected registry values and reports a rollback failure rather than hiding it.
-- Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available.
+- Dropping files onto the Soundboard works in every language, and after a failed status check the Soundboard says that it does not know the microphone status and keeps Stop available. Removing a sound also stops it when a key has just started it again.
 
 ## [0.13.19] - 2027-01-01
 

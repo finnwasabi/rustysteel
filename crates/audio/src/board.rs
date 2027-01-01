@@ -177,6 +177,17 @@ pub struct Board {
 }
 
 impl Board {
+    /// A board whose `own` queue is not driven by an audio output thread, for deterministic tests.
+    pub fn silent() -> Self {
+        let board = Self::default();
+        *lock(&board.shared.runs) = true;
+        board
+    }
+
+    pub fn own(&self) -> &Queue {
+        &self.shared.own
+    }
+
     pub fn set(&self, outputs: Choice, gain: f32) {
         let before = std::mem::replace(&mut *lock(&self.shared.outputs), outputs.clone());
         if before != outputs {

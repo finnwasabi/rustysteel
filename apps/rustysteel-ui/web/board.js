@@ -9,7 +9,13 @@ const edit = (id, what) => change(c => { const n = c.board.sounds.find(n => n.id
 
 let filled, pads = new Map(), playing = [], used, stoppable = false;
 
-export function show() { filled = undefined; draw(); look(); }
+export function show() {
+  filled = undefined;
+  playing = [];
+  used = undefined;
+  draw();
+  look();
+}
 
 async function bring(what) {
   let r;
@@ -162,11 +168,12 @@ function paint() {
     box.classList.toggle('on', now.has(id));
     box.style.setProperty('--at', now.get(id) ?? 0);
   }
-  halt.disabled = !stoppable;
+  const canStop = stoppable || used === undefined;
+  halt.disabled = !canStop;
   halt.hidden = !board().sounds.length && !stoppable;
   news.textContent = !state.status?.sound ? tr("board.switch_the_channels_on_in_audio_so_that_others_hear_this", "Switch the channels on in Audio, so that others hear this")
     : used === true ? tr("board.your_microphone_is_in_use_others_hear_this", "Your microphone is in use, others hear this")
-    : used === false ? tr("board.no_program_records_your_microphone_now_so_only_you_hear_this", "No program records your microphone now, so only you hear this")
+    : used === false ? tr("board.microphone_was_idle_at_last_check_use_only_for_you_to_play_privately", "Microphone was idle at last check. Use Only for you to play privately")
     : used === null ? tr("board.could_not_check_microphone_status", "Could not check microphone status") : '';
 }
 let timer, run = 0;
@@ -177,19 +184,29 @@ async function look() {
   if (page.hidden || unseen()) return;
   try {
     const r = await ask({ type: 'board' });
-    if (mine !== run) return;
+    if (mine !== run || page.hidden || unseen()) return;
     ({ playing } = r);
     used = !!r.used;
     stoppable = playing.length > 0;
-    if (!page.hidden) paint();
+    paint();
   } catch {
-    if (mine !== run) return;
+    if (mine !== run || page.hidden || unseen()) return;
     playing = [];
     used = null;
-    if (!page.hidden) paint();
+    stoppable = true;
+    paint();
   }
   if (mine !== run || page.hidden || unseen()) return;
   timer = setTimeout(look, playing.length ? 50 : 500);
 }
-addEventListener('away', look);
-document.addEventListener('visibilitychange', look);
+function wake() {
+  clearTimeout(timer);
+  ++run;
+  playing = [];
+  used = undefined;
+  if (page.hidden || unseen()) return;
+  paint();
+  look();
+}
+addEventListener('away', wake);
+document.addEventListener('visibilitychange', wake);

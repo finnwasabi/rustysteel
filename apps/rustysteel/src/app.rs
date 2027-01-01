@@ -469,11 +469,24 @@ impl App {
         if exes(&new) != exes(&cur) {
             self.restart_capture(); // it reads its settings once, at start
         }
+        let removed: Vec<String> = cur
+            .board
+            .sounds
+            .iter()
+            .filter(|old| !new.board.sounds.iter().any(|kept| kept.id == old.id))
+            .map(|old| old.id.clone())
+            .collect();
         let (sound, board) = (new.sound != cur.sound, new.board != cur.board);
         *cur = new;
         self.revision.fetch_add(1, SeqCst);
         drop(cur);
         crate::tray::look_at_keys();
+        if !removed.is_empty() {
+            let s = lock(&self.sound);
+            for id in &removed {
+                s.stop_sound(id);
+            }
+        }
         if sound {
             self.apply_sound();
         } else if board {
@@ -515,10 +528,27 @@ impl App {
 
     /// Plays a sound of the soundboard, or stops it when it plays.
     fn play_sound(&self, id: &str, quiet: bool) -> std::io::Result<()> {
-        let board = lock(&self.config).board.clone();
-        let noise = board.sounds.iter().find(|n| n.id == id);
-        let noise = noise.ok_or_else(|| std::io::Error::other("this sound is not on the soundboard"))?;
-        lock(&self.sound).play(noise, &board, quiet)
+        self.play_sound_with(id, quiet, || {})
+    }
+
+    fn play_sound_with(&self, id: &str, quiet: bool, after_load: impl FnOnce()) -> std::io::Result<()> {
+        // Lock order across App is always `sound` before `config`.
+        let sound = lock(&self.sound);
+        if !lock(&self.config).board.sounds.iter().any(|n| n.id == id) {
+            return Err(std::io::Error::other("this sound is not on the soundboard"));
+        }
+        if sound.stop_if_playing(id) {
+            return Ok(());
+        }
+        // Read the file without holding `self.config`, then re-check and start under `sound` -> `config`.
+        let samples = sound.load(id)?;
+        after_load();
+        let config = lock(&self.config);
+        let Some(noise) = config.board.sounds.iter().find(|n| n.id == id) else {
+            return Err(std::io::Error::other("this sound is not on the soundboard"));
+        };
+        sound.start(noise, &config.board, samples, quiet);
+        Ok(())
     }
 
     /// For a key of the soundboard, as it is written in the settings
@@ -3162,5 +3192,167 @@ mod tests {
         );
         drop(client);
         handle.join().unwrap();
+    }
+
+    fn soundboard_test_app(name: &str, ids: &[&str]) -> (PathBuf, Arc<App>) {
+        let dir = std::env::temp_dir().join(format!("rustysteel-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = Config::default();
+        config.sound.enabled = false;
+        config.sound.master = 1.0;
+        config.sound.master_muted = false;
+        config.board.own = 1.0;
+        config.board.mic = 1.0;
+        config.board.even = false;
+        config.board.overlap = true;
+        for (i, id) in ids.iter().enumerate() {
+            let file = rustysteel_common::board::path(&dir, id).unwrap();
+            rustysteel_common::board::write(&file, &vec![[16384, 16384]; 9000]).unwrap();
+            config.board.sounds.push(config::Noise {
+                id: (*id).into(),
+                name: format!("Sound {i}"),
+                volume: 1.0,
+                even: 1.0,
+                seconds: 0.2,
+                key: String::new(),
+            });
+        }
+        let app = Arc::new(App::new(dir.clone(), config, None));
+        lock(&app.sound).with_test_board();
+        (dir, app)
+    }
+
+    fn playing_ids(app: &App) -> Vec<String> {
+        let Response::Board { playing, .. } = lock(&app.sound).board() else {
+            panic!("expected Board response");
+        };
+        playing.into_iter().map(|(id, _)| id).collect()
+    }
+
+    fn drain_fade(app: &App) {
+        let sound = lock(&app.sound);
+        for _ in 0..4 {
+            sound.own_queue().mix(&mut [[0.0; 2]; 240]);
+            sound.mic_queue().unwrap().mix(&mut [[0.0; 1]; 240]);
+        }
+        sound.tidy();
+    }
+
+    #[test]
+    fn soundboard_removal_in_settings_stops_only_removed_ids_in_both_queues() {
+        let (dir, app) = soundboard_test_app("board-remove-both", &["0001", "0002"]);
+        app.play_sound("0001", false).unwrap();
+        app.play_sound("0002", false).unwrap();
+        assert_eq!(playing_ids(&app), ["0001", "0002"]);
+
+        let mut next = app.config();
+        next.board.sounds.retain(|n| n.id != "0001");
+        assert!(app.set_config(next, None).unwrap());
+
+        assert_eq!(playing_ids(&app), ["0002"]);
+        drain_fade(&app);
+        {
+            let sound = lock(&app.sound);
+            let mut own = [[0.0; 2]; 16];
+            let mut mic = [[0.0; 1]; 16];
+            assert!(sound.own_queue().mix(&mut own));
+            assert!(sound.mic_queue().unwrap().mix(&mut mic));
+            assert_eq!(own[0], [0.5, 0.5], "only kept sound 0002 should remain in own queue");
+            assert!((mic[0][0] - 0.5).abs() < 1e-6, "only kept sound 0002 should remain in mic queue");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn soundboard_stop_then_hotkey_then_set_config_removal_ends_silent() {
+        let (dir, app) = soundboard_test_app("board-hotkey-race", &["0001"]);
+        let original = app.config();
+        app.play_sound("0001", false).unwrap();
+        lock(&app.sound).stop_sound("0001");
+        assert!(playing_ids(&app).is_empty());
+
+        // Simulated global hotkey restarts the sound while config still has its ID.
+        app.play_sound("0001", false).unwrap();
+        assert_eq!(playing_ids(&app), ["0001"]);
+
+        // set_config removes the last sound from the board.
+        let mut empty = original.clone();
+        empty.board.sounds.clear();
+        assert!(app.set_config(empty, None).unwrap());
+
+        assert!(app.config().board.sounds.is_empty());
+        assert!(playing_ids(&app).is_empty());
+        drain_fade(&app);
+        {
+            let sound = lock(&app.sound);
+            assert!(!sound.own_queue().busy(), "own queue must be silent after removal");
+            assert!(!sound.mic_queue().unwrap().busy(), "mic queue must be silent after removal");
+        }
+
+        // Undo brings the sound back and lets it play again.
+        assert!(app.set_config(original, None).unwrap());
+        app.play_sound("0001", false).unwrap();
+        assert_eq!(playing_ids(&app), ["0001"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn soundboard_play_racing_with_removal_never_starts_removed_sound() {
+        let (dir, app) = soundboard_test_app("board-load-race", &["0001"]);
+        let rev_before = app.revision.load(SeqCst);
+        let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+
+        let player_app = app.clone();
+        let player = std::thread::spawn(move || {
+            player_app.play_sound_with("0001", false, || {
+                loaded_tx.send(()).unwrap();
+                while player_app.revision.load(SeqCst) == rev_before {
+                    std::thread::yield_now();
+                }
+            })
+        });
+
+        loaded_rx.recv().unwrap();
+        let mut empty = app.config();
+        empty.board.sounds.clear();
+        let remover_app = app.clone();
+        let remover = std::thread::spawn(move || remover_app.set_config(empty, None));
+
+        let play_result = player.join().unwrap();
+        assert!(remover.join().unwrap().unwrap());
+        assert!(play_result.is_err(), "a sound removed during load must not start");
+        assert!(playing_ids(&app).is_empty());
+        let sound = lock(&app.sound);
+        assert!(!sound.own_queue().busy());
+        assert!(!sound.mic_queue().unwrap().busy());
+        drop(sound);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn soundboard_metadata_and_order_edits_keep_sound_playing() {
+        let (dir, app) = soundboard_test_app("board-edit-keeps", &["0001", "0002"]);
+        app.play_sound("0001", false).unwrap();
+        app.play_sound("0002", false).unwrap();
+
+        let mut edited = app.config();
+        edited.board.sounds[0].name = "Renamed".into();
+        edited.board.sounds[0].volume = 0.7;
+        edited.board.sounds[0].key = "Ctrl+F9".into();
+        edited.board.sounds.swap(0, 1);
+        assert!(app.set_config(edited, None).unwrap());
+
+        assert_eq!(playing_ids(&app), ["0001", "0002"]);
+        drain_fade(&app);
+        {
+            let sound = lock(&app.sound);
+            let mut own = [[0.0; 2]; 16];
+            let mut mic = [[0.0; 1]; 16];
+            assert!(sound.own_queue().mix(&mut own));
+            assert!(sound.mic_queue().unwrap().mix(&mut mic));
+            assert_eq!(own[0], [1.0, 1.0]);
+            assert!((mic[0][0] - 1.0).abs() < 1e-6);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

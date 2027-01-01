@@ -143,7 +143,7 @@ const haltEl = () => pageEl().children[0]?.querySelectorAll('button').find(b => 
 
 const TEXT_OFF = tr('board.switch_the_channels_on_in_audio_so_that_others_hear_this', 'Switch the channels on in Audio, so that others hear this');
 const TEXT_USED = tr('board.your_microphone_is_in_use_others_hear_this', 'Your microphone is in use, others hear this');
-const TEXT_UNUSED = tr('board.no_program_records_your_microphone_now_so_only_you_hear_this', 'No program records your microphone now, so only you hear this');
+const TEXT_UNUSED = tr('board.microphone_was_idle_at_last_check_use_only_for_you_to_play_privately', 'Microphone was idle at last check. Use Only for you to play privately');
 const TEXT_UNKNOWN = tr('board.could_not_check_microphone_status', 'Could not check microphone status');
 
 const setupState = async (askHandler = null) => {
@@ -187,25 +187,32 @@ beforeEach(async () => {
 });
 
 // Keep this first so no good board status answer has ever arrived yet.
-test('failure before first answer shows neutral text and keeps Stop disabled', async () => {
+test('failure before first answer shows neutral text and keeps Stop available until idle', async () => {
   let rejectFirst;
   mock.askHandler = () => new Promise((_, rej) => { rejectFirst = rej; });
   board.show();
   // Before the first poll settles, do not claim either active or inactive microphone.
+  assert.equal(newsEl().textContent, '');
   assert.notEqual(newsEl().textContent, TEXT_USED);
   assert.notEqual(newsEl().textContent, TEXT_UNUSED);
-  assert.equal(haltEl().disabled, true);
+  assert.equal(haltEl().disabled, false, 'Stop counts as available until a current good answer says idle');
 
   rejectFirst('status failed');
   await tick();
-  assert.equal(haltEl().disabled, true);
+  assert.equal(haltEl().disabled, false, 'Stop stays available when status fails');
   assert.equal(newsEl().textContent, TEXT_UNKNOWN);
   assert.notEqual(TEXT_UNKNOWN, TEXT_USED);
   assert.notEqual(TEXT_UNKNOWN, TEXT_UNUSED);
   assert.equal(lastTimer().ms, 500);
+
+  mock.askHandler = async () => ({ playing: [], used: false });
+  lastTimer().f();
+  await tick();
+  assert.equal(haltEl().disabled, true);
+  assert.equal(newsEl().textContent, TEXT_UNUSED);
 });
 
-test('failure while nothing was playing switches to neutral text and keeps Stop disabled', async () => {
+test('failure after an idle answer switches to neutral text and keeps Stop available', async () => {
   await openIdle();
   assert.equal(newsEl().textContent, TEXT_UNUSED);
   assert.equal(haltEl().disabled, true);
@@ -213,7 +220,7 @@ test('failure while nothing was playing switches to neutral text and keeps Stop 
   mock.askHandler = async () => { throw 'status failed'; };
   board.show();
   await tick();
-  assert.equal(haltEl().disabled, true, 'Stop stays disabled when nothing was playing');
+  assert.equal(haltEl().disabled, false, 'Stop must be available when status is unknown');
   assert.equal(newsEl().textContent, TEXT_UNKNOWN, 'idle text must become neutral on failed poll');
   assert.equal(lastTimer().ms, 500);
 
@@ -227,7 +234,7 @@ test('failure while nothing was playing switches to neutral text and keeps Stop 
   mock.askHandler = async () => { throw 'status failed'; };
   lastTimer().f();
   await tick();
-  assert.equal(haltEl().disabled, true);
+  assert.equal(haltEl().disabled, false, 'Stop must be available when status becomes unknown');
   assert.equal(newsEl().textContent, TEXT_UNKNOWN);
   assert.equal(lastTimer().ms, 500);
 });
@@ -305,20 +312,20 @@ test('Stop works while status polls keep failing and only a good idle answer dis
   assert.equal(newsEl().textContent, TEXT_UNUSED);
 });
 
-test('starting a sound while status is unknown enables Stop until a good idle answer arrives', async () => {
+test('starting a sound while status is unknown keeps Stop enabled and ignores a stale idle poll', async () => {
   await openIdle();
   mock.askHandler = async () => { throw 'status failed'; };
   board.show();
   await tick();
-  assert.equal(haltEl().disabled, true);
+  assert.equal(haltEl().disabled, false);
   assert.equal(newsEl().textContent, TEXT_UNKNOWN);
 
-  // A failed play_sound leaves Stop disabled
+  // A failed play_sound leaves status unknown and Stop available
   pad0().children[0].onclick();
   await tick();
-  assert.equal(haltEl().disabled, true, 'failed play_sound must not enable Stop');
+  assert.equal(haltEl().disabled, false, 'unknown status keeps Stop available after a failed play_sound');
 
-  // A successful play_sound while status polls fail enables Stop and blocks a stale idle poll from clearing it
+  // A successful play_sound while status polls fail keeps Stop enabled and blocks a stale idle poll from clearing it
   let resolveStalePoll;
   mock.askHandler = req => {
     if (req.type === 'play_sound') return Promise.resolve({});
@@ -331,7 +338,7 @@ test('starting a sound while status is unknown enables Stop until a good idle an
   resolveStalePoll({ playing: [], used: false });
   await tick();
   assert.ok(mock.requests.some(r => r.type === 'play_sound' && r.id === 's1'));
-  assert.equal(haltEl().disabled, false, 'Stop must enable after starting a sound while status is unknown');
+  assert.equal(haltEl().disabled, false, 'Stop must remain enabled after starting a sound while status is unknown');
   assert.equal(pad0().classList.contains('on'), false);
   assert.equal(newsEl().textContent, TEXT_UNKNOWN);
   assert.equal(lastTimer().ms, 500);
@@ -362,9 +369,9 @@ test('leaving and reopening the page after failure, late older polls, and switch
   mock.askHandler = () => new Promise(r => { resolveReopen = r; });
   pageEl().hidden = false;
   board.show();
-  // While the reopen answer is pending, status stays neutral and Stop stays enabled
+  // While the reopen answer is pending, status resets to pending and Stop stays enabled
   assert.equal(haltEl().disabled, false);
-  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.equal(newsEl().textContent, '');
   resolveReopen({ playing: [], used: false });
   await tick();
   assert.equal(haltEl().disabled, true, 'reopen idle answer disables Stop');
@@ -790,11 +797,12 @@ test('failed status before config still polls and shows unknown text after the c
   assert.notEqual(newsEl().textContent, TEXT_USED);
   assert.notEqual(newsEl().textContent, TEXT_UNUSED);
   assert.equal(haltEl().hidden, false);
-  assert.equal(haltEl().disabled, true);
+  assert.equal(haltEl().disabled, false);
   mock.askHandler = async () => { throw 'status failed'; };
   lastTimer().f();
   await tick();
   assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.equal(haltEl().disabled, false);
 });
 
 const padAt = i => pageEl().children.find(c => c.tag === 'ul')?.children[i];
@@ -996,4 +1004,166 @@ test('remove waits only for in-flight plays of that sound, not another sound', a
     await settle();
   }
   assert.equal(engine.active.has('s2'), true);
+});
+
+test('reopening after idle while another app starts the mic stays pending and never promises private playback', async () => {
+  await openIdle();
+  assert.ok(newsEl().textContent.includes(tr('board.only_for_you', 'Only for you')), 'idle text must point to Only for you');
+  assert.equal(haltEl().disabled, true);
+
+  // Leave page while another app starts using the microphone.
+  pageEl().hidden = true;
+  let resolveReopen;
+  mock.askHandler = () => new Promise(r => { resolveReopen = r; });
+
+  pageEl().hidden = false;
+  board.show();
+  assert.equal(newsEl().textContent, '', 'pending reopen must clear stale idle status');
+  assert.notEqual(newsEl().textContent, TEXT_UNUSED);
+  assert.equal(haltEl().disabled, false, 'Stop must count as available while reopen status is pending');
+
+  resolveReopen({ playing: [], used: true });
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_USED);
+  assert.equal(haltEl().disabled, true);
+});
+
+test('external hotkey while away followed by failed polls on reopen keeps Stop available', async () => {
+  await openIdle();
+  assert.equal(haltEl().disabled, true);
+
+  const engine = fakeEngine();
+  // Leave page, then simulate an external global hotkey starting s1 without the page knowing.
+  pageEl().hidden = true;
+  engine.active.set('s1', { toMic: true });
+
+  let rejectReopen;
+  engine.onBoard = () => new Promise((_, rej) => { rejectReopen = rej; });
+  pageEl().hidden = false;
+  board.show();
+  assert.equal(newsEl().textContent, '');
+  assert.equal(haltEl().disabled, false, 'Stop must be available while reopen status is pending');
+
+  engine.onBoard = null;
+  engine.failBoard = true;
+  rejectReopen('status failed');
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.equal(haltEl().disabled, false, 'Stop must stay available when status is unknown after idle');
+
+  // Stop still works while polling fails and clears the hotkey playback.
+  haltEl().onclick();
+  await settle();
+  assert.ok(mock.requests.some(r => r.type === 'stop_sounds'));
+  assert.equal(engine.active.size, 0, 'Stop must silence the externally started sound');
+  assert.equal(haltEl().disabled, false, 'Stop stays available until a current good idle answer arrives');
+
+  engine.failBoard = false;
+  lastTimer().f();
+  await settle();
+  assert.equal(haltEl().disabled, true);
+});
+
+test('a late idle answer from before reopening does not clear pending status or disable Stop', async () => {
+  await openIdle();
+
+  let resolveBeforeLeave;
+  mock.askHandler = () => new Promise(r => { resolveBeforeLeave = r; });
+  board.show();
+
+  // Leave page; external hotkey starts a sound and mic becomes active.
+  pageEl().hidden = true;
+  let resolveAfterReopen;
+  mock.askHandler = () => new Promise(r => { resolveAfterReopen = r; });
+  pageEl().hidden = false;
+  board.show();
+
+  // The pre-reopen idle answer arrives late and must be ignored.
+  resolveBeforeLeave({ playing: [], used: false });
+  await tick();
+  assert.equal(newsEl().textContent, '', 'late pre-reopen answer must not overwrite pending status');
+  assert.equal(haltEl().disabled, false, 'late pre-reopen idle answer must not disable Stop');
+
+  resolveAfterReopen({ playing: [['s1', 0.3]], used: true });
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_USED);
+  assert.equal(pad0().classList.contains('on'), true);
+  assert.equal(haltEl().disabled, false);
+});
+
+test('resuming window visibility without changing page resets status to pending and keeps Stop available', async () => {
+  // Case 1: away true -> false (minimised window restored while on Soundboard).
+  await openIdle();
+  const engine = fakeEngine();
+  dispatchEvent(new CustomEvent('away', { detail: true }));
+  engine.active.set('s1', { toMic: true });
+
+  let rejectResume;
+  engine.onBoard = () => new Promise((_, rej) => { rejectResume = rej; });
+  dispatchEvent(new CustomEvent('away', { detail: false }));
+  assert.equal(newsEl().textContent, '', 'window resume must reset stale idle text to pending');
+  assert.equal(haltEl().disabled, false, 'Stop must be available on window resume until confirmed idle');
+
+  engine.onBoard = null;
+  engine.failBoard = true;
+  rejectResume('status failed');
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.equal(haltEl().disabled, false, 'failed poll on window resume must keep Stop available');
+
+  haltEl().onclick();
+  await settle();
+  assert.equal(engine.active.size, 0);
+  engine.failBoard = false;
+  lastTimer().f();
+  await settle();
+  assert.equal(haltEl().disabled, true);
+
+  // Case 2: document.hidden true -> false (visibilitychange while on Soundboard).
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  let resolveVisible;
+  mock.askHandler = () => new Promise(r => { resolveVisible = r; });
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(newsEl().textContent, '', 'visibility resume must reset stale idle text to pending');
+  assert.equal(haltEl().disabled, false, 'Stop must be available on visibility resume until confirmed idle');
+
+  resolveVisible({ playing: [], used: true });
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_USED);
+  assert.equal(haltEl().disabled, true);
+});
+
+test('empty board does not flash Stop while pending normally, but shows Stop if status fails', async () => {
+  mock.config.board.sounds = [];
+  await refresh();
+  await openIdle();
+  assert.equal(haltEl().hidden, true);
+
+  pageEl().hidden = true;
+  let resolveNormal;
+  mock.askHandler = () => new Promise(r => { resolveNormal = r; });
+  pageEl().hidden = false;
+  board.show();
+  assert.equal(haltEl().hidden, true, 'empty idle board must not flash Stop while pending');
+  resolveNormal({ playing: [], used: false });
+  await tick();
+  assert.equal(haltEl().hidden, true);
+
+  pageEl().hidden = true;
+  let rejectFailed;
+  mock.askHandler = () => new Promise((_, rej) => { rejectFailed = rej; });
+  pageEl().hidden = false;
+  board.show();
+  rejectFailed('status failed');
+  await tick();
+  assert.equal(newsEl().textContent, TEXT_UNKNOWN);
+  assert.equal(haltEl().hidden, false, 'empty board must show Stop when status polling fails');
+  assert.equal(haltEl().disabled, false);
+
+  mock.askHandler = async () => ({ playing: [], used: false });
+  lastTimer().f();
+  await tick();
+  assert.equal(haltEl().hidden, true);
 });
