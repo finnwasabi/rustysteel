@@ -12,6 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - A Sonar preset that cannot be imported no longer stays selected, so a later import can select a working one.
 - A replacement sound channel is now recorded even when the default devices stay the same, so it is cleaned up after an exit or a crash.
 - With a large Windows text size or on a small screen, the bar for selected clips and the buttons and side panel of the clip editor are no longer cut off or covered.
+- Montage and clip settings stay scrollable in short windows; keyboard focus on clips clears the sticky library and selection bars.
 
 ## [0.13.16] - 2026-12-31
 

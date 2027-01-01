@@ -186,9 +186,9 @@ dialog:not(.share) > .even { margin-top: 16px; }
 .share .foot .buttons { margin: 0; }
 .share .foot button { padding: 0 12px; }
 .clip .shot.away { opacity: .25; }
-/* Only the list scrolls, so the buttons can always be reached. */
+/* The list scrolls first; if the window is too short, let the whole dialog scroll. */
 dialog.montage { width: 640px; max-height: calc(100vh - 48px); }
-dialog.montage[open] { display: flex; flex-direction: column; overflow: hidden; }
+dialog.montage[open] { display: flex; flex-direction: column; overflow: hidden auto; }
 .montage > * { flex: none; }
 .montage ol { flex: 0 1 auto; min-height: 58px; margin: 12px 0; padding: 0; max-height: 300px; overflow: auto; list-style: none; }
 .montage li { display: grid; grid-template-columns: 24px 80px 1fr auto 36px; align-items: center; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); cursor: grab; }
@@ -205,6 +205,9 @@ dialog.montage[open] { display: flex; flex-direction: column; overflow: hidden; 
 }
 /* In a small window the bar would take a quarter of it, and the keys would leave a clip's first button under it. */
 @media (max-width: 900px) { .choosing { position: static; } }
+/* Keep keyboard focus out from under the sticky library and selection bars. */
+@media (width > 960px) { #moments .clip button { scroll-margin-top: 96px; } }
+@media (width > 900px) { #moments .picking .clip button { scroll-margin-top: 124px; } }
 .shot .badge { position: absolute; left: 8px; bottom: 8px; display: flex; align-items: center; gap: 4px; padding: 0 7px; font-size: 13px; line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; border-radius: 4px; background: #000c; color: #fff; }
 .shot .badge:empty { display: none; }
 .shot .badge .icon { width: 14px; height: 14px; }
