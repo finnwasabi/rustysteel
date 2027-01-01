@@ -980,38 +980,86 @@ impl Drop for Nap {
     }
 }
 
-/// When the device runs dry. It takes a period at each pass, which wakes the thread, and its padding only falls then: it runs
-/// dry at the first pass that finds less than a period, not before. The period is how far the padding falls between two looks,
-/// because Windows may change it while the stream runs, when another program asks for a shorter one. Then the period that it
-/// tells is wrong. The smaller of the last two falls counts, in case the thread slept through a pass, unless a fall came too
-/// quickly to hold two passes.
+/// When the device runs dry. It takes a period at each pass, which sets off the wake of the thread, and its padding only falls
+/// then: it runs dry at the first pass that finds less than a period, not before. The period is how far the padding falls
+/// between two looks, because Windows may change it while the stream runs, when another program asks for a shorter one. Then
+/// the period that it tells is wrong. The smaller of the last two falls counts, in case the thread slept through a pass, unless
+/// a fall came too quickly to hold two passes.
+///
+/// A wake may come long after its pass, so it only tells that the pass was not later. `low` is never later than the last pass:
+/// passes come at least a period apart, and the last one came less than a period before the look. The wakes of the last
+/// passes, each moved on by the periods since, are not earlier than it either, but the earliest of them is late only by the
+/// shortest delay of those wakes. Until there are a few since the stream started, `low` counts.
 struct Passes {
     level: usize,
     falls: [usize; 2],
-    /// Not after the last pass
-    last: Instant,
+    /// When the last pass came, or a little later: see above
+    last: Option<Instant>,
+    low: Option<Instant>,
+    wakes: [Instant; Self::WAKES],
+    known: usize,
     looked: Instant,
 }
 
 impl Passes {
+    const WAKES: usize = 8;
+    /// Wakes since the start before they count
+    const FEW: usize = 3;
+    /// For periods of 479 to 481 frames
+    const MARGIN: Duration = Duration::from_micros(50);
+
     /// `period` is what Windows tells, until the padding has fallen once.
     fn new(period: usize, now: Instant) -> Self {
         Self {
             level: 0,
             falls: [period; 2],
-            last: now,
+            last: None,
+            low: None,
+            wakes: [now; Self::WAKES],
+            known: 0,
             looked: now,
         }
     }
 
-    /// The padding at a look, at `now`. A pass since the last look came after that look, and the pass sets off the wake.
+    /// For a stream that starts with `queued` frames: nothing is known of its passes yet.
+    fn start(&mut self, queued: usize) {
+        self.level = queued;
+        (self.last, self.low, self.known) = (None, None, 0);
+    }
+
+    /// The padding at a look, at `now`. A pass since the last look came after that look, and it set off the wake, which may
+    /// have come much later.
     fn saw(&mut self, queued: usize, woke: Instant, now: Instant) {
         if queued < self.level {
             let fall = self.level - queued;
+            let before = self.period();
             // Two passes in it would take at least half of it in time.
             let one = now.saturating_duration_since(self.looked).as_secs_f64() * 2.0 * (RATE as f64) < fall as f64;
             self.falls = if one { [fall; 2] } else { [self.falls[1], fall] };
-            self.last = self.looked.max(woke);
+            let time = |frames: usize| Duration::from_secs_f64(frames as f64 / RATE as f64);
+            // How long the passes took at least: one or more of the longest period, each as far apart as the shortest one,
+            // less a little, for a device clock that is faster than the one of the PC.
+            let most = self.falls[0].max(self.falls[1]);
+            let step = time(((fall + most / 2) / most).max(1) * before.min(self.period())).mul_f64(0.999);
+            // Unless the device ran dry: then less fell than the passes took.
+            let earliest = match now.checked_sub(time(fall) + Self::MARGIN) {
+                Some(t) if queued > 0 => t.max(self.looked),
+                _ => self.looked,
+            };
+            let latest = if woke > self.looked { woke.min(now) } else { now };
+            let low = self.low.map_or(earliest, |low| (low + step).max(earliest));
+            for w in &mut self.wakes[..self.known] {
+                *w += step;
+            }
+            self.wakes.rotate_right(1);
+            self.wakes[0] = latest;
+            self.known = (self.known + 1).min(Self::WAKES);
+            let near = if self.known < Self::FEW {
+                low
+            } else {
+                self.wakes[..self.known].iter().min().map_or(low, |w| low.max(*w))
+            };
+            (self.low, self.last) = (Some(low), Some(near.min(latest)));
         }
         self.level = queued;
         self.looked = now;
@@ -1022,14 +1070,28 @@ impl Passes {
         self.level = queued;
     }
 
-    /// Frames of time, at most, until the device runs dry. Nothing queued means it ran dry already, or the thread woke that late.
+    fn period(&self) -> usize {
+        self.falls[0].min(self.falls[1]).max(1)
+    }
+
+    /// Frames of time, at most, until the device runs dry. Either of the last two falls may be the period.
     fn left(&self, queued: usize, now: Instant) -> usize {
-        if queued == 0 {
-            return 0;
-        }
-        let period = self.falls[0].min(self.falls[1]).max(1);
-        let gone = (now.saturating_duration_since(self.last).as_secs_f64() * RATE as f64) as usize;
-        ((queued / period + 1) * period).saturating_sub(gone)
+        let after = |last: bool| {
+            self.falls
+                .map(|p| (queued / p.max(1) + last as usize) * p.max(1))
+                .into_iter()
+                .min()
+                .unwrap_or(0)
+        };
+        // A pass may come at once.
+        let Some(last) = self.last else { return after(false) };
+        let gone = (now.saturating_duration_since(last).as_secs_f64() * RATE as f64) as usize;
+        after(true).saturating_sub(gone)
+    }
+
+    /// No more waiting for a late packet: the device runs dry soon, or it has almost nothing left, whatever the time.
+    fn time_up(&self, queued: usize, now: Instant) -> bool {
+        queued <= SPARE || self.left(queued, now) <= SPARE
     }
 }
 
@@ -1186,7 +1248,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
         }
     };
     begin(lead.now)?;
-    passes.wrote(lead.now);
+    passes.start(lead.now);
     let result = (|| {
         let (mut underruns, mut cuts, mut rounds, mut last) = (0, 0, 0u32, 0f32);
         while !stop.load(Relaxed) {
@@ -1221,7 +1283,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 passes.saw(queued, woke, now);
                 let free = lead.now.saturating_sub(queued);
                 // A packet and our wake can land at the same moment, so a packet is sometimes just late.
-                if passes.left(queued, now) <= SPARE || !inputs.iter().any(|i| i.source.short(free)) {
+                if passes.time_up(queued, now) || !inputs.iter().any(|i| i.source.short(free)) {
                     break queued;
                 }
                 let since = Instant::now();
@@ -1287,7 +1349,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 }
                 lead.rest(Instant::now());
                 begin(lead.now)?;
-                passes.wrote(lead.now);
+                passes.start(lead.now);
                 rounds = 0;
             }
         }
@@ -1647,7 +1709,7 @@ mod tests {
                 let queued = dev.fifo.len();
                 passes.saw(queued, at(woke), at(t));
                 let free = lead.now.saturating_sub(queued);
-                if passes.left(queued, at(t)) <= SPARE || !source.short(free) {
+                if passes.time_up(queued, at(t)) || !source.short(free) {
                     break queued;
                 }
                 // The nap: until the next packet, or about a millisecond.
@@ -1819,6 +1881,185 @@ mod tests {
                 let (gaps, delay) = if lag > 0.005 { (4, 36.0) } else { (2, 32.5) };
                 assert!(h.underruns <= gaps && h.mean / 48.0 < delay, "{what}");
             }
+        }
+    }
+
+    /// `Passes` after a few seconds of passes of `period` frames, each seen at once and the queue filled to `lead` after it.
+    /// The last of them came at the returned time.
+    fn steady(period: usize, lead: usize) -> (Passes, Instant) {
+        let t0 = Instant::now();
+        let mut passes = Passes::new(480, t0);
+        passes.start(lead);
+        let mut t = t0;
+        for _ in 0..2000 {
+            t += Duration::from_secs_f64(period as f64 / RATE as f64);
+            passes.saw(lead - period, t, t);
+            passes.wrote(lead);
+        }
+        (passes, t)
+    }
+
+    #[test]
+    fn a_late_wake_is_not_taken_for_a_pass() {
+        // The cases of the review: 720 frames at 0, passes of 160 or 128 frames that are seen at once, no packet, and then a wake
+        // long after a pass. And one at 480 with more than SPARE left, and one where the thread also missed the passes before.
+        // Frames a pass, passes before the wake, how many of them were seen at once, and when the wake and the dry pass come, in ms
+        let cases = [
+            (160, 4, 3, 15.833, 16.667),
+            (128, 5, 4, 15.6, 16.0),
+            (480, 1, 0, 14.0, 20.0),
+            (160, 4, 0, 15.833, 16.667),
+        ];
+        for (period, count, seen, woke, dry) in cases {
+            let (mut passes, t0) = steady(period, 720);
+            let ms = |t: f64| t0 + Duration::from_secs_f64(t / 1000.0);
+            let pass = period as f64 / 48.0;
+            for k in 1..=seen {
+                passes.saw(720 - k * period, ms(k as f64 * pass), ms(k as f64 * pass));
+            }
+            let (left, last) = (720 - count * period, count as f64 * pass);
+            assert!(last < woke && woke < dry && dry - last < pass + 0.01);
+            // Naps of up to a millisecond, until the packet comes: it never does.
+            let mut now = woke;
+            passes.saw(left, ms(woke), ms(now));
+            while !passes.time_up(left, ms(now)) {
+                assert!(now + 1.0 < dry, "period {period}: waits at {now} ms, runs dry at {dry} ms");
+                now += 0.25;
+                passes.saw(left, ms(woke), ms(now));
+            }
+        }
+        // But a wake on time waits about as long as before: at 480, 8 ms for 240 frames.
+        let (mut passes, t0) = steady(480, 720);
+        let ms = |t: f64| t0 + Duration::from_secs_f64(t / 1000.0);
+        passes.saw(240, ms(10.0), ms(10.0));
+        assert!(!passes.time_up(240, ms(17.8)) && passes.time_up(240, ms(18.1)));
+    }
+
+    #[test]
+    fn a_wait_never_lasts_past_the_pass_that_runs_the_device_dry() {
+        // `Passes` alone, with periods that Windows tells wrong, that change, or that go from 479 to 481, a clock a little
+        // off, wakes that come late, even through passes, looks at other times, restarts, and a source that is often short.
+        let nap = 0.001;
+        let spare = SPARE as f64 / RATE as f64;
+        let (mut naps, mut stops, mut early, mut unseen) = (0u32, 0u32, 0u32, 0u32);
+        for seed in 1..=300u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut pick = |v: &[usize]| v[(rng.next() * v.len() as f64) as usize % v.len()];
+            let kinds: [&[usize]; 5] = [&[480], &[479, 480, 481, 480], &[128], &[144], &[160]];
+            let base = kinds[pick(&[0, 1, 2, 3, 4])];
+            let other = kinds[pick(&[0, 1, 2, 3, 4])];
+            let (lead, told) = (pick(&[720, 900, 1056]), pick(&[128, 160, 480]));
+            let drift = (rng.next() - 0.5) * 0.0006;
+            let (from, until) = (rng.next() * 5.0, rng.next() * 5.0 + 2.0);
+            let t0 = Instant::now();
+            let at = |t: f64| t0 + Duration::from_secs_f64(t);
+            let size = |t: f64, k: usize| {
+                let p = if (from..until).contains(&t) { other } else { base };
+                p[k % p.len()]
+            };
+            let step = |p: usize| p as f64 / RATE as f64 * (1.0 + drift);
+            // The device: when its next pass comes, which pass that is, what is queued, and what the last pass took
+            let mut dev = (rng.next() * 0.01, 0usize, lead, 0usize);
+            let run_to = |t: f64, dev: &mut (f64, usize, usize, usize)| {
+                while dev.0 <= t {
+                    let p = size(dev.0, dev.1);
+                    *dev = (dev.0 + step(p), dev.1 + 1, dev.2.saturating_sub(p), p);
+                }
+            };
+            // When the device runs dry, if nothing more is written, and whether a period longer than the one before comes
+            // first: nobody can see that coming.
+            let dry = |&(next, k, queued, last): &(f64, usize, usize, usize)| {
+                let (mut n, mut k, mut q, mut before, mut longer) = (next, k, queued, last, false);
+                loop {
+                    let p = size(n, k);
+                    longer |= before > 0 && p > before;
+                    if q < p {
+                        return (n, longer);
+                    }
+                    (q, n, k, before) = (q - p, n + step(p), k + 1, p);
+                }
+            };
+            let mut passes = Passes::new(told, at(0.0));
+            passes.start(lead);
+            let mut streak = 0;
+            let mut late = |rng: &mut Rng| {
+                if streak == 0 && rng.next() < 0.05 {
+                    streak = 1 + (rng.next() * 4.0) as usize;
+                }
+                if streak > 0 {
+                    streak -= 1;
+                    rng.next() * 0.003
+                } else {
+                    rng.next() * 0.0002
+                }
+            };
+            let mut t = 0.0;
+            while t < 5.0 {
+                if rng.next() < 0.002 {
+                    // A rest: the stream starts anew, at another time in the passes.
+                    t += 0.05 + rng.next() * 0.3;
+                    dev = (t + rng.next() * 0.01, dev.1, lead, 0);
+                    passes.start(lead);
+                }
+                let woke = dev.0 + late(&mut rng);
+                t = woke + if rng.next() < 0.05 { rng.next() * 0.002 } else { 0.0 };
+                run_to(t, &mut dev);
+                passes.saw(dev.2, at(woke), at(t));
+                let mut short = rng.next() < 0.5;
+                while short && !passes.time_up(dev.2, at(t)) {
+                    naps += 1;
+                    let (end, longer) = dry(&dev);
+                    assert!(t + nap < end || longer, "seed {seed}: waits at {t:.5} s, runs dry at {end:.5} s");
+                    unseen += (t + nap >= end) as u32;
+                    short = rng.next() > 0.1;
+                    // Until the event, or a nap: the thread may come late from either.
+                    let pass = dev.0 + late(&mut rng);
+                    t = pass.min(t + (0.5 + rng.next() * 0.5) * nap).max(t);
+                    run_to(t, &mut dev);
+                    passes.saw(dev.2, at(woke), at(t));
+                }
+                if short {
+                    stops += 1;
+                    early += (dry(&dev).0 - t > spare + 2.0 * nap) as u32;
+                }
+                dev.2 = dev.2.max(lead);
+                passes.wrote(dev.2);
+            }
+        }
+        println!("{naps} naps, {stops} stops, {early} of them early, {unseen} naps into a longer period");
+        assert!(naps > 100_000 && stops > 10_000, "{naps} naps, {stops} stops");
+        assert!(early * 5 < stops, "{early} of {stops} stops early");
+    }
+
+    #[test]
+    fn a_late_wake_and_a_late_packet_together() {
+        // The thread wakes up late, up to nearly the pass that would run the device dry, and one packet every ten seconds is
+        // late as well: the chance of a late wake, how late at most, and how late the packet is.
+        let cases = [
+            (128, 0.5, 0.0125, 0.012),
+            (128, 0.2, 0.013, 0.008),
+            (160, 0.3, 0.012, 0.012),
+            (160, 0.02, 0.012, 0.008),
+            (480, 0.3, 0.009, 0.012),
+            (480, 0.3, 0.0095, 0.012),
+        ];
+        for (period, late, slow, lag) in cases {
+            let case = Case {
+                sizes: vec![480],
+                period: vec![period],
+                late,
+                slow,
+                lag,
+                seconds: 300.0,
+                ..Case::default()
+            };
+            let h = simulate(&case);
+            assert_eq!(
+                h.dry,
+                0,
+                "period {period}, late wakes {late} up to {slow} s, {} ms late: {h:?}",
+                lag * 1000.0
+            );
         }
     }
 
