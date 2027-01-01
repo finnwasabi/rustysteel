@@ -59,6 +59,14 @@ struct Shown {
 }
 
 impl Shown {
+    /// A device that the user chose. One whose name Windows cannot tell for a moment is one of the channels only when we show it.
+    fn real(&self, d: &device::Device) -> bool {
+        if d.is_unknown() {
+            return !self.devices.contains(&d.id);
+        }
+        d.is_real()
+    }
+
     /// Takes in one default device. With `all_on` the channels were there to choose, so a real device is the choice of the
     /// user. Otherwise Windows may have picked it because a channel had gone, and that does not replace what is known.
     fn learn(&mut self, flow: i32, role: i32, id: &str, real: bool, all_on: bool) {
@@ -94,7 +102,7 @@ impl Shown {
     /// Notes the default devices of now, `all` being the devices of that flow. Only a real one is worth coming back to.
     fn remember(&mut self, flow: EDataFlow, all: &[device::Device], now: Vec<(ERole, String)>) {
         for (role, id) in now {
-            if all.iter().any(|d| d.id == id && d.is_real()) {
+            if all.iter().any(|d| d.id == id && self.real(d)) {
                 self.defaults.retain(|(f, r, _)| (*f, *r) != (flow.0, role.0));
                 self.defaults.push((flow.0, role.0, id));
             }
@@ -365,7 +373,7 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
     };
     for (flow, all) in [(eRender, &outputs), (eCapture, &inputs)] {
         for (role, id) in defaults(flow) {
-            let real = all.iter().any(|d| d.id == id && d.is_real());
+            let real = all.iter().any(|d| d.id == id && saved.real(d));
             // The first time, the defaults are from before the channels, whatever is on.
             let all_on = again && hidden.is_empty() && find(all, wanted(flow, role)).is_some();
             saved.learn(flow.0, role.0, &id, real, all_on);
@@ -481,7 +489,7 @@ pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
         for (flow, all) in [(eRender, device::list()), (eCapture, device::inputs())] {
             // When the devices cannot be listed, all defaults go back.
             let all = all.unwrap_or_default();
-            let real = |id: &str| all.iter().any(|d| d.id == id && d.is_real());
+            let real = |id: &str| all.iter().any(|d| d.id == id && saved.real(d));
             now.extend(defaults(flow).into_iter().map(|(role, id)| (flow.0, role.0, real(&id))));
         }
         // First the defaults, so that programs move once and not twice. A device that is gone leaves the choice to Windows.
@@ -649,6 +657,41 @@ mod tests {
         shown(&d).unwrap().let_go(&d, vec![]).unwrap();
         assert!(shown(&d).unwrap().own.is_empty());
         fs::remove_dir_all(d).unwrap();
+    }
+
+    fn unclear(id: &str) -> device::Device {
+        device::Device {
+            id: id.into(),
+            name: String::new(),
+            adapter: String::new(),
+        }
+    }
+
+    /// RustySteel knew the speakers, the user chose the headset, and on the way out Windows cannot tell its name for a moment.
+    #[test]
+    fn hide_keeps_a_device_of_the_user_whose_name_cannot_be_read() {
+        let mut saved = Shown::default();
+        saved.learn(eRender.0, eConsole.0, "speakers", true, false);
+        let now = [(eRender.0, eConsole.0, saved.real(&unclear("headset")))];
+        assert_eq!(saved.back(&now).count(), 0, "the speakers must not come back over the headset");
+    }
+
+    #[test]
+    fn show_keeps_the_own_choice_when_its_name_cannot_be_read() {
+        let mut saved = Shown::default();
+        saved.learn(eRender.0, eCommunications.0, "headset", true, true);
+        saved.learn(eRender.0, eCommunications.0, "headset", saved.real(&unclear("headset")), true);
+        assert_eq!(saved.own, [(eRender.0, eCommunications.0)]);
+        assert_eq!(saved.usual(eRender), ["headset"]);
+    }
+
+    #[test]
+    fn one_of_our_channels_stays_a_channel_while_its_name_cannot_be_read() {
+        let mut saved = Shown::default();
+        saved.learn(eRender.0, eConsole.0, "speakers", true, false);
+        saved.devices.push("channel".into());
+        let now = [(eRender.0, eConsole.0, saved.real(&unclear("channel")))];
+        assert_eq!(saved.back(&now).map(|d| d.2.as_str()).collect::<Vec<_>>(), ["speakers"]);
     }
 
     #[test]

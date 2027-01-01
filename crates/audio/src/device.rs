@@ -141,8 +141,13 @@ impl Device {
     /// Something to hear with, or to speak into. A channel of Sonar whose driver has just gone has no adapter any more, but a
     /// real device may have been given such a name.
     pub fn is_real(&self) -> bool {
-        let left_over = self.adapter.is_empty() && (self.name.is_empty() || self.name.starts_with(SONAR_CHANNEL));
+        let left_over = self.adapter.is_empty() && self.name.starts_with(SONAR_CHANNEL);
         !left_over && !self.is_sonar() && !self.name.starts_with(OURS) && !HOLLOW.iter().any(|h| self.adapter.ends_with(h))
+    }
+
+    /// Windows could not tell its name nor its adapter, for example for a moment while a driver goes. It may be a channel.
+    pub fn is_unknown(&self) -> bool {
+        self.name.is_empty() && self.adapter.is_empty()
     }
 
     /// The last part of the name of a channel, see `channel`. `None` for a device that is none, or of the kind that is not in use.
@@ -804,9 +809,10 @@ pub struct Choice {
     pub strict: bool,
 }
 
-/// The first wanted device that is there, else the usual one, else any real device. Never a virtual channel: that would feed back.
+/// The first wanted device that is there, else the usual one, else any real device. Never a virtual channel, nor one that may be
+/// one: that would feed back.
 pub fn pick<'a>(all: &'a [Device], choice: &Choice) -> Option<&'a Device> {
-    let real = || all.iter().filter(|d| d.is_real() && !choice.excluded.contains(&d.id));
+    let real = || all.iter().filter(|d| d.is_real() && !d.is_unknown() && !choice.excluded.contains(&d.id));
     let wanted = choice.wanted.iter().filter(|w| !choice.excluded.contains(w));
     if let (true, Some(only)) = (choice.strict, wanted.clone().next()) {
         return real().find(|d| d.id == *only);
@@ -952,6 +958,7 @@ mod tests {
         };
         for _ in 0..2 {
             assert!(pick(std::slice::from_ref(&mic), &choice).is_none());
+            assert!(pick(std::slice::from_ref(&mic), &Choice::default()).is_none(), "not even as the only one");
             mic.name.clear();
             mic.adapter.clear();
         }
