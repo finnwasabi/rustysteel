@@ -346,7 +346,14 @@ mod tests {
                 ends: 0,
                 freed: 0,
             };
-            (hand, Worker { send, ready, thread: std::thread::spawn(|| ()) })
+            (
+                hand,
+                Worker {
+                    send,
+                    ready,
+                    thread: std::thread::spawn(|| ()),
+                },
+            )
         }
 
         /// A new worker. The last one may not have looked at its end yet.
@@ -381,7 +388,9 @@ mod tests {
         fn pick_old(&mut self) {
             for old in std::mem::take(&mut self.old) {
                 while let Ok(work) = old.try_recv() {
-                    let Work::End(rest) = work else { panic!("a job for a worker that was replaced") };
+                    let Work::End(rest) = work else {
+                        panic!("a job for a worker that was replaced")
+                    };
                     self.end(rest);
                 }
             }
@@ -959,7 +968,12 @@ mod tests {
             let steps: Vec<Step> = warm.iter().chain(order.iter()).copied().collect();
             let r = both(&steps);
             let [worker, sync] = &r.tapes;
-            println!("order {i}: {} frames on tape, {} on the audio thread, worker ended {} times", worker.len(), sync.len(), r.ends);
+            println!(
+                "order {i}: {} frames on tape, {} on the audio thread, worker ended {} times",
+                worker.len(),
+                sync.len(),
+                r.ends
+            );
             assert!(r.lost == 0 && !sync.is_empty(), "order {i}");
             assert!(same_tape(&r), "order {i}: {} frames instead of {}", worker.len(), sync.len());
             assert_eq!(r.passed[0], r.passed[1], "order {i}");
@@ -980,7 +994,21 @@ mod tests {
             // In the middle of a batch: more comes after the stop, into the same batch
             &[Record(false, 48_000), p, p, Stop, p, p, Back, Poll, Back, Poll],
             // A new recording begins while the end of the old one is on its way.
-            &[Record(false, 48_000), p, p, Stop, Record(false, 48_000), p, Back, Poll, Back, Poll, p, Back, Poll],
+            &[
+                Record(false, 48_000),
+                p,
+                p,
+                Stop,
+                Record(false, 48_000),
+                p,
+                Back,
+                Poll,
+                Back,
+                Poll,
+                p,
+                Back,
+                Poll,
+            ],
             // The tape is full in the end that comes late.
             &[Record(false, 700), p, p, Stop, Back, Poll, Back, Poll],
         ];
