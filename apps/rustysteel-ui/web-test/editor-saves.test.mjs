@@ -1010,3 +1010,93 @@ test('drafts go once saved: many clips saved, loaded and left, and removed or re
   for (let i = 0; i < 4; i++) { await tick(); gc(); }
   assert.deepEqual(refs.map(r => r.deref()?.id).filter(Boolean), [], 'no clip is kept by a draft');
 });
+
+// Save trim: the new file is ours, so its texts are written also when the list does not know it yet.
+const trimOf = async (first, lists) => {
+  first.edit = { from: 2 };
+  first.title = 'Ace';
+  // The app has a list from before.
+  mock.clipsHandler = listOf(first);
+  await moments.load();
+  const c = moments.library.clips.find(x => x.id === first.id);
+  const made = { id: `${c.id}-t`, name: 'trim', path: 'C:/clips/trim.mp4', time: c.time + 5000 };
+  const notes = [];
+  mock.exportHandler = () => ({ id: made.id, name: made.name, seconds: 20, bytes: 500 });
+  const o = await open(c);
+  // The list after the file was made
+  mock.clipsHandler = lists(made);
+  return { o, made, notes };
+};
+const said = title => mock.toasts.filter(t => t.title === title).length;
+test('Save trim writes the texts of the new file when the list fails once', async () => {
+  const c = fresh('d-trim-nolist');
+  const { o, made, notes } = await trimOf(c, () => () => Promise.reject('busy'));
+  mock.editHandler = args => { if (args.id === made.id) notes.push(args.what); };
+  await o.button('Save trim').onclick();
+  assert.deepEqual(notes.map(w => w.title), ['Ace, trimmed'], 'written without a list');
+  assert.equal(said('Trim saved'), 1);
+  o.v.leave();
+});
+test('Save trim keeps refused texts while the list misses the new file, a rename wins, and Try again says the truth', async () => {
+  const c = fresh('d-trim-late');
+  const { o, made, notes } = await trimOf(c, () => listOf(c));
+  let refuse = true;
+  mock.editHandler = args => { if (args.id === made.id) { notes.push({ ...args.what, refused: refuse }); if (refuse) return Promise.reject(new Error('disk full')); } };
+  await o.button('Save trim').onclick();
+  assert.deepEqual(notes.map(w => w.title), ['Ace, trimmed'], 'tried once, also without the file in the list');
+  assert.equal(said('Trim saved'), 0);
+  const partly = mock.toasts.find(t => t.title === 'The trim is saved, but not its texts and settings');
+  assert.ok(partly?.action);
+  // Now the list has the new file, with its time: what waits for it is kept.
+  mock.clipsHandler = listOf(c, made);
+  await moments.load();
+  const clip = moments.library.clips.find(x => x.id === made.id);
+  assert.equal(moments.wanted(clip).title, 'Ace, trimmed', 'not dropped when the file is seen');
+  refuse = false;
+  await moments.edit(clip, { title: 'New title' });
+  assert.equal(notes.at(-1).title, 'New title');
+  await partly.action[1]();
+  assert.ok(!notes.slice(1).some(w => w.title === 'Ace, trimmed'), 'the rename wins');
+  assert.equal(clip.title, 'New title');
+  assert.equal(said('Trim saved'), 1, 'said once, after the texts were written');
+  o.v.leave();
+});
+test('Try again after Save trim does not say Trim saved when nothing of it was written', async () => {
+  const c = fresh('d-trim-never');
+  const { o, made, notes } = await trimOf(c, made => listOf(c));
+  mock.editHandler = args => { if (args.id === made.id) { notes.push(args.what); return Promise.reject(new Error('disk full')); } };
+  await o.button('Save trim').onclick();
+  mock.clipsHandler = listOf(c, made);
+  await moments.load();
+  const partly = mock.toasts.find(t => t.title === 'The trim is saved, but not its texts and settings');
+  await partly.action[1]();
+  assert.equal(said('Trim saved'), 0, 'not said while nothing was written');
+  assert.equal(notes.length, 2);
+  assert.equal(notes[1].title, 'Ace, trimmed');
+  o.v.leave();
+});
+
+// What is held back for a clip that is not in the list is said once.
+test('Save trim, Share and Export say once that the clip is gone when it is not in the list', async () => {
+  const c = fresh('d-held');
+  moments.library.clips = [c];
+  mock.clipsHandler = listOf(c);
+  await moments.load();
+  const clip = moments.library.clips.find(x => x.id === c.id);
+  gate();
+  const o = await open(clip);
+  o.trim('from', 4);
+  mock.clipsHandler = listOf();
+  await moments.load();
+  let files = 0;
+  mock.exportHandler = () => { files++; return { id: 'x', name: 'x', seconds: 1, bytes: 1 }; };
+  await o.button('Save trim').onclick();
+  assert.equal(said('This clip is gone'), 1, 'Save trim says it, once');
+  assert.equal(files, 0);
+  await share.share(clip, 30);
+  await share.exportClip(clip, 30);
+  assert.equal(said('This clip is gone'), 3, 'Share and Export from the list say it too');
+  assert.equal(mock.dialogs, 0);
+  assert.equal(writes.length, 0, 'nothing is written');
+  o.v.leave();
+});

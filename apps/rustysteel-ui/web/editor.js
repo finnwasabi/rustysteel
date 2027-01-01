@@ -44,8 +44,8 @@ export async function play(c) {
   const now = () => ({ edit: isEdited(e) ? structuredClone(e) : {} });
   const save = () => { clearTimeout(dirty); dirty = undefined; return edit(c, {}); };
   const changed = () => { want(c, now()); clearTimeout(dirty); dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
-  // True when all of this clip is saved
-  const flush = () => { clearTimeout(dirty); dirty = undefined; return settle(c); };
+  // True when all of this clip is saved. `say`: when it cannot be, because the clip is not in the list.
+  const flush = say => { clearTimeout(dirty); dirty = undefined; return settle(c, say); };
 
   // Playing
 
@@ -413,9 +413,9 @@ export async function play(c) {
       here ? play(c) : fill();
     }]);
   };
-  const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: tr("editor.trim_the_clip_first", "Trim the clip first"), onclick: async () => { if (await flush()) await saveTrim(c); } }, tr("editor.save_trim", "Save trim"));
-  const shareIt = async () => { video.pause(); if (await flush()) await share(c, seconds); };
-  const more = square('more', tr("editor.more", "More"), () => menu(more, [[tr("editor.share_to", "Share to..."), 'share', shareIt, { off: broken }], [tr("editor.export", "Export"), 'bring', async () => { if (await flush()) exportClip(c, seconds); }, { off: broken }], [tr("editor.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("editor.not_opened", "Not opened")))], [tr("editor.rename", "Rename"), 'rename', async () => { await retitle(c); title.value = wanted(c).label; }], [tr("editor.open_file_location", "Open file location"), 'folder', () => reveal(c)], null,
+  const saveButton = make('button', { icon: 'cut', disabled: !(e.from || e.to), title: tr("editor.trim_the_clip_first", "Trim the clip first"), onclick: async () => { if (await flush(true)) await saveTrim(c); } }, tr("editor.save_trim", "Save trim"));
+  const shareIt = async () => { video.pause(); if (await flush(true)) await share(c, seconds); };
+  const more = square('more', tr("editor.more", "More"), () => menu(more, [[tr("editor.share_to", "Share to..."), 'share', shareIt, { off: broken }], [tr("editor.export", "Export"), 'bring', async () => { if (await flush(true)) exportClip(c, seconds); }, { off: broken }], [tr("editor.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("editor.not_opened", "Not opened")))], [tr("editor.rename", "Rename"), 'rename', async () => { await retitle(c); title.value = wanted(c).label; }], [tr("editor.open_file_location", "Open file location"), 'folder', () => reveal(c)], null,
     [tr("editor.undo_all_edits", "Undo all edits"), 'reset', wipe, { off: !isEdited(e) }], [tr("editor.delete", "Delete"), 'bin', async () => { if (await discard(c)) { clearTimeout(dirty); dirty = undefined; leave(); if (all[at + 1]) play(all[at + 1]); else close(); } }, { bad: true }]]), 'square');
   const title = make('input', { type: 'text', value: w.label, ariaLabel: tr("editor.title", "Title"), maxLength: 80 });
   // What was typed meanwhile stays. Else it shows what is wanted, saved or not.
