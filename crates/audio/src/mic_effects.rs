@@ -9,6 +9,11 @@ const FRAMES: usize = 4800;
 const SHORT: Duration = Duration::from_millis(5);
 /// What a wake-up should leave of its period, as in `run_session`
 const MARGIN: Duration = Duration::from_micros(300);
+/// One sign of slow blocks can be a moment in which another program had the CPU. So they go to the worker only at a
+/// second sign, at least half a second of sound after the first and within 20 s of it, as main steps to longer pieces
+/// only after three misses within 20 s.
+const APART: u64 = RATE as u64 / 2;
+const WITHIN: u64 = 20 * RATE as u64;
 
 /// Sizes of the packets in a batch, so that the worker takes them through the chain one by one, as the audio thread would.
 /// A batch of very small packets shares the last place.
@@ -160,6 +165,9 @@ pub(super) struct Effects {
     period: Duration,
     /// Why the blocks were handed over, for the log
     said: Option<(Duration, Duration)>,
+    /// Frames that went through the AI blocks here, as the clock for the signs of slow blocks, and when the first came
+    heard: u64,
+    sign: Option<u64>,
 }
 
 /// The AI blocks on the audio thread in one wake-up: their time, and without stalls their time, the frames they took,
@@ -230,6 +238,8 @@ impl Effects {
             wake: Wake::default(),
             period: Duration::ZERO,
             said: None,
+            heard: 0,
+            sign: None,
         }
     }
 
@@ -241,9 +251,10 @@ impl Effects {
         }
     }
 
-    /// AI blocks took `spent` for a packet of `frames` on the audio thread. A catch-up that is too slow for them goes to
-    /// the worker at once, not at its end: new packets come in while it runs, so it can go on for seconds.
+    /// AI blocks took `spent` for a packet of `frames` on the audio thread. A catch-up that is too slow for them is a sign
+    /// at once, not at its end: new packets come in while it runs, so it can go on for seconds.
     fn ran(&mut self, spent: Duration, frames: usize) {
+        self.heard += frames as u64;
         let wake = &mut self.wake;
         wake.spent += spent;
         // Before the output has opened there is no period to check against, as in some tests.
@@ -262,14 +273,16 @@ impl Effects {
             wake.stall = Some((spent, frames));
         }
         let (share, more) = wake.share(self.period);
-        if more && share + MARGIN > self.period && !self.offload {
-            self.said = Some((self.wake.spent, self.period));
-            self.hand_over();
+        if more && share + MARGIN > self.period {
+            self.slow(self.wake.spent, self.period);
+            // The next sign in the catch-up is only about the sound after this one.
+            let spent = self.wake.spent;
+            self.wake = Wake { spent, ..Wake::default() };
         }
     }
 
-    /// A wake-up took `busy` of its `period`. When it was too slow only because of the AI blocks here, they go to the
-    /// worker for the rest of the session. Only the blocks for one period of sound and one packet count: a wake-up after
+    /// A wake-up took `busy` of its `period`. When it was too slow only because of the AI blocks here, that is a sign of
+    /// slow blocks, see `APART`. Only the blocks for one period of sound and one packet count: a wake-up after
     /// a stall of the thread catches up with many packets at once, and that says nothing about the blocks. But the
     /// slowest packet counts whole, as the chain takes it at once, also when the wake-up took more. A single packet whose
     /// blocks took two periods or more is a stall, which would make the worker just as late, so it does not count.
@@ -279,9 +292,23 @@ impl Effects {
         let spent = std::mem::take(&mut self.wake).spent;
         let other = busy.saturating_sub(spent);
         let slow = other + MARGIN <= period && other + share + MARGIN > period;
-        if slow && !self.offload {
+        if slow {
+            self.slow(spent, period);
+        }
+    }
+
+    /// A sign of slow blocks, which took `spent` for the period. At the second one they go to the worker for the rest of the
+    /// session, see `APART`.
+    fn slow(&mut self, spent: Duration, period: Duration) {
+        let since = self.sign.map(|first| self.heard - first);
+        if self.offload || since.is_some_and(|s| s < APART) {
+            return;
+        }
+        if since.is_some_and(|s| s <= WITHIN) {
             self.said = Some((spent, period));
             self.hand_over();
+        } else {
+            self.sign = Some(self.heard);
         }
     }
 
@@ -659,6 +686,17 @@ mod tests {
         packet: usize,
         stall: Option<(f64, f64)>,
         slow_from: f64,
+        held: Option<Held>,
+    }
+
+    /// Packets held up at the measured load, as when another program takes the CPU: from `at` on, `packets` packets take
+    /// `extra` longer, the first one of each wake-up, or all in the first wake-up (`together`).
+    #[derive(Clone, Copy)]
+    struct Held {
+        at: f64,
+        packets: usize,
+        extra: f64,
+        together: bool,
     }
 
     /// AI blocks on the audio thread took `cost`, in us.
@@ -689,6 +727,7 @@ mod tests {
             packet: 480,
             stall: None,
             slow_from: 0.0,
+            held: None,
         };
         run(case)
     }
@@ -703,6 +742,7 @@ mod tests {
             packet: size,
             stall,
             slow_from,
+            held,
         } = case;
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let drift = (rng.unit() * 2.0 - 1.0) * 1e-4;
@@ -758,6 +798,7 @@ mod tests {
         let mut event = 20_000.0;
         let mut dry = 0;
         let mut stalled = stall.is_none();
+        let mut held_left = held.map_or(0, |h| h.packets);
         let end = seconds as f64 * 1e6;
         while event < end {
             let p = period(pace);
@@ -776,6 +817,7 @@ mod tests {
                 skipped = true;
             }
             let mut now = wake + 30.0;
+            let mut first = true;
             out.new = 0;
             if let Some((job, _)) = busy.take_if(|(_, done)| *done <= now) {
                 done.send(job).unwrap();
@@ -785,7 +827,12 @@ mod tests {
                 packet += 1;
                 if way == Way::Inline || fx.here() {
                     // The chain here, which only copies in this test
-                    let cost = blocks(size);
+                    let extra = held
+                        .filter(|h| held_left > 0 && wake >= h.at && (h.together || first))
+                        .map_or(0.0, |h| h.extra);
+                    held_left -= usize::from(extra > 0.0);
+                    first = false;
+                    let cost = blocks(size) + extra;
                     now += cost;
                     charge(&mut fx, cost, size);
                     out.put(mono.as_flattened(), None);
@@ -859,12 +906,15 @@ mod tests {
     /// here are still faster than real time: seven times the measured blocks is 8.65 ms for 10 ms of sound.
     #[test]
     fn a_backlog_is_not_a_slow_filter() {
-        let loads = [4.0, 5.5, 7.0];
+        let loads = [2.0, 4.0, 5.5, 7.0];
         // For each load: when the blocks went to the worker at the latest, gaps and the longest silence on the audio thread
         // and as `Effects` decides
-        let mut worst = [0f64; 3];
-        let mut gaps = [(0, 0); 3];
-        let mut silence = [(0f64, 0f64); 3];
+        let mut worst = [0f64; 4];
+        let mut gaps = [(0, 0); 4];
+        let mut silence = [(0f64, 0f64); 4];
+        let mut cases = [0; 4];
+        // At twice the load: gaps with the worker always, cases in which it prevents gaps, and cases handed over
+        let mut twice = (0, 0, 0);
         for pace in 1..4 {
             for packet in [96, 144, 441, 480] {
                 for long in [30e3, 80e3, 200e3, 500e3] {
@@ -878,6 +928,7 @@ mod tests {
                             packet,
                             stall: Some((2e6, long)),
                             slow_from,
+                            held: None,
                         };
                         let name = format!("pace {pace}, packets of {packet}, stall of {} ms, run {seed}", long / 1000.0);
                         assert!(!run(case(1.0, 0.0)).over, "{name}: handed over for the catch-up alone");
@@ -892,9 +943,26 @@ mod tests {
                             gaps[i].1 += policy.late + policy.dry;
                             silence[i].0 = silence[i].0.max(inline.longest);
                             silence[i].1 = silence[i].1.max(policy.longest);
+                            if load == 2.0 {
+                                // Here the blocks often fit, and the two signs can take longer than the run. Only reported.
+                                let worker = run(Case {
+                                    way: Way::Worker,
+                                    ..case(load, 2e6)
+                                });
+                                twice.0 += worker.late + worker.dry;
+                                twice.1 += usize::from(inline.late + inline.dry > worker.late + worker.dry);
+                                twice.2 += usize::from(policy.over);
+                                continue;
+                            }
+                            cases[i] += 1;
                             let at = policy.over_at.unwrap_or(f64::INFINITY) - (2e6 + long);
                             worst[i] = worst[i].max(at);
-                            assert!(at < 2e6, "{name}, load {load}: slow blocks still here {} ms after the stall", at / 1000.0);
+                            // 2 s for the first sign, and the half second after it that the second needs
+                            assert!(
+                                at < 2.5e6,
+                                "{name}, load {load}: slow blocks still here {} ms after the stall",
+                                at / 1000.0
+                            );
                         }
                     }
                 }
@@ -902,16 +970,78 @@ mod tests {
         }
         for (i, load) in loads.into_iter().enumerate() {
             println!(
-                "load {load}: to the worker at most {:.0} ms after the stall; gaps {} on the audio thread, {} as decided; longest \
+                "load {load}: in {} cases to the worker at most {:.0} ms after the stall; gaps {} on the audio thread, {} as decided; longest \
                  silence {:.0} and {:.0} ms",
+                cases[i],
                 worst[i] / 1000.0,
                 gaps[i].0,
                 gaps[i].1,
                 silence[i].0 / 1000.0,
                 silence[i].1 / 1000.0
             );
-            assert!(gaps[i].1 * 2 < gaps[i].0, "load {load}");
+            assert!(gaps[i].1 * if load > 2.0 { 2 } else { 1 } < gaps[i].0, "load {load}");
         }
+        println!(
+            "load 2: the worker always has {} gaps; it prevents some in {} cases, and {} of all were handed over",
+            twice.0, twice.1, twice.2
+        );
+    }
+
+    /// At the measured load, packets held up for a moment, as when a game takes the CPU: one packet 5 to 25 ms late, and
+    /// two to four late packets in one catch-up after a stall, or one in each of a few wake-ups in a row. None of it may
+    /// hand the blocks over for the session.
+    #[test]
+    fn held_up_packets_do_not_hand_over() {
+        let mut cases = vec![];
+        for extra in [5e3, 8e3, 12e3, 18e3, 25e3] {
+            cases.push((1, extra, false, None));
+        }
+        for packets in 2..=4 {
+            for extra in [8e3, 25e3] {
+                cases.push((packets, extra, false, None));
+                for long in [30e3, 80e3, 500e3] {
+                    cases.push((packets, extra, true, Some((3e6, long))));
+                }
+            }
+        }
+        let (mut runs, mut over) = (0, vec![]);
+        for pace in 1..4 {
+            for packet in [144, 480] {
+                for seed in 1..=2 {
+                    for &(packets, extra, together, stall) in &cases {
+                        let r = run(Case {
+                            way: Way::Policy,
+                            pace,
+                            load: 1.0,
+                            seed,
+                            seconds: 8,
+                            packet,
+                            stall,
+                            slow_from: 0.0,
+                            held: Some(Held {
+                                at: 3e6,
+                                packets,
+                                extra,
+                                together,
+                            }),
+                        });
+                        runs += 1;
+                        if r.over {
+                            let way = if together { "in one catch-up" } else { "in wake-ups in a row" };
+                            over.push(format!(
+                                "pace {pace}, packets of {packet}, run {seed}: {packets} x {} ms {way}",
+                                extra / 1000.0
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        println!("{} of {runs} runs handed over", over.len());
+        for o in &over {
+            println!("  {o}");
+        }
+        assert!(over.is_empty());
     }
 
     /// Blocks slower than real time: nine times the measured ones are 11.1 ms for 10 ms of sound. On the audio thread a
@@ -930,6 +1060,7 @@ mod tests {
                     packet,
                     stall: Some((2e6, 80e3)),
                     slow_from: 2e6,
+                    held: None,
                 };
                 let policy = run(case);
                 let inline = run(Case { way: Way::Inline, ..case });
@@ -959,12 +1090,31 @@ mod tests {
             charge(&mut fx, 1236.0, 480);
         }
         fx.wrote(us(10_200.0), period);
-        assert!(!fx.offload, "normal blocks");
+        assert!(fx.sign.is_none(), "normal blocks");
         for _ in 0..8 {
             charge(&mut fx, 6000.0, 480);
         }
         fx.wrote(us(48_300.0), period);
-        assert!(fx.offload, "blocks of 6 ms for 10 ms of sound");
+        assert!(fx.sign.is_some() && !fx.offload, "blocks of 6 ms for 10 ms of sound: a sign");
+        // A second one within half a second of sound is the same moment, and one after it hands over.
+        for _ in 0..30 {
+            charge(&mut fx, 1236.0, 480);
+            fx.wrote(us(1300.0), period);
+        }
+        for _ in 0..8 {
+            charge(&mut fx, 6000.0, 480);
+        }
+        fx.wrote(us(48_300.0), period);
+        assert!(!fx.offload, "too soon");
+        for _ in 0..10 {
+            charge(&mut fx, 1236.0, 480);
+            fx.wrote(us(1300.0), period);
+        }
+        for _ in 0..8 {
+            charge(&mut fx, 6000.0, 480);
+        }
+        fx.wrote(us(48_300.0), period);
+        assert!(fx.offload, "the second sign");
     }
 
     /// In a catch-up at 5 ms, one packet whose blocks take longer than the period is too slow, however many came with it.
@@ -990,7 +1140,7 @@ mod tests {
                 busy += t;
             }
             fx.wrote(us(busy), period);
-            assert_eq!(fx.offload, slow, "blocks of {cost} us and {odd:?}");
+            assert_eq!(fx.sign.is_some(), slow, "blocks of {cost} us and {odd:?}");
         }
         // A short catch-up with a stall in it: the stall does not count for the others either.
         let mut fx = Effects::new(&plans().0);
@@ -999,7 +1149,7 @@ mod tests {
             charge(&mut fx, t, 480);
         }
         fx.wrote(us(24_994.0), period);
-        assert!(!fx.offload, "a stall and three normal packets");
+        assert!(fx.sign.is_none(), "a stall and three normal packets");
     }
 
     /// When the worker is free again
@@ -1055,8 +1205,9 @@ mod tests {
                     assert!(policy.4 == 0 && policy.1 <= inline.1 + 0.2 && policy.2 <= inline.2 + 0.5, "pace {pace}");
                     assert!(policy.1 + 3.0 < worker.1, "pace {pace}");
                 } else if load >= 2.0 {
-                    // Slow blocks: the worker after the first time they made a write late
-                    assert!(policy.0 * 4 < inline.0, "pace {pace}, load {load}");
+                    // Slow blocks: the worker after the second time they made a write late
+                    // Half a second of sound between the two signs costs some at twice the load in these short runs.
+                    assert!(policy.0 * if load < 4.0 { 2 } else { 4 } < inline.0, "pace {pace}, load {load}");
                     assert!(load < 4.0 || policy.4 as u64 == seeds, "pace {pace}");
                 }
             }
