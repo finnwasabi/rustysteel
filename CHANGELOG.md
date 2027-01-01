@@ -7,6 +7,11 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Fixed
 - A device whose name and adapter Windows cannot read is not used as the microphone until they can be read, so a virtual microphone cannot feed back.
 
+## [0.13.18] - 2027-01-01
+
+### Fixed
+- Switching presets during a save preserves the last edit to each preset. Reset, Copy, Delete, Rename, and Export respect pending changes, and copying a preset no longer overrides a newer selection. This fixes reproducible preset-edit ordering issues; intermittent Chat audio clarity still needs real-world feedback.
+
 ## [0.13.17] - 2027-01-01
 
 ### Fixed
