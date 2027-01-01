@@ -691,6 +691,21 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    #[test]
+    fn an_active_replacement_is_saved_even_if_the_defaults_stay_put() {
+        let mut saved = Shown::default();
+        let mut channel = device::Device {
+            id: "old".into(),
+            name: "SteelSeries Sonar - Microphone".into(),
+            adapter: "SteelSeries Sonar Virtual Audio Device".into(),
+        };
+        assert!(saved.track(false, std::iter::once(&channel), &[]));
+        channel.id = "new".into();
+        assert!(saved.track(true, std::iter::once(&channel), &[]));
+        assert_eq!(saved.devices, ["old", "new"]);
+        assert!(!saved.track(true, std::iter::once(&channel), &[]));
+    }
+
     fn unclear(id: &str) -> device::Device {
         device::Device {
             id: id.into(),
