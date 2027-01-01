@@ -171,6 +171,31 @@ struct Wake {
     frames: usize,
     largest: usize,
     slowest: Duration,
+    /// The first packet that took two periods or more, as long as it is the only one, and whether another came
+    stall: Option<(Duration, usize)>,
+    stalls: bool,
+}
+
+impl Wake {
+    fn count(&mut self, spent: Duration, frames: usize) {
+        self.blocks += spent;
+        self.frames += frames;
+        self.largest = self.largest.max(frames);
+        self.slowest = self.slowest.max(spent);
+    }
+
+    /// The time of the blocks for one period of sound and one packet, but at least that of the slowest packet, and
+    /// whether more sound than that came: a catch-up.
+    fn share(&self, period: Duration) -> (Duration, bool) {
+        let normal = (period.as_secs_f64() * f64::from(RATE)) as usize + self.largest;
+        let more = self.frames > normal;
+        let share = if more {
+            self.blocks.mul_f64(normal as f64 / self.frames as f64)
+        } else {
+            self.blocks
+        };
+        (share.max(self.slowest), more)
+    }
 }
 
 impl Effects {
@@ -216,42 +241,44 @@ impl Effects {
         }
     }
 
-    /// AI blocks took `spent` for a packet of `frames` on the audio thread.
+    /// AI blocks took `spent` for a packet of `frames` on the audio thread. A catch-up that is too slow for them goes to
+    /// the worker at once, not at its end: new packets come in while it runs, so it can go on for seconds.
     fn ran(&mut self, spent: Duration, frames: usize) {
         let wake = &mut self.wake;
         wake.spent += spent;
-        // Longer is a stall of the thread, see `wrote`.
-        if spent < 2 * self.period {
-            wake.blocks += spent;
-            wake.frames += frames;
-            wake.largest = wake.largest.max(frames);
-            wake.slowest = wake.slowest.max(spent);
+        // Before the output has opened there is no period to check against, as in some tests.
+        if self.period.is_zero() {
+            return;
+        }
+        if spent < 2 * self.period || wake.stalls {
+            wake.count(spent, frames);
+        } else if let Some((first, n)) = wake.stall.take() {
+            // One packet that took two periods or more is a stall of the thread, see `wrote`. Two in one wake-up are the
+            // blocks.
+            wake.stalls = true;
+            wake.count(first, n);
+            wake.count(spent, frames);
+        } else {
+            wake.stall = Some((spent, frames));
+        }
+        let (share, more) = wake.share(self.period);
+        if more && share + MARGIN > self.period && !self.offload {
+            self.said = Some((self.wake.spent, self.period));
+            self.hand_over();
         }
     }
 
     /// A wake-up took `busy` of its `period`. When it was too slow only because of the AI blocks here, they go to the
     /// worker for the rest of the session. Only the blocks for one period of sound and one packet count: a wake-up after
     /// a stall of the thread catches up with many packets at once, and that says nothing about the blocks. But the
-    /// slowest packet counts whole, as the chain takes it at once, also when the wake-up took more. A packet whose blocks
-    /// took two periods or more is a stall, which would make the worker just as late, so it does not count. Called after
-    /// the write, so that a start of the worker does not delay it.
+    /// slowest packet counts whole, as the chain takes it at once, also when the wake-up took more. A single packet whose
+    /// blocks took two periods or more is a stall, which would make the worker just as late, so it does not count.
+    /// Called after the write, so that a start of the worker does not delay it.
     pub(super) fn wrote(&mut self, busy: Duration, period: Duration) {
-        let Wake {
-            spent,
-            blocks,
-            frames,
-            largest,
-            slowest,
-        } = std::mem::take(&mut self.wake);
-        let normal = (period.as_secs_f64() * f64::from(RATE)) as usize + largest;
-        let share = if frames > normal {
-            blocks.mul_f64(normal as f64 / frames as f64)
-        } else {
-            blocks
-        };
-        let share = share.max(slowest);
+        let (share, _) = self.wake.share(period);
+        let spent = std::mem::take(&mut self.wake).spent;
         let other = busy.saturating_sub(spent);
-        let slow = other + MARGIN <= period && other + share + MARGIN > period && share < 2 * period;
+        let slow = other + MARGIN <= period && other + share + MARGIN > period;
         if slow && !self.offload {
             self.said = Some((spent, period));
             self.hand_over();
@@ -613,9 +640,11 @@ mod tests {
         delays: Vec<f64>,
         /// Steps to a longer piece
         steps: u32,
-        /// `Effects` had handed the blocks to the worker by the end, and when it did
+        /// `Effects` had handed the blocks to the worker by the end, and when it did: in a catch-up, or at the write
         over: bool,
         over_at: Option<f64>,
+        /// The longest time from one write to the next, in us
+        longest: f64,
     }
 
     /// One run: `packet` frames at a time, one stall of the output thread (when, how long), and `load` for the blocks from
@@ -761,6 +790,11 @@ mod tests {
                     charge(&mut fx, cost, size);
                     out.put(mono.as_flattened(), None);
                     out.note_arrival(size);
+                    // Handed over in the middle of a catch-up
+                    swap(&mut fx);
+                    if way == Way::Policy && fx.offload && result.over_at.is_none() {
+                        result.over_at = Some(now);
+                    }
                 } else {
                     fx.feed(&mut mono, &mut health, &mut out).unwrap();
                     if let Ok(Work::Job(mut job)) = jobs.try_recv() {
@@ -777,11 +811,12 @@ mod tests {
             out.line.take(&mut piece[..size], out.new);
             let write = now + 20.0;
             let late = skipped || write > event + p;
+            result.longest = result.longest.max(write - free);
             free = write;
             fx.wrote(us(write - wake), us(p));
             swap(&mut fx);
             if way == Way::Policy && fx.offload && result.over_at.is_none() {
-                result.over_at = Some(wake);
+                result.over_at = Some(write);
             }
             let missing = out.line.dry - dry;
             dry = out.line.dry;
@@ -820,12 +855,16 @@ mod tests {
     }
 
     /// After a stall of the output thread it catches up with many packets at once. That must not count as slow blocks, but
-    /// blocks that are really too slow must still go to the worker, during the catch-up or soon after it.
+    /// blocks that are really too slow must still go to the worker, during the catch-up or soon after it. All slow loads
+    /// here are still faster than real time: seven times the measured blocks is 8.65 ms for 10 ms of sound.
     #[test]
     fn a_backlog_is_not_a_slow_filter() {
-        let mut worst: f64 = 0.0;
-        // Gaps with slow blocks, on the audio thread and as `Effects` decides
-        let mut gaps = (0, 0);
+        let loads = [4.0, 5.5, 7.0];
+        // For each load: when the blocks went to the worker at the latest, gaps and the longest silence on the audio thread
+        // and as `Effects` decides
+        let mut worst = [0f64; 3];
+        let mut gaps = [(0, 0); 3];
+        let mut silence = [(0f64, 0f64); 3];
         for pace in 1..4 {
             for packet in [96, 144, 441, 480] {
                 for long in [30e3, 80e3, 200e3, 500e3] {
@@ -842,24 +881,72 @@ mod tests {
                         };
                         let name = format!("pace {pace}, packets of {packet}, stall of {} ms, run {seed}", long / 1000.0);
                         assert!(!run(case(1.0, 0.0)).over, "{name}: handed over for the catch-up alone");
-                        // Four times slower from the stall on
-                        let policy = run(case(4.0, 2e6));
-                        let inline = run(Case {
-                            way: Way::Inline,
-                            ..case(4.0, 2e6)
-                        });
-                        gaps.0 += inline.late + inline.dry;
-                        gaps.1 += policy.late + policy.dry;
-                        let at = policy.over_at.unwrap_or(f64::INFINITY) - (2e6 + long);
-                        worst = worst.max(at);
-                        assert!(at < 2e6, "{name}: slow blocks still here {} ms after the stall", at / 1000.0);
+                        for (i, load) in loads.into_iter().enumerate() {
+                            // Slower from the stall on
+                            let policy = run(case(load, 2e6));
+                            let inline = run(Case {
+                                way: Way::Inline,
+                                ..case(load, 2e6)
+                            });
+                            gaps[i].0 += inline.late + inline.dry;
+                            gaps[i].1 += policy.late + policy.dry;
+                            silence[i].0 = silence[i].0.max(inline.longest);
+                            silence[i].1 = silence[i].1.max(policy.longest);
+                            let at = policy.over_at.unwrap_or(f64::INFINITY) - (2e6 + long);
+                            worst[i] = worst[i].max(at);
+                            assert!(at < 2e6, "{name}, load {load}: slow blocks still here {} ms after the stall", at / 1000.0);
+                        }
                     }
                 }
             }
         }
-        println!("slow blocks went to the worker at most {:.0} ms after the stall", worst / 1000.0);
-        println!("gaps with slow blocks: {} on the audio thread, {} as decided", gaps.0, gaps.1);
-        assert!(gaps.1 * 2 < gaps.0);
+        for (i, load) in loads.into_iter().enumerate() {
+            println!(
+                "load {load}: to the worker at most {:.0} ms after the stall; gaps {} on the audio thread, {} as decided; longest \
+                 silence {:.0} and {:.0} ms",
+                worst[i] / 1000.0,
+                gaps[i].0,
+                gaps[i].1,
+                silence[i].0 / 1000.0,
+                silence[i].1 / 1000.0
+            );
+            assert!(gaps[i].1 * 2 < gaps[i].0, "load {load}");
+        }
+    }
+
+    /// Blocks slower than real time: nine times the measured ones are 11.1 ms for 10 ms of sound. On the audio thread a
+    /// catch-up then does not end, as more sound comes in than it can take. The worker cannot keep up either, but the output
+    /// goes on: what does not fit into the queue for the worker is left out, with a fade.
+    #[test]
+    fn slower_than_real_time() {
+        for pace in 1..4 {
+            for packet in [144, 480] {
+                let case = Case {
+                    way: Way::Policy,
+                    pace,
+                    load: 9.0,
+                    seed: 1,
+                    seconds: 8,
+                    packet,
+                    stall: Some((2e6, 80e3)),
+                    slow_from: 2e6,
+                };
+                let policy = run(case);
+                let inline = run(Case { way: Way::Inline, ..case });
+                let at = policy.over_at.unwrap_or(f64::INFINITY) - 2.08e6;
+                println!(
+                    "pace {pace}, packets of {packet}: to the worker {:.0} ms after the stall; gaps {} on the audio thread, {} as \
+                     decided; longest silence {:.0} and {:.0} ms",
+                    at / 1000.0,
+                    inline.late + inline.dry,
+                    policy.late + policy.dry,
+                    inline.longest / 1000.0,
+                    policy.longest / 1000.0
+                );
+                assert!(at < 2e6, "pace {pace}, packets of {packet}");
+                assert!(inline.longest > 3e6 && policy.longest < 1e6, "pace {pace}, packets of {packet}");
+            }
+        }
     }
 
     /// The numbers from the review: eight packets after an 80 ms stall, at 10 ms.
