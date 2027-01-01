@@ -18,7 +18,7 @@ use std::{
     sync::{
         atomic::{
             AtomicBool, AtomicU32, AtomicUsize,
-            Ordering::{Acquire, Relaxed, Release},
+            Ordering::{Relaxed, Release, SeqCst},
         },
         Arc, Mutex,
     },
@@ -220,21 +220,44 @@ impl Shared {
         }
     }
 
-    /// Stops the test recording. True when one ran.
+    /// Stops the test recording. True when one ran. Sound that the audio thread took for it before is in `owed` by now,
+    /// see `Effects::feed`.
     fn stop_test(&self) -> bool {
-        running(self.take.fetch_and(!1, Relaxed))
+        running(self.take.fetch_and(!1, SeqCst))
     }
 
     fn recording(&self) -> bool {
         running(self.take.load(Relaxed))
     }
 
-    /// Waits until the tape has what the effects worker still had of it, but not long. Not for the audio thread.
+    /// After a stop: waits until the tape has all that the audio thread took for it, but not long. Not for the audio thread.
     fn settle(&self) {
         let until = Instant::now() + Duration::from_millis(250);
-        while self.owed.load(Acquire) > 0 && Instant::now() < until {
+        while self.owed.load(SeqCst) > 0 {
+            if Instant::now() >= until {
+                // What is still out there must not come onto a tape that is read now. A new number makes it old sound.
+                let _tape = lock(&self.tape);
+                let take = self.take.load(Relaxed);
+                if !running(take) {
+                    _ = self.take.compare_exchange(take, take + 2, Relaxed, Relaxed);
+                }
+                return;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// The tape for Play, after a stop
+    fn played(&self) -> Vec<f32> {
+        self.settle();
+        lock(&self.tape).samples.clone()
+    }
+
+    /// Stops the tuning recording and takes its tape.
+    fn tuned(&self) -> Tape {
+        self.stop_test();
+        self.settle();
+        std::mem::take(&mut *lock(&self.tape))
     }
 }
 
@@ -324,8 +347,7 @@ impl Mic {
                 self.record_test(false);
             }
             Test::Playing => {
-                s.settle();
-                self.play_sample(lock(&s.tape).samples.clone());
+                self.play_sample(s.played());
             }
         }
     }
@@ -359,8 +381,7 @@ impl Mic {
 
     /// Hand the tuning recording over to the review. It is never written to disk.
     pub fn take_tuning_tape(&self) -> std::io::Result<(String, Vec<f32>)> {
-        self.shared.settle();
-        let tape = std::mem::take(&mut *lock(&self.shared.tape));
+        let tape = self.shared.tuned();
         self.shared.taped.store(0, Relaxed);
         if tape.changed {
             return Err(std::io::Error::other("The microphone changed during tuning. Please tune again."));
@@ -1224,12 +1245,13 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             shared.late.fetch_add(1, Relaxed);
             health.late += 1;
         }
-        chain.wrote(busy, period);
         if let Some((p, line)) = &mut out.monitor {
             let free = LEAD.min(p.size).saturating_sub(p.queued()?);
             line.take(&mut piece[..free], 0);
             p.write(&piece[..free])?;
         }
+        // After both writes, as it may start the worker
+        chain.wrote(busy, period);
     }
     // SAFETY: stopping is allowed in any state.
     unsafe {

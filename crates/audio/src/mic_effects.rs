@@ -105,10 +105,19 @@ struct Worker {
 }
 
 impl Worker {
-    fn start() -> Self {
+    /// `said` is why the blocks were handed over: how long they took, and of which period. This thread logs it, so that the
+    /// audio thread does not write a file.
+    fn start(said: Option<(Duration, Duration)>) -> Self {
         let (send, jobs) = sync_channel::<Work>(1);
         let (done, ready) = sync_channel(1);
         let thread = named("microphone effects", move || {
+            if let Some((spent, period)) = said {
+                log!(
+                    "microphone: AI noise cancelling took {} ms of {} ms, moving it off the audio thread",
+                    spent.as_millis(),
+                    period.as_millis()
+                );
+            }
             let mut task = 0;
             // SAFETY: the task index lives through the call. Priority is optional.
             let _priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.ok().map(Priority);
@@ -146,8 +155,22 @@ pub(super) struct Effects {
     dropping: bool,
     /// AI blocks go to the worker. Once set, for the rest of the session.
     offload: bool,
-    /// Time of the AI blocks on the audio thread since the last wake-up
+    /// The AI blocks on the audio thread since the last wake-up, and the period of the output
+    wake: Wake,
+    period: Duration,
+    /// Why the blocks were handed over, for the log
+    said: Option<(Duration, Duration)>,
+}
+
+/// The AI blocks on the audio thread in one wake-up: their time, and without stalls their time, the frames they took,
+/// the largest packet and the time of the slowest packet
+#[derive(Default)]
+struct Wake {
     spent: Duration,
+    blocks: Duration,
+    frames: usize,
+    largest: usize,
+    slowest: Duration,
 }
 
 impl Effects {
@@ -179,30 +202,58 @@ impl Effects {
             splice: Splice::default(),
             dropping: false,
             offload: false,
-            spent: Duration::ZERO,
+            wake: Wake::default(),
+            period: Duration::ZERO,
+            said: None,
         }
     }
 
     /// The output opened with pieces of `period`, at the start or after a step to longer pieces, which keeps the worker.
     pub(super) fn opened(&mut self, period: Duration) {
-        self.spent = Duration::ZERO;
+        (self.wake, self.period) = (Wake::default(), period);
         if period < SHORT {
             self.hand_over();
         }
     }
 
+    /// AI blocks took `spent` for a packet of `frames` on the audio thread.
+    fn ran(&mut self, spent: Duration, frames: usize) {
+        let wake = &mut self.wake;
+        wake.spent += spent;
+        // Longer is a stall of the thread, see `wrote`.
+        if spent < 2 * self.period {
+            wake.blocks += spent;
+            wake.frames += frames;
+            wake.largest = wake.largest.max(frames);
+            wake.slowest = wake.slowest.max(spent);
+        }
+    }
+
     /// A wake-up took `busy` of its `period`. When it was too slow only because of the AI blocks here, they go to the
-    /// worker for the rest of the session. Blocks that took more than two periods are a stall, which would make the worker
-    /// just as late, so they do not count. Called after the write, so that a start of the worker does not delay it.
+    /// worker for the rest of the session. Only the blocks for one period of sound and one packet count: a wake-up after
+    /// a stall of the thread catches up with many packets at once, and that says nothing about the blocks. But the
+    /// slowest packet counts whole, as the chain takes it at once, also when the wake-up took more. A packet whose blocks
+    /// took two periods or more is a stall, which would make the worker just as late, so it does not count. Called after
+    /// the write, so that a start of the worker does not delay it.
     pub(super) fn wrote(&mut self, busy: Duration, period: Duration) {
-        let spent = std::mem::take(&mut self.spent);
-        let slow = busy + MARGIN > period && busy.saturating_sub(spent) + MARGIN <= period && spent < 2 * period;
+        let Wake {
+            spent,
+            blocks,
+            frames,
+            largest,
+            slowest,
+        } = std::mem::take(&mut self.wake);
+        let normal = (period.as_secs_f64() * f64::from(RATE)) as usize + largest;
+        let share = if frames > normal {
+            blocks.mul_f64(normal as f64 / frames as f64)
+        } else {
+            blocks
+        };
+        let share = share.max(slowest);
+        let other = busy.saturating_sub(spent);
+        let slow = other + MARGIN <= period && other + share + MARGIN > period && share < 2 * period;
         if slow && !self.offload {
-            log!(
-                "microphone: AI noise cancelling took {} ms of {} ms, moving it off the audio thread",
-                spent.as_millis(),
-                period.as_millis()
-            );
+            self.said = Some((spent, period));
             self.hand_over();
         }
     }
@@ -231,7 +282,7 @@ impl Effects {
         job.output.reserve(FRAMES + 480);
         self.waiting.reserve(FRAMES);
         self.ended = None;
-        self.worker = Some(Worker::start());
+        self.worker = Some(Worker::start(self.said.take()));
     }
 
     pub(super) fn set(&mut self, plan: &Plan) {
@@ -258,9 +309,14 @@ impl Effects {
         if self.waiting.is_empty() && mono.is_empty() {
             return Ok(());
         }
+        // Counted before the look, so that a stop that the look does not see yet waits for this packet in `settle`. Both
+        // sides write, then read, all in one order.
+        out.shared.owed.store(self.owed + mono.len(), SeqCst);
         // One look for the whole packet: which recording runs, if one does
-        let now = out.shared.take.load(Relaxed);
+        let now = out.shared.take.load(SeqCst);
         let (take, recording) = (which(now), running(now));
+        #[cfg(test)]
+        tests::between();
         if self.here() {
             if let Some(job) = self.job.as_mut() {
                 if let Some(plan) = self.plan.take() {
@@ -281,7 +337,11 @@ impl Effects {
                 self.dropping = false;
                 let clock = job.chain.uses_ai().then(Instant::now);
                 out.packet(&mut job.chain, mono, recording.then_some(take));
-                self.spent += clock.map_or(Duration::ZERO, |t| t.elapsed());
+                if let Some(clock) = clock {
+                    self.ran(clock.elapsed(), mono.len());
+                }
+                // It is on the tape.
+                out.shared.owed.store(self.owed, Release);
                 return Ok(());
             }
         }
@@ -312,9 +372,10 @@ impl Effects {
             self.packets.add(n);
             if self.end.is_none() {
                 self.owed += n;
-                out.shared.owed.store(self.owed, Release);
             }
         }
+        // What goes on the tape later; the rest of the packet is not counted any more.
+        out.shared.owed.store(self.owed, Release);
         if self.job.is_some() {
             self.send()?;
         }
@@ -342,6 +403,19 @@ impl Effects {
 mod tests {
     use super::super::tests::voice_plan;
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// Runs in `Effects::feed` right after the look at the recording
+        static BETWEEN: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn between() {
+        let hook = BETWEEN.with(|b| b.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook();
+        }
+    }
 
     fn out<'a>(state: &'a Shared, input: &'a str) -> Out<'a> {
         Out {
@@ -539,8 +613,28 @@ mod tests {
         delays: Vec<f64>,
         /// Steps to a longer piece
         steps: u32,
-        /// `Effects` had handed the blocks to the worker by the end.
+        /// `Effects` had handed the blocks to the worker by the end, and when it did
         over: bool,
+        over_at: Option<f64>,
+    }
+
+    /// One run: `packet` frames at a time, one stall of the output thread (when, how long), and `load` for the blocks from
+    /// `slow_from` on. Before that they take the measured time.
+    #[derive(Clone, Copy)]
+    struct Case {
+        way: Way,
+        pace: usize,
+        load: f64,
+        seed: u64,
+        seconds: usize,
+        packet: usize,
+        stall: Option<(f64, f64)>,
+        slow_from: f64,
+    }
+
+    /// AI blocks on the audio thread took `cost`, in us.
+    fn charge(fx: &mut Effects, cost: f64, frames: usize) {
+        fx.ran(us(cost), frames);
     }
 
     /// A frame of the test sound. It goes up slowly, so that every frame tells when it was captured.
@@ -556,20 +650,46 @@ mod tests {
     /// each event of its own clock, exclusive at 3, 5 or 10 ms (`pace` 0 to 2), or the shared mixer at 10 ms (`pace` 3),
     /// written at once on wake. All ways get the same arrivals, the same block costs and the same wake-ups from `seed`,
     /// and on the exclusive path they step to a longer piece after three misses within 20 s, as main does.
-    fn paired(way: Way, mut pace: usize, load: f64, seed: u64, seconds: usize) -> Paired {
+    fn paired(way: Way, pace: usize, load: f64, seed: u64, seconds: usize) -> Paired {
+        let case = Case {
+            way,
+            pace,
+            load,
+            seed,
+            seconds,
+            packet: 480,
+            stall: None,
+            slow_from: 0.0,
+        };
+        run(case)
+    }
+
+    fn run(case: Case) -> Paired {
+        let Case {
+            way,
+            mut pace,
+            load,
+            seed,
+            seconds,
+            packet: size,
+            stall,
+            slow_from,
+        } = case;
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let drift = (rng.unit() * 2.0 - 1.0) * 1e-4;
         let start = rng.unit() * 10_000.0;
         let frame = 1e6 / 48_000.0 * (1.0 + drift);
         let mut arrivals = vec![];
         let mut last = 0f64;
-        for p in 1..=seconds * 100 {
-            last = last.max(start + p as f64 * 480.0 * frame + rng.unit() * 1000.0);
+        for p in 1..=seconds * 48_000 / size {
+            last = last.max(start + (p * size) as f64 * frame + rng.unit() * 1000.0);
             arrivals.push(last);
         }
-        let costs: Vec<f64> = (0..=arrivals.len())
-            .map(|_| {
+        // One for each block of 480 frames
+        let costs: Vec<f64> = (0..=seconds * 100)
+            .map(|b| {
                 let r = rng.unit();
+                let load = if b as f64 * 10_000.0 >= slow_from { load } else { 1.0 };
                 let cost = load * COSTS[usize::from(r > 0.98) + usize::from(r > 0.99)];
                 cost + if rng.unit() < 1.0 / 4000.0 { 20_000.0 } else { 0.0 }
             })
@@ -596,18 +716,30 @@ mod tests {
         swap(&mut fx);
         let mut busy: Option<(Box<Job>, f64)> = None;
         let mut free = 0f64;
-        let (mut packet, mut block) = (0, 0);
+        let (mut packet, mut block, mut fed) = (0, 0, 0);
+        // The blocks that `frames` more frames through the chain complete
+        let mut blocks = |frames: usize| {
+            let (first, n) = (block, (fed + frames) / 480 - fed / 480);
+            (block, fed) = (block + n, fed + frames);
+            costs[first..first + n].iter().sum::<f64>()
+        };
         let mut result = Paired::default();
         let mut piece = [0.0; 480];
         let mut misses = (0f64, 0);
         let mut event = 20_000.0;
         let mut dry = 0;
+        let mut stalled = stall.is_none();
         let end = seconds as f64 * 1e6;
         while event < end {
             let p = period(pace);
             let jitter = wakes.unit() * if pace == 3 { 1000.0 } else { 200.0 };
-            let stall = if wakes.unit() < 1.0 / 4000.0 { 6000.0 } else { 0.0 };
-            let wake = (event + jitter + stall).max(free);
+            let short_stall = if wakes.unit() < 1.0 / 4000.0 { 6000.0 } else { 0.0 };
+            let mut wake = (event + jitter + short_stall).max(free);
+            if let Some((at, long)) = stall.filter(|(at, _)| !stalled && event >= *at) {
+                // The output thread does not run for a while, and the microphone goes on.
+                wake = wake.max(at + long);
+                stalled = true;
+            }
             // Events that came while the thread was busy are one wake-up, and their pieces are missing.
             let mut skipped = false;
             while wake >= event + p {
@@ -620,22 +752,20 @@ mod tests {
                 done.send(job).unwrap();
             }
             while packet < arrivals.len() && arrivals[packet] <= now {
-                let mut mono: Vec<[f32; 1]> = (packet * 480..packet * 480 + 480).map(|k| [ramp(k)]).collect();
+                let mut mono: Vec<[f32; 1]> = (packet * size..packet * size + size).map(|k| [ramp(k)]).collect();
                 packet += 1;
                 if way == Way::Inline || fx.here() {
                     // The chain here, which only copies in this test
-                    now += costs[block];
-                    fx.spent += us(costs[block]);
-                    block += 1;
+                    let cost = blocks(size);
+                    now += cost;
+                    charge(&mut fx, cost, size);
                     out.put(mono.as_flattened(), None);
-                    out.note_arrival(480);
+                    out.note_arrival(size);
                 } else {
                     fx.feed(&mut mono, &mut health, &mut out).unwrap();
                     if let Ok(Work::Job(mut job)) = jobs.try_recv() {
                         copy(&mut job);
-                        let blocks = job.input.len() / 480;
-                        let done = now.max(free_worker(&busy)) + costs[block..block + blocks].iter().sum::<f64>();
-                        block += blocks;
+                        let done = now.max(free_worker(&busy)) + blocks(job.input.len());
                         busy = Some((job, done));
                     }
                 }
@@ -650,6 +780,9 @@ mod tests {
             free = write;
             fx.wrote(us(write - wake), us(p));
             swap(&mut fx);
+            if way == Way::Policy && fx.offload && result.over_at.is_none() {
+                result.over_at = Some(wake);
+            }
             let missing = out.line.dry - dry;
             dry = out.line.dry;
             result.late += u32::from(late);
@@ -680,9 +813,106 @@ mod tests {
             }
             event += p;
         }
-        assert_eq!(health.truncated_frames, 0);
+        // A long stall can fill the buffer for the worker.
+        assert!(stall.is_some() || health.truncated_frames == 0);
         result.over = way == Way::Policy && fx.offload;
         result
+    }
+
+    /// After a stall of the output thread it catches up with many packets at once. That must not count as slow blocks, but
+    /// blocks that are really too slow must still go to the worker, during the catch-up or soon after it.
+    #[test]
+    fn a_backlog_is_not_a_slow_filter() {
+        let mut worst: f64 = 0.0;
+        // Gaps with slow blocks, on the audio thread and as `Effects` decides
+        let mut gaps = (0, 0);
+        for pace in 1..4 {
+            for packet in [96, 144, 441, 480] {
+                for long in [30e3, 80e3, 200e3, 500e3] {
+                    for seed in 1..=2 {
+                        let case = |load, slow_from| Case {
+                            way: Way::Policy,
+                            pace,
+                            load,
+                            seed,
+                            seconds: 8,
+                            packet,
+                            stall: Some((2e6, long)),
+                            slow_from,
+                        };
+                        let name = format!("pace {pace}, packets of {packet}, stall of {} ms, run {seed}", long / 1000.0);
+                        assert!(!run(case(1.0, 0.0)).over, "{name}: handed over for the catch-up alone");
+                        // Four times slower from the stall on
+                        let policy = run(case(4.0, 2e6));
+                        let inline = run(Case {
+                            way: Way::Inline,
+                            ..case(4.0, 2e6)
+                        });
+                        gaps.0 += inline.late + inline.dry;
+                        gaps.1 += policy.late + policy.dry;
+                        let at = policy.over_at.unwrap_or(f64::INFINITY) - (2e6 + long);
+                        worst = worst.max(at);
+                        assert!(at < 2e6, "{name}: slow blocks still here {} ms after the stall", at / 1000.0);
+                    }
+                }
+            }
+        }
+        println!("slow blocks went to the worker at most {:.0} ms after the stall", worst / 1000.0);
+        println!("gaps with slow blocks: {} on the audio thread, {} as decided", gaps.0, gaps.1);
+        assert!(gaps.1 * 2 < gaps.0);
+    }
+
+    /// The numbers from the review: eight packets after an 80 ms stall, at 10 ms.
+    #[test]
+    fn eight_packets_after_a_stall() {
+        let period = Duration::from_millis(10);
+        let mut fx = Effects::new(&plans().0);
+        fx.opened(period);
+        for _ in 0..8 {
+            charge(&mut fx, 1236.0, 480);
+        }
+        fx.wrote(us(10_200.0), period);
+        assert!(!fx.offload, "normal blocks");
+        for _ in 0..8 {
+            charge(&mut fx, 6000.0, 480);
+        }
+        fx.wrote(us(48_300.0), period);
+        assert!(fx.offload, "blocks of 6 ms for 10 ms of sound");
+    }
+
+    /// In a catch-up at 5 ms, one packet whose blocks take longer than the period is too slow, however many came with it.
+    /// One that takes two periods or more is a stall of the thread and does not count.
+    #[test]
+    fn the_slowest_packet_of_a_catch_up() {
+        let period = Duration::from_millis(5);
+        let cases: [(f64, &[f64], bool); 5] = [
+            (1236.0, &[4274.0], false),
+            (1236.0, &[21_236.0], false),
+            (1236.0, &[4944.0], true),
+            // The stall must not hide the slow packet.
+            (1236.0, &[4944.0, 21_236.0], true),
+            (4944.0, &[10_616.0], true),
+        ];
+        for (cost, odd, slow) in cases {
+            let mut fx = Effects::new(&plans().0);
+            fx.opened(period);
+            let mut busy = 50.0;
+            for k in 0..40 {
+                let t = odd.get(k / 10).copied().filter(|_| k % 10 == 5).unwrap_or(cost);
+                charge(&mut fx, t, 480);
+                busy += t;
+            }
+            fx.wrote(us(busy), period);
+            assert_eq!(fx.offload, slow, "blocks of {cost} us and {odd:?}");
+        }
+        // A short catch-up with a stall in it: the stall does not count for the others either.
+        let mut fx = Effects::new(&plans().0);
+        fx.opened(period);
+        for t in [1236.0, 21_236.0, 1236.0, 1236.0] {
+            charge(&mut fx, t, 480);
+        }
+        fx.wrote(us(24_994.0), period);
+        assert!(!fx.offload, "a stall and three normal packets");
     }
 
     /// When the worker is free again
@@ -1092,6 +1322,10 @@ mod tests {
             }
             passed[0] += out.new;
             passed[1] += sync.new;
+            // Nothing is out: nothing is owed, whatever was counted and then given up.
+            if fx.job.is_some() && fx.waiting.is_empty() {
+                assert_eq!(a.owed.load(Relaxed), 0, "after {step:?}");
+            }
         }
         loop {
             out.new = 0;
@@ -1343,6 +1577,78 @@ mod tests {
             assert!(same_tape(&r), "order {i}: {} frames instead of {}", worker.len(), sync.len());
             assert_eq!(r.passed[0], r.passed[1], "order {i}");
             assert_eq!((r.gaps, r.discontinuities, r.needless, r.dropped), (0, 0, 0, 0), "order {i}");
+        }
+    }
+
+    /// A packet is looked at while the recording runs, and then the audio thread stops for `pause`. In that time another
+    /// thread stops the recording and reads the tape, for Play or for tuning. Returns what the reader got, and what the
+    /// tape holds in the end.
+    fn stop_in_between(worker: bool, tuning: bool, pause: Duration) -> (usize, usize) {
+        let state = Arc::new(Shared::default());
+        let mut out = out(&state, "mic");
+        let mut health = Health::default();
+        let (plain, ai) = plans();
+        let (mut fx, mut hand) = effects(&plain, true);
+        if worker {
+            fx.set(&ai);
+        }
+        let mut made = 0;
+        for _ in 0..3 {
+            let mut mono: Vec<[f32; 1]> = (made..made + 480).map(|k| [wave(k)]).collect();
+            made += 480;
+            fast(&mut fx, &mut hand, &mut mono, &mut health, &mut out);
+        }
+        assert_eq!(fx.worker.is_some(), worker);
+        begin(&state, tuning, 48_000);
+        let (send, got) = sync_channel(1);
+        let reader = state.clone();
+        BETWEEN.with(|b| {
+            *b.borrow_mut() = Some(Box::new(move || {
+                let reader = reader.clone();
+                // As `Mic::test` and `take_tuning_tape` do it
+                let thread = std::thread::spawn(move || {
+                    if tuning {
+                        reader.tuned().samples.len()
+                    } else {
+                        reader.stop_test();
+                        reader.played().len()
+                    }
+                });
+                let until = Instant::now() + pause;
+                while !thread.is_finished() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                send.send(thread).unwrap();
+            }))
+        });
+        feed_wave(&mut fx, &mut made, 480, &mut health, &mut out);
+        BETWEEN.with(|b| assert!(b.borrow().is_none(), "the audio thread did not look"));
+        if worker {
+            assert!(hand.pick());
+            hand.give();
+            fx.feed(&mut [], &mut health, &mut out).unwrap();
+        }
+        assert!(fx.job.is_some() && fx.waiting.is_empty());
+        assert_eq!(state.owed.load(Relaxed), 0);
+        let read = got.recv().unwrap().join().unwrap();
+        let kept = lock(&state.tape).samples.len();
+        (read, kept)
+    }
+
+    #[test]
+    fn stop_between_the_look_and_the_count() {
+        for worker in [false, true] {
+            for tuning in [false, true] {
+                // The reader waits for the packet that the recording took.
+                let (read, kept) = stop_in_between(worker, tuning, Duration::from_millis(50));
+                println!("worker {worker}, tuning {tuning}: {read} read, {kept} left on the tape");
+                assert_eq!(read, 480, "worker {worker}, tuning {tuning}");
+                assert_eq!(kept, if tuning { 0 } else { 480 }, "worker {worker}, tuning {tuning}");
+                // It waits only so long. Then the packet comes too late, and it must not change a tape that was read.
+                let (read, kept) = stop_in_between(worker, tuning, Duration::from_millis(400));
+                println!("after the wait, worker {worker}, tuning {tuning}: {read} read, {kept} left on the tape");
+                assert_eq!((read, kept), (0, 0), "worker {worker}, tuning {tuning}, too late");
+            }
         }
     }
 
