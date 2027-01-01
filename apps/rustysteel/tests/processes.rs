@@ -128,6 +128,7 @@ fn an_automatic_clip_gets_its_reason_as_title() {
     let saved = |title: Option<&str>| Request::ClipSaved {
         result: Ok(clip.clone()),
         title: title.map(String::from),
+        auto_file: None,
         marks: vec![],
     };
     c.ask(&saved(None)).unwrap();
@@ -153,6 +154,7 @@ fn clips_of_a_match_are_shown_once_the_game_is_gone() {
     let saved = Request::ClipSaved {
         result: Ok(clip.clone()),
         title: None,
+        auto_file: None,
         marks: vec![],
     };
     let mut game = Command::new("ping")
