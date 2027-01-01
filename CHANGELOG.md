@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- Switching presets during a save no longer lets an edit in the new preset discard the last change in the previous one.
+
 ## [0.13.17] - 2027-01-01
 
 ### Fixed
