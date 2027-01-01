@@ -214,7 +214,10 @@ impl Shared {
         self.cut_off.store(0, Relaxed);
         // Under the lock, so that late sound of the last recording cannot come onto this tape. In one step, so that a stop
         // from another thread comes either before or after it.
-        _ = self.take.fetch_update(Relaxed, Relaxed, |take| Some((take | 1) + 2));
+        let mut take = self.take.load(Relaxed);
+        while let Err(now) = self.take.compare_exchange_weak(take, (take | 1) + 2, Relaxed, Relaxed) {
+            take = now;
+        }
     }
 
     /// Stops the test recording. True when one ran.
