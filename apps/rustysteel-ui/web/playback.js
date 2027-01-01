@@ -82,9 +82,9 @@ export function playback(video, address, count) {
     if (off > 8) { off = 0; start(base); } else pump(run);
   };
   video.requestVideoFrameCallback(seen);
-  const events = { play: () => ctx.resume(), pause: stop, seeking: stop, waiting: stop, ended: stop, emptied: stop };
+  const events = { play: () => ctx.resume().catch(() => {}), pause: stop, seeking: stop, waiting: stop, ended: stop, emptied: stop };
   for (const e in events) video.addEventListener(e, events[e]);
-  if (!video.paused) ctx.resume();
+  if (!video.paused) ctx.resume().catch(() => {});
 
   return {
     gain: (track, v) => gains[track]?.gain.setTargetAtTime(v, ctx.currentTime, 0.01),
@@ -92,6 +92,6 @@ export function playback(video, address, count) {
     /// For tests: how far sound and picture are apart, and what is heard before the volume
     look: () => ({ base: run?.base, sources: run?.sources.size, state: ctx.state }),
     context: ctx, mix: shaper,
-    close: () => { closed = true; stop(); for (const e in events) video.removeEventListener(e, events[e]); setTimeout(() => ctx.close(), 50); },
+    close: () => { if (closed) return; closed = true; stop(); for (const e in events) video.removeEventListener(e, events[e]); setTimeout(() => ctx.close().catch(() => {}), 50); },
   };
 }
