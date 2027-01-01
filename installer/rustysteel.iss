@@ -143,8 +143,23 @@ begin
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Code: Integer;
+  Clean: Boolean;
 begin
   if Step <> usUninstall then exit;
   QuitRunning;
+  Clean := not CheckForMutexes('Local\RustySteelGG');
+  if Clean and FileExists(ExpandConstant('{app}\rustysteel.exe')) then begin
+    // The first --quit only requests shutdown if the app is running. Check its recovery journal again while nobody runs.
+    Clean := Exec(ExpandConstant('{app}\rustysteel.exe'), '--quit-clean', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  end else begin
+    // Without the old executable the recovery state cannot be checked.
+    Clean := False;
+  end;
+  if not Clean or CheckForMutexes('Local\RustySteelGG') then begin
+    SuppressibleMsgBox('RustySteel could not finish shutting down or check audio recovery. Uninstall has stopped. Try again after the app has stopped and audio is restored, or repair the installation first.', mbError, MB_OK, IDOK);
+    Abort;
+  end;
   RemoveChannels;
 end;

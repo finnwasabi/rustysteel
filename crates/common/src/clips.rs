@@ -31,6 +31,9 @@ pub struct Note {
     /// Made by auto clipping
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// The actual finalized recording that was marked automatic. Old notes without a witness must not authorize deletion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_file: Option<AutoFile>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -173,6 +176,23 @@ fn edit_all(dir: &Path, change: impl FnOnce(&mut HashMap<String, Note>)) -> io::
     crate::write(&file(dir), &serde_json::to_vec_pretty(&all)?)
 }
 
+/// A deletion witness captured by the recorder after writing an automatic clip, before publishing its final name.
+/// A path alone cannot prove that its current contents are still that recording. The witness excludes the path so aliases
+/// can be compared, and includes size and modification time to conservatively detect changes in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoFile {
+    volume: u32,
+    index: u64,
+    bytes: u64,
+    modified_ticks: u64,
+}
+
+impl AutoFile {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        Ok(Identity::of(path)?.witness())
+    }
+}
+
 /// Which file a path leads to, however the path is written, and what the file is like
 #[derive(Debug, PartialEq)]
 struct Identity {
@@ -182,9 +202,19 @@ struct Identity {
     id: (u32, u64),
     bytes: u64,
     modified: SystemTime,
+    modified_ticks: u64,
 }
 
 impl Identity {
+    fn witness(&self) -> AutoFile {
+        AutoFile {
+            volume: self.id.0,
+            index: self.id.1,
+            bytes: self.bytes,
+            modified_ticks: self.modified_ticks,
+        }
+    }
+
     fn of(path: &Path) -> io::Result<Self> {
         let f = fs::File::open(path)?;
         let about = f.metadata()?;
@@ -203,6 +233,7 @@ impl Identity {
             id: (info.dwVolumeSerialNumber, index),
             bytes: about.len(),
             modified: about.modified()?,
+            modified_ticks: (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32) | u64::from(info.ftLastWriteTime.dwLowDateTime),
         })
     }
 }
@@ -220,9 +251,9 @@ fn surplus(notes: &HashMap<String, Note>, keep: usize) -> io::Result<Vec<Old>> {
     let mut all = vec![];
     let (mut paths, mut ids) = (HashSet::new(), HashSet::new());
     for (path, note) in notes {
-        let may_go = note.auto && !note.starred;
+        let may_go = note.auto && !note.starred && note.auto_file.is_some();
         match Identity::of(Path::new(path)) {
-            Ok(file) if may_go => all.push(Old {
+            Ok(file) if may_go && note.auto_file.as_ref() == Some(&file.witness()) => all.push(Old {
                 path: path.into(),
                 file,
                 note: note.clone(),
@@ -255,7 +286,8 @@ fn surplus(notes: &HashMap<String, Note>, keep: usize) -> io::Result<Vec<Old>> {
     Ok(all)
 }
 
-/// Automatic clips without a star that are more than `keep`, the oldest ones. Clips that are gone do not count.
+/// Verified automatic clips without a star that are more than `keep`, the oldest ones. Clips that are gone, have a
+/// mismatched identity or metadata, or have no recorded witness are never eligible and do not count toward the quota.
 pub fn too_many(dir: &Path, keep: usize) -> Vec<PathBuf> {
     let old = with_all_notes(dir, |n| surplus(n, keep)).unwrap_or_else(|e| {
         crate::log!("old automatic clips: {e}");
@@ -277,7 +309,8 @@ pub fn prune(dir: &Path, keep: impl Fn() -> u32, mut discard: impl FnMut(&Path))
     for clip in with_all_notes(dir, old)? {
         // Only for one clip at a time, because the shell can be slow and the window may want to save a note.
         with_all_notes(dir, |notes| {
-            if old(notes)?.contains(&clip) {
+            if old(notes)?.contains(&clip) && Identity::of(&clip.path).is_ok_and(|current| current == clip.file) {
+                // The surplus scan may have inspected many files. Check our candidate again immediately before handing it to the shell.
                 discard(&clip.path);
             }
             Ok(())
@@ -440,6 +473,10 @@ mod tests {
             fs::write(&p, "x").unwrap();
             let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + n);
             fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
+            let mut note = note;
+            if note.auto {
+                note.auto_file = Some(AutoFile::of(&p).unwrap());
+            }
             edit(&d, &p, |x| *x = note).unwrap();
             p
         };
@@ -533,8 +570,10 @@ mod tests {
     fn one_file_under_two_paths_counts_once_and_is_safe_with_one_star() {
         let d = automatic("twice");
         let alias = d.join(".").join("1.mp4");
+        let witness = AutoFile::of(&alias).unwrap();
         edit(&d, &alias, |n| {
             n.auto = true;
+            n.auto_file = Some(witness);
             n.title = "Ace".into();
         })
         .unwrap();
@@ -570,9 +609,11 @@ mod tests {
             fs::write(&p, "x").unwrap();
             let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + n);
             fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
+            let witness = AutoFile::of(&p).unwrap();
             edit(&d, &p, |x| {
                 x.title = "Ace".into();
                 x.auto = true;
+                x.auto_file = Some(witness);
             })
             .unwrap();
         }
@@ -580,9 +621,81 @@ mod tests {
     }
 
     #[test]
+    fn legacy_automatic_notes_and_changed_files_are_kept_without_rebinding() {
+        let d = automatic("legacy-witness");
+        let legacy = d.join("1.mp4");
+        // Simulate a note from the old schema without recording identity. Do not stamp the file now.
+        edit(&d, &legacy, |n| n.auto_file = None).unwrap();
+        let mut proposed = Vec::new();
+        prune(&d, || 1, |p| proposed.push(p.to_path_buf())).unwrap();
+        assert_eq!(proposed, [d.join("2.mp4")], "only the verified clips count toward the limit");
+        assert!(notes(&d)[&legacy.display().to_string()].auto_file.is_none());
+        // A changed file keeps its original identity witness, which no longer matches its mtime.
+        let changed = d.join("2.mp4");
+        let old_witness = AutoFile::of(&changed).unwrap();
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(500_000);
+        fs::File::options().write(true).open(&changed).unwrap().set_modified(stamp).unwrap();
+        let changed_witness = AutoFile::of(&changed).unwrap();
+        assert_eq!(old_witness.index, changed_witness.index);
+        assert_eq!(old_witness.bytes, changed_witness.bytes);
+        assert_ne!(old_witness, changed_witness);
+        assert!(too_many(&d, 1).is_empty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_hard_link_with_an_unverified_note_protects_the_verified_alias() {
+        let d = automatic("legacy-hard-link");
+        let old = d.join("1.mp4");
+        let alias = d.join("alias.mp4");
+        fs::hard_link(&old, &alias).unwrap();
+        assert_eq!(AutoFile::of(&old).unwrap(), AutoFile::of(&alias).unwrap());
+        edit(&d, &alias, |n| n.auto = true).unwrap();
+        assert_eq!(
+            too_many(&d, 1),
+            [d.join("2.mp4")],
+            "a legacy alias must protect the file and not be counted twice"
+        );
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_finished_partial_witness_survives_rename_but_not_a_same_size_and_time_replacement() {
+        let d = automatic("rename-witness");
+        let partial = d.join("new.part.mp4");
+        let final_clip = d.join("new.mp4");
+        let incoming = d.join("incoming.mp4");
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(400_000);
+        fs::write(&partial, "old").unwrap();
+        fs::File::options().write(true).open(&partial).unwrap().set_modified(time).unwrap();
+        let witness = AutoFile::of(&partial).unwrap();
+        fs::rename(&partial, &final_clip).unwrap();
+        assert_eq!(AutoFile::of(&final_clip).unwrap(), witness);
+        edit(&d, &final_clip, |note| {
+            note.auto = true;
+            note.auto_file = Some(witness.clone());
+        })
+        .unwrap();
+        assert_eq!(too_many(&d, 3), [final_clip.clone()]);
+        fs::write(&incoming, "new").unwrap();
+        fs::File::options().write(true).open(&incoming).unwrap().set_modified(time).unwrap();
+        fs::remove_file(&final_clip).unwrap();
+        fs::rename(&incoming, &final_clip).unwrap();
+        let new = AutoFile::of(&final_clip).unwrap();
+        assert_eq!(
+            (witness.volume, witness.bytes, witness.modified_ticks),
+            (new.volume, new.bytes, new.modified_ticks)
+        );
+        assert_ne!(witness.index, new.index);
+        assert!(too_many(&d, 3).is_empty());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn marks_are_optional() {
         let mut n: Note = serde_json::from_str(r#"{"title":"Ace","auto":true}"#).unwrap();
         assert!(n.marks.is_empty());
+        assert!(n.auto_file.is_none(), "old notes remain readable but unverified");
         assert!(!serde_json::to_string(&n).unwrap().contains("marks"));
         n.marks.push(Mark {
             kind: "kills".into(),
@@ -626,5 +739,64 @@ mod tests {
         assert!(notes(&d)["a.mp4"].starred);
         assert_eq!(fs::read_to_string(d.join("clips.broken-1.json")).unwrap(), "{ half");
         fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod independent_replacement_regression {
+    use super::*;
+    #[test]
+    fn independent_preexisting_automatic_note_must_not_select_replacement() {
+        let root = std::env::temp_dir().join(format!(
+            "rustysteel-prune-replacement-independent-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let when = |n: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + n);
+        let clip = |name: &str, n| {
+            let p = root.join(name);
+            fs::write(&p, b"synthetic auto").unwrap();
+            fs::File::options().write(true).open(&p).unwrap().set_modified(when(n)).unwrap();
+            let witness = AutoFile::of(&p).unwrap();
+            edit(&root, &p, |note| {
+                note.auto = true;
+                note.auto_file = Some(witness);
+            })
+            .unwrap();
+            p
+        };
+        let stale = clip("1.mp4", 1);
+        let second = clip("2.mp4", 2);
+        let third = clip("3.mp4", 3);
+        let old = Identity::of(&stale).unwrap();
+        // Simulate Explorer replacing a path with another physical file *before* the retention pass.
+        let incoming = root.join("manual-source.mp4");
+        fs::write(&incoming, b"different manually saved recording").unwrap();
+        fs::File::options().write(true).open(&incoming).unwrap().set_modified(when(0)).unwrap();
+        fs::remove_file(&stale).unwrap();
+        fs::rename(&incoming, &stale).unwrap();
+        let replacement = Identity::of(&stale).unwrap();
+        assert_ne!(old.id, replacement.id);
+        assert_ne!(old.bytes, replacement.bytes);
+        assert_ne!(old.modified, replacement.modified);
+        assert!(
+            notes(&root).get(&stale.display().to_string()).unwrap().auto,
+            "old path-based automatic note survives externally replacing the file"
+        );
+        let selected = too_many(&root, 1);
+        let mut callbacks = Vec::new();
+        // No delete/recycle: collect the paths passed to the production prune callback.
+        prune(&root, || 1, |p| callbacks.push(p.to_path_buf())).unwrap();
+        assert!(stale.exists(), "the test callback must never recycle a file");
+        for p in [&stale, &second, &third, &file(&root), &root.join("clips.lock")] {
+            fs::remove_file(p).unwrap();
+        }
+        fs::remove_dir(&root).unwrap();
+        assert_eq!(callbacks, vec![second], "only the genuine oldest verified recording may be recycled");
+        assert!(
+            !selected.contains(&stale),
+            "a different recording occupying a stale automatic path is kept"
+        );
     }
 }
