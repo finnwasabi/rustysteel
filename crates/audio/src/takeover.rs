@@ -59,11 +59,10 @@ struct Shown {
 }
 
 impl Shown {
-    /// Whether the default device `id` is the choice of the user. `all` is the list of its flow, `None` when that cannot be read,
-    /// and then all defaults go back. Windows may leave a device out of the list, or not tell its name, for a moment. Such a
-    /// device is one of the channels only when we show it.
-    fn chosen(&self, id: &str, all: Option<&[device::Device]>) -> bool {
-        let Some(all) = all else { return false };
+    /// Whether the default device `id` is the choice of the user. `all` is the list of its flow. Windows may leave a device out
+    /// of the list, or not tell its name, for a moment, or not give the list at all. Such a device is one of the channels only
+    /// when we show it.
+    fn chosen(&self, id: &str, all: &[device::Device]) -> bool {
         match all.iter().find(|d| d.id == id) {
             Some(d) if !d.is_unknown() => d.is_real(),
             _ => !self.devices.iter().any(|d| d == id),
@@ -103,6 +102,11 @@ impl Shown {
         self.defaults.iter().filter(|(f, r, _)| !now.contains(&(*f, *r, true)))
     }
 
+    /// For each role of `flow` that has a default now, whether the user chose it. A role without one is left out, so it goes back.
+    fn now(&self, flow: EDataFlow, all: &[device::Device], defaults: Vec<(ERole, String)>) -> Vec<(i32, i32, bool)> {
+        defaults.into_iter().map(|(role, id)| (flow.0, role.0, self.chosen(&id, all))).collect()
+    }
+
     /// Default devices from before the channels, the one for programs first
     fn usual(&self, flow: EDataFlow) -> Vec<String> {
         let of = |r: ERole| self.defaults.iter().find(|d| (d.0, d.1) == (flow.0, r.0));
@@ -116,7 +120,7 @@ impl Shown {
     /// Notes the default devices of now, `all` being the devices of that flow. Only a real one is worth coming back to.
     fn remember(&mut self, flow: EDataFlow, all: &[device::Device], now: Vec<(ERole, String)>) {
         for (role, id) in now {
-            if self.chosen(&id, Some(all)) {
+            if self.chosen(&id, all) {
                 self.defaults.retain(|(f, r, _)| (*f, *r) != (flow.0, role.0));
                 self.defaults.push((flow.0, role.0, id));
             }
@@ -392,7 +396,7 @@ pub fn show(dir: &Path, names: &[&str], main: &str, chat: &str, mic: &str) -> io
     };
     for (flow, all) in [(eRender, &outputs), (eCapture, &inputs)] {
         for (role, id) in defaults(flow) {
-            let real = saved.chosen(&id, Some(all));
+            let real = saved.chosen(&id, all);
             // The first time, the defaults are from before the channels, whatever is on.
             let all_on = again && hidden.is_empty() && find(all, wanted(flow, role)).is_some();
             saved.learn(flow.0, role.0, &id, real, all_on);
@@ -501,13 +505,12 @@ pub fn hide(dir: &Path, gg: bool) -> io::Result<usize> {
         let policy = Policy::new()?;
         let mut now = vec![];
         for (flow, all) in [(eRender, device::list()), (eCapture, device::inputs())] {
-            // When the devices cannot be listed, all defaults go back.
-            let all = all.ok();
-            now.extend(
-                defaults(flow)
-                    .into_iter()
-                    .map(|(role, id)| (flow.0, role.0, saved.chosen(&id, all.as_deref()))),
-            );
+            // When the devices cannot be listed, the channels we show still go back, and the devices of the user stay.
+            let all = all.unwrap_or_else(|e| {
+                log!("devices: {e}");
+                vec![]
+            });
+            now.extend(saved.now(flow, &all, defaults(flow)));
         }
         // First the defaults, so that programs move once and not twice. A device that is gone leaves the choice to Windows.
         for (_, role, id) in saved.back(&now) {
@@ -729,7 +732,7 @@ mod tests {
         let mut saved = Shown::default();
         saved.learn(eRender.0, eConsole.0, "speakers", true, false);
         for all in [vec![speakers(), unclear("headset")], vec![speakers()]] {
-            let now = [(eRender.0, eConsole.0, saved.chosen("headset", Some(&all)))];
+            let now = [(eRender.0, eConsole.0, saved.chosen("headset", &all))];
             assert_eq!(saved.back(&now).count(), 0, "the speakers must not come back over the headset");
         }
     }
@@ -739,7 +742,7 @@ mod tests {
         for all in [vec![speakers(), unclear("headset")], vec![speakers()]] {
             let mut saved = Shown::default();
             saved.learn(eRender.0, eCommunications.0, "headset", true, true);
-            saved.learn(eRender.0, eCommunications.0, "headset", saved.chosen("headset", Some(&all)), true);
+            saved.learn(eRender.0, eCommunications.0, "headset", saved.chosen("headset", &all), true);
             assert_eq!(saved.own, [(eRender.0, eCommunications.0)]);
             assert_eq!(saved.usual(eRender), ["headset"]);
         }
@@ -762,18 +765,74 @@ mod tests {
         saved.learn(eRender.0, eConsole.0, "speakers", true, false);
         saved.devices.push("channel".into());
         for all in [vec![speakers(), unclear("channel")], vec![speakers()]] {
-            let now = [(eRender.0, eConsole.0, saved.chosen("channel", Some(&all)))];
+            let now = [(eRender.0, eConsole.0, saved.chosen("channel", &all))];
             assert_eq!(saved.back(&now).map(|d| d.2.as_str()).collect::<Vec<_>>(), ["speakers"]);
         }
     }
 
-    #[test]
-    fn without_a_list_all_defaults_go_back() {
+    /// RustySteel knew the speakers and showed a channel. On the way out the list of devices cannot be read.
+    fn without_a_list() -> Shown {
         let mut saved = Shown::default();
-        saved.learn(eRender.0, eConsole.0, "speakers", true, false);
-        let now = [(eRender.0, eConsole.0, saved.chosen("headset", None))];
-        assert_eq!(saved.back(&now).count(), 1);
-        assert!(!saved.chosen("speakers", None));
+        for role in [eConsole, eMultimedia, eCommunications] {
+            saved.learn(eRender.0, role.0, "speakers", true, false);
+        }
+        saved.learn(eCapture.0, eConsole.0, "mic", true, false);
+        saved.devices.push("channel".into());
+        saved
+    }
+
+    fn gone_back(saved: &Shown, now: &[(i32, i32, bool)]) -> Vec<(i32, i32)> {
+        saved.back(now).map(|d| (d.0, d.1)).collect()
+    }
+
+    #[test]
+    fn without_a_list_a_headset_of_the_user_stays() {
+        let saved = without_a_list();
+        let now = saved.now(eRender, &[], vec![(eConsole, "headset".into())]);
+        assert!(
+            !gone_back(&saved, &now).contains(&(eRender.0, eConsole.0)),
+            "the speakers must not come back over the headset"
+        );
+    }
+
+    #[test]
+    fn without_a_list_our_channel_goes_back() {
+        let saved = without_a_list();
+        let now = saved.now(eRender, &[], vec![(eConsole, "channel".into())]);
+        assert!(gone_back(&saved, &now).contains(&(eRender.0, eConsole.0)));
+    }
+
+    #[test]
+    fn without_a_list_or_a_default_the_old_one_goes_back() {
+        let saved = without_a_list();
+        assert_eq!(saved.now(eRender, &[], vec![]), []);
+        assert_eq!(gone_back(&saved, &[]).len(), 4);
+    }
+
+    #[test]
+    fn without_a_list_each_role_is_decided_alone() {
+        let saved = without_a_list();
+        let now = saved.now(eRender, &[], vec![(eConsole, "headset".into()), (eMultimedia, "channel".into())]);
+        assert_eq!(
+            gone_back(&saved, &now),
+            [(eRender.0, eMultimedia.0), (eRender.0, eCommunications.0), (eCapture.0, eConsole.0)]
+        );
+    }
+
+    /// Only the outputs cannot be listed. The microphones are decided by their list as always.
+    #[test]
+    fn a_list_that_fails_in_one_flow_leaves_the_other_alone() {
+        let saved = without_a_list();
+        let mic = device::Device {
+            id: "mic".into(),
+            name: "Microphone".into(),
+            adapter: "USB Audio".into(),
+        };
+        let mut now = saved.now(eRender, &[], vec![(eConsole, "headset".into())]);
+        now.extend(saved.now(eCapture, &[mic], vec![(eConsole, "mic".into())]));
+        assert_eq!(gone_back(&saved, &now), [(eRender.0, eMultimedia.0), (eRender.0, eCommunications.0)]);
+        let now = saved.now(eCapture, &[], vec![(eConsole, "channel".into())]);
+        assert!(gone_back(&saved, &now).contains(&(eCapture.0, eConsole.0)));
     }
 
     #[test]
