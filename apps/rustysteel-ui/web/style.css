@@ -599,10 +599,29 @@ kbd { font: inherit; font-size: 13px; font-weight: 600; display: inline-flex; al
 .row > .side { display: flex; gap: 8px; }
 .row.tall { display: block; }
 .order { margin: 12px 0 0; padding: 0; list-style: none; }
-.order li { display: flex; align-items: center; gap: 4px; height: 44px; border-top: 1px solid var(--line); }
-.order li .cut { flex: 1; }
-.order li input { margin-left: 12px; }
-.order li.out .cut { color: var(--dim); }
+.order li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; min-height: 60px; padding: 10px 0; border-top: 1px solid var(--line); }
+/* Where the priorities end and what has none begins */
+.order .ranked + :not(.ranked) { border-top-color: var(--edge); }
+.order .rank { display: grid; place-items: center; height: 24px; border: 1px solid transparent; border-radius: 6px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.order .ranked .rank { border-color: var(--edge); }
+.order .ranked:first-child:not(.gone) .rank { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.order .gone .rank { border-style: dashed; color: var(--dim); }
+.order .name { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.order .ranked:first-child .name { font-weight: 600; }
+.order :is(.out, .gone) .name { color: var(--dim); }
+.order p { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.order .now { color: var(--ink); font-weight: 600; }
+.order .acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.order button, .order input { scroll-margin-block: 4px; }
+.order button { height: 32px; padding: 0 12px; font-size: 13px; }
+.order button[aria-disabled=true] { background: none; color: var(--edge); transform: none; }
+.order label { display: flex; align-items: center; gap: 10px; margin-left: 12px; color: var(--dim); font-size: 13px; }
+.priority > p { margin-top: 12px; }
+@media (max-width: 900px) {
+  .order li { grid-template-columns: 24px minmax(0, 1fr); }
+  .order .acts { grid-column: 2; justify-content: flex-start; }
+  .order label { margin-left: auto; }
+}
 .pop .row { padding: 0; min-height: 0; border: 0; }
 
 @media (max-width: 1180px) {

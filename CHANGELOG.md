@@ -4,6 +4,12 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Changed
+- Audio device settings show preferred devices, backups, automatic choices, excluded devices and actual active routes, with labeled priority and permission controls.
+
+### Fixed
+- Switching the window language keeps a covered, themed transition until the saved language and settings are ready. Failed saves or reloads leave a clear way to retry instead of flashing mixed text or hiding controls.
+
 ## [0.13.18] - 2027-01-01
 
 ### Fixed
