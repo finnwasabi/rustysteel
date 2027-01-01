@@ -1397,6 +1397,7 @@ impl Sound {
                 ipc::Mic {
                     input: s.input,
                     problem: s.problem,
+                    echo_reference_failed: s.echo_reference_failed,
                     recording: s.test == Test::Recording,
                     playing: s.test == Test::Playing,
                     listening: m.listening(),

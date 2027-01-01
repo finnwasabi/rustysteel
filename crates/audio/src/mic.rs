@@ -2,9 +2,7 @@
 //! to every app that records the virtual microphone, `SteelSeries Sonar - Microphone` or our own.
 //!
 //! Runs only while an app records, or during a test, so that Windows shows the microphone sign only when it is true.
-//! Everything here is about delay. The virtual microphone takes 10 ms of sound at a time, at moments that we know, so
-//! each piece is made as late as possible before that and not right after the one before. Nobody else plays into it, so we
-//! take it for ourselves where the driver allows that: past the mixer of Windows, in pieces of 3 ms, the way is half as long.
+//! Each render event asks for the next piece. Where the driver allows it, exclusive mode can use pieces as short as 3 ms.
 use crate::{
     board::{soften, Queue},
     device::{self, Choice, Com, Device, Programs},
@@ -52,11 +50,6 @@ const LOOK: Duration = Duration::from_millis(200);
 const SURE: Duration = Duration::from_secs(2);
 /// The same while the microphone runs, or cannot. Then only another device can be news.
 const STEADY: Duration = Duration::from_secs(1);
-/// Sound that comes this close to the last moment counts as lucky, see `Line::take`.
-const CLOSE: Duration = Duration::from_millis(2);
-/// How long before the last moment a piece is handed over. Goes up when the PC turns out to be too busy for it.
-const MARGIN: Duration = Duration::from_micros(2500);
-const MOST_MARGIN: Duration = Duration::from_micros(7000);
 /// Lengths of a piece when the virtual microphone is ours alone. The next one is for a PC that is too busy for the one before.
 const PIECES: [Duration; 3] = [Duration::from_millis(3), Duration::from_millis(5), Duration::from_millis(10)];
 /// So many pieces that came too late within `CALM` are too many.
@@ -102,6 +95,8 @@ pub struct Stats {
     pub input: Option<String>,
     /// Why it does not work
     pub problem: Option<String>,
+    /// Windows declined our choice of playback device for echo cancellation.
+    pub echo_reference_failed: bool,
     pub test: Test,
     /// Seconds of sound that can be played back
     pub recorded: f32,
@@ -160,6 +155,7 @@ struct Shared {
     listen: AtomicBool,
     /// Go past the effects that Windows and the maker of the microphone put on it
     raw: AtomicBool,
+    echo_reference_failed: AtomicBool,
     compatibility: AtomicBool,
     /// f32 bits: what the slider of the virtual microphone does to the sound, or NaN when unknown, see `Volume`
     gain: AtomicU32,
@@ -351,6 +347,7 @@ impl Mic {
         Stats {
             input: lock(&s.input).clone(),
             problem: lock(&s.problem).clone(),
+            echo_reference_failed: s.echo_reference_failed.load(Relaxed),
             test: match (s.recording.load(Relaxed), s.play_token.load(Relaxed) & 1 != 0) {
                 (true, _) => Test::Recording,
                 (_, true) => Test::Playing,
@@ -535,6 +532,7 @@ fn supervise(shared: &Arc<Shared>) {
                     }
                     Err(_) => problem = Some("the microphone thread crashed".into()),
                 }
+                shared.echo_reference_failed.store(false, Relaxed);
                 *lock(&shared.input) = None;
             }
             shared.reopen.store(false, Relaxed);
@@ -640,16 +638,6 @@ impl Capture {
                 2
             }
         };
-        if let Some(output) = echo {
-            // SAFETY: the client is initialised and the string lives through the call.
-            let r = unsafe {
-                c.GetService::<IAcousticEchoCancellationControl>()
-                    .and_then(|a| a.SetEchoCancellationRenderEndpoint(&HSTRING::from(output)))
-            };
-            if let Err(e) = r {
-                log!("microphone: this Windows cannot take out echo: {e}");
-            }
-        }
         // SAFETY: the client is initialised.
         let packets = unsafe { c.GetService()? };
         Ok(Self {
@@ -1052,6 +1040,15 @@ impl Health {
     }
 }
 
+// An endpoint can support AEC without letting us choose its reference.
+// Failure here does not prevent recording and must not change the preset.
+fn echo_reference(shared: &Shared, result: Result<()>) {
+    shared.echo_reference_failed.store(result.is_err(), Relaxed);
+    if let Err(e) = result {
+        log!("microphone: could not select the echo cancellation reference: {e}");
+    }
+}
+
 fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let mut health = Health::default();
     let result = run_session(shared, setup, &mut health);
@@ -1072,6 +1069,16 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
     let Some(plan) = plan else { return Ok(()) };
     let mut chain = Effects::new(&plan);
     let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref(), setup.raw)?;
+    if let Some(output) = &setup.echo {
+        // SAFETY: the capture client is initialised and the string lives through the call.
+        let result = unsafe {
+            capture
+                .client
+                .GetService::<IAcousticEchoCancellationControl>()
+                .and_then(|a| a.SetEchoCancellationRenderEndpoint(&HSTRING::from(output)))
+        };
+        echo_reference(shared, result);
+    }
     shared.rewire.store(false, Relaxed);
     // SAFETY: plain call. The event is declared before the player and so goes after it.
     let event = Event(unsafe { CreateEventW(None, false, false, None)? });
@@ -1103,13 +1110,12 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
         p.start()?;
     }
     wire.start()?;
-    let mut margin = MARGIN;
     let mut dry = 0;
     let mut gain = f32::from_bits(shared.gain.load(Relaxed));
     let mut before = Instant::now();
     let mut misses = Misses::new(before);
     while !shared.reopen.load(Relaxed) {
-        // SAFETY: the event is open. It comes when Windows has just taken a piece, so the next one is due in `period`.
+        // SAFETY: the event stays open for the session.
         if unsafe { WaitForSingleObject(event.0, 500) } != WAIT_OBJECT_0 {
             return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
         }
@@ -1124,16 +1130,10 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
         }
         out.new = 0;
         capture.cut_off = shared.recording.load(Relaxed).then_some(0);
+        // The shared wire queues only one period. Its event may already be late:
+        // waiting from the wake time can miss the next drain even when Line is full.
+        // Drain all available input now and count this batch as just in time.
         capture.read(&mut chain, health, &mut out)?;
-        // Short pieces go at once: waiting would win half a millisecond, and on a busy PC a sleep ends milliseconds late.
-        if !wire.alone {
-            let last = (woke + period).checked_sub(margin).unwrap_or(woke);
-            std::thread::sleep(last.checked_sub(CLOSE).unwrap_or(woke).saturating_duration_since(Instant::now()));
-            capture.read(&mut chain, health, &mut out)?;
-            std::thread::sleep(last.saturating_duration_since(Instant::now()));
-            out.new = 0;
-            capture.read(&mut chain, health, &mut out)?;
-        }
         if let Some(n) = capture.cut_off.filter(|n| *n > 0) {
             shared.cut_off.fetch_add(n, Relaxed);
         }
@@ -1170,7 +1170,6 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             health.opened(wire.alone, size);
             wire.start()?;
             piece.resize(size.max(LEAD), 0.0);
-            margin = MARGIN;
             // The shared mixer does not keep it up to date.
             gain = f32::from_bits(shared.gain.load(Relaxed));
             before = Instant::now();
@@ -1180,7 +1179,6 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
         if woke.elapsed() + Duration::from_micros(300) > period {
             shared.late.fetch_add(1, Relaxed);
             health.late += 1;
-            margin = (margin + MARGIN / 5).min(MOST_MARGIN);
         }
         if let Some((p, line)) = &mut out.monitor {
             let free = LEAD.min(p.size).saturating_sub(p.queued()?);
@@ -1276,6 +1274,20 @@ mod tests {
         let mut d = [[0.3]; 100];
         s.packet(&mut d, false, false);
         assert_eq!(d, [[0.3]; 100]);
+    }
+
+    #[test]
+    fn unavailable_echo_reference_is_nonfatal_and_clears_on_success() {
+        let mic = Mic {
+            shared: Arc::default(),
+            supervisor: None,
+        };
+        assert!(!mic.stats().echo_reference_failed);
+        echo_reference(&mic.shared, Err(windows::Win32::Foundation::E_NOINTERFACE.into()));
+        assert!(mic.stats().echo_reference_failed);
+        assert!(mic.stats().problem.is_none());
+        echo_reference(&mic.shared, Ok(()));
+        assert!(!mic.stats().echo_reference_failed);
     }
 
     #[test]

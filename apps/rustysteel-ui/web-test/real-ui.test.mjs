@@ -203,6 +203,31 @@ test('a failed Hear yourself request reverts the toggle even if status also fail
   assert.equal(listen.checked, false);
 });
 
+test('an echo reference failure is a warning, not a broken microphone', async t => {
+  const { box, mic } = await microphone(t);
+  const warning = box.children.find(c => c.className === 'check-problem');
+  const news = box.children.find(c => c.className === 'dim');
+  assert.equal(warning.hidden, true);
+  mic.echo_reference_failed = true;
+  mic.recording = true;
+  mic.recorded = 2;
+  runTimers();
+  await tick();
+  assert.equal(warning.hidden, false);
+  assert.match(warning.querySelector('p').textContent, /echo cancellation/);
+  assert.equal(news.hidden, false);
+  assert.match(news.textContent, /2.0/);
+  mic.problem = 'Unplugged';
+  runTimers();
+  await tick();
+  assert.match(warning.querySelector('p').textContent, /Unplugged/);
+  mic.problem = null;
+  mic.echo_reference_failed = false;
+  runTimers();
+  await tick();
+  assert.equal(warning.hidden, true);
+});
+
 test('microphone problems show in full as an alert without rewriting unchanged text, and link to Audio settings', async t => {
   const routes = [];
   const onGo = e => routes.push(e.detail);

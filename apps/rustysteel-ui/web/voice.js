@@ -123,8 +123,11 @@ export function check(active = () => true) {
       if (!visible()) hush();
     }
     const hasProblem = !off && !!m.problem;
-    problemRow.hidden = !hasProblem;
-    const nextProblem = hasProblem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem }) : '';
+    const echoWarning = !!m?.echo_reference_failed;
+    problemRow.hidden = !hasProblem && !echoWarning;
+    problemSettings.hidden = !hasProblem;
+    const nextProblem = hasProblem ? tr("voice.not_working_value", "Not working: {error}", { error: m.problem })
+      : echoWarning ? tr("voice.echo_reference_failed", "Windows could not select this output for echo cancellation. Echo cancellation may still be active.") : '';
     if (problemText.textContent !== nextProblem) problemText.textContent = nextProblem;
     news.hidden = hasProblem;
     const nextNews = off ? tr("voice.works_when_the_sound_goes_through_rustysteel", "Works when the sound goes through RustySteel") : hasProblem ? '' : m.recording ? tr("voice.value_of_10_s", "{seconds} of 10 s", { seconds: m.recorded.toFixed(1) }) : tuning ? tr("voice.finish_tuning_first", "Finish voice tuning to record another test.") : m.recorded ? tr("voice.value_s_kept_only_until_the_next_one", "{seconds} s, kept only until the next one", { seconds: m.recorded.toFixed(1) }) : tr("voice.say_something_and_hear_how_others_hear_you", "Say something and hear how others hear you");
