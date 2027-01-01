@@ -45,19 +45,25 @@ export async function load(quiet = false) {
     loadApplied = mine;
     const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
     listed = now;
-    // The same clip stays the same object, because an open editor or dialog holds on to it.
+    // The same clip stays the same object, because an open editor or dialog holds on to it. Also one that left the list for a while.
+    // Another file time is another recording: whoever holds the old object keeps the old recording, and nothing is done with it.
     const old = new Map(library.clips.map(c => [c.id, c]));
+    for (const c of [$('viewer')?.clip, ...[...drafts.values()].map(d => d.c)]) if (c && !old.has(c.id)) old.set(c.id, c);
     const keep = new Set(next.clips.map(n => n.id));
     for (const id of known.keys()) if (!keep.has(id)) known.delete(id);
     const time = clipTime();
     next.clips = next.clips.map(n => {
       const c = old.get(n.id);
-      if (!c) return Object.assign(n, read(n, time));
+      if (c && c.time !== undefined && c.time !== n.time) { replaced.add(c); known.delete(n.id); }
+      if (!c || replaced.has(c)) return Object.assign(n, read(n, time));
       for (const k in c) if (!(k in n)) delete c[k];
       return Object.assign(c, n, read(n, time));
     });
+    look(next.clips);
     library = next;
     loaded = true;
+    const v = $('viewer');
+    if (v?.clip && refuse(v.clip)) v.close();
     bar();
     if (!quiet || !same) fill();
   })();
@@ -198,41 +204,151 @@ export function details(id) {
 /// The file is a new one, even when it has the name of one that was deleted.
 export const renew = id => known.delete(id);
 
-let edits = 0;
+let edits = 0, number = 0, editQueue = Promise.resolve();
 const saving = new Set();
-/// Ends when all notes are saved
-export const saved = async () => { while (saving.size) await Promise.allSettled([...saving]); };
+// What is wanted for each clip and not saved yet: for each field its value and the number of its change.
+// A good answer takes a field out only when no newer change came. A refused one leaves it, to be tried again.
+// A share is not a value but one more line in the list of shares, so each one waits in `shares` and is written once, in order.
+// A draft is for one recording: an ID with its file time. It goes when it is empty and no save holds it (`busy`).
+// One without a time is for a file just made here, which the list may not know yet: it is written all the same, and takes
+// the time of the file when a list first has it.
+const drafts = new Map();
+/// Objects of clips whose file is another recording now, and the numbers of changes that went with a draft of a clip that is gone
+const replaced = new WeakSet(), dropped = new Set();
+const drop = d => { d.gone = true; drafts.delete(d.c.id); for (const [, [, n]] of d.fields) dropped.add(n); };
+/// Whether the file of this clip is another recording now
+export const stale = c => replaced.has(c) || c.time !== undefined && library.clips.some(x => x.id === c.id && x.time !== c.time);
+/// Says that a clip is gone when it was replaced, or when change `n` went with it. True then.
+export const refuse = (c, n) => {
+  if (!stale(c) && !dropped.has(n)) return false;
+  toast(tr("share.this_clip_is_gone", "This clip is gone"), tr("moments.its_file_was_deleted_or_moved", "Its file was deleted or moved."), true);
+  return true;
+};
+/// A native call for the file of a clip, or of all clips in a list. It is not made when one of them is another recording now,
+/// and what comes back then is not used: that is said, and it fails with 'stopped'. Nothing waits between the look and the call.
+export const call = async (clips, cmd, args, options) => {
+  const gone = () => { const c = [clips].flat().find(stale); return !!c && refuse(c); };
+  if (gone()) throw 'stopped';
+  let answer;
+  try { answer = await invoke(cmd, args, options); } catch (e) { if (gone()) throw 'stopped'; throw e; }
+  if (gone()) throw 'stopped';
+  return answer;
+};
+/// Gives a clip and its length to `f`, as Share and Export want them. Not for a clip that is another recording now.
+export const withLength = async (c, f) => { if (!refuse(c)) return f(c, (await details(c.id)).seconds); };
+/// Says that something did not work, but not for an action that was stopped: that was said already.
+export const fails = what => e => { if (e !== 'stopped') fail(what)(e); };
+const draft = c => {
+  let d = drafts.get(c.id);
+  if (!d || d.time !== c.time) { if (d) drop(d); drafts.set(c.id, d = { c, time: c.time, fields: new Map(), shares: [], missed: 0, busy: 0 }); }
+  d.c = c;
+  return d;
+};
+const waiting = d => d.fields.size || d.shares.length;
+const mine = c => { const d = drafts.get(c.id); return d?.time === c.time ? d : undefined; };
+/// A clip that the last list does not have is not written until it is back. Then it waits for the next save, like a refused change.
+const held = d => d.time !== undefined && loaded && !library.clips.some(x => x.id === d.c.id);
+/// What a new list says about the drafts: a clip that came back with another file time is another recording,
+/// so what was wanted for the old one is dropped.
+const look = clips => {
+  const byId = new Map(clips.map(n => [n.id, n]));
+  for (const [id, d] of drafts) {
+    const n = byId.get(id);
+    if (!n) continue;
+    d.time ??= n.time;
+    if (n.time !== d.time) drop(d); else d.c = n;
+  }
+};
+/// What a clip is meant to be: as saved, with what is not saved yet over it
+export const wanted = c => {
+  const w = { ...c }, d = mine(c);
+  for (const [k, [v]] of d?.fields || []) w[k] = v;
+  if (d?.shares.length) w.shared = [...c.shared || [], ...d.shares];
+  return d?.fields.has('title') ? Object.assign(w, read(w)) : w;
+};
+/// Puts fields into the draft of a clip, to be saved with its next save. Gives the number of this change, or 0 for a replaced clip.
+export const want = (c, what) => {
+  if (stale(c)) return 0;
+  const d = draft(c), n = ++number;
+  for (const k in what) if (k === 'shared') d.shares.push({ site: what.shared, time: Date.now() }); else d.fields.set(k, [what[k], n]);
+  return n;
+};
+/// Puts back what change `n` took the place of, in each field where it still waits and no newer change has taken it since. True when it did.
+export const restore = (c, n, what) => { const d = mine(c); let did = false; if (d) for (const k in what) if (d.fields.get(k)?.[1] === n) { d.fields.set(k, [what[k], n]); did = true; } return did; };
+const tidy = d => { if (!d.busy && !waiting(d) && drafts.get(d.c.id) === d) drafts.delete(d.c.id); };
+/// Ends when all notes are saved. What was refused is tried once more.
+export const saved = async () => { for (const d of drafts.values()) if (waiting(d) && !held(d)) edit(d.c, {}); while (saving.size) await Promise.allSettled([...saving]); };
+/// Saves these fields, with what is still wanted from before, after all saves that came first. True when that went well.
 export const edit = (c, what) => {
+  if (refuse(c)) return Promise.resolve(false);
   edits++;
-  const work = durable(invoke('edit_clip', { id: c.id, what }).finally(() => { edits++; listed = undefined; }).then(() => { Object.assign(c, what, what.shared && { shared: [...c.shared || [], { site: what.shared, time: Date.now() }] }); Object.assign(c, read(c)); }).catch(fail(tr("moments.not_saved", "Not saved"))));
-  // An older one may take longer than the last.
+  want(c, what);
+  const d = draft(c);
+  d.busy++;
+  // One after the other, so an older save cannot overwrite a newer one on disk or in memory.
+  const work = durable(editQueue = editQueue.then(async () => {
+    if (d.gone) return false; // deleted or replaced meanwhile
+    if (held(d)) return !waiting(d); // written when it is back in the list
+    if (!waiting(d)) return true;
+    // One write carries one share, so a write is made for each share that waits.
+    do {
+      const sent = [...d.fields], values = Object.fromEntries(sent.map(([k, [v]]) => [k, v])), share = d.shares[0];
+      // The save counts as done before the clip changes, so no older look is put over it.
+      try { await invoke('edit_clip', { id: c.id, what: share ? { ...values, shared: share.site } : values }); } catch (e) { d.missed++; fail(tr("moments.not_saved", "Not saved"))(e); return false; } finally { edits++; listed = undefined; }
+      for (const [k, [, n]] of sent) if (d.fields.get(k)?.[1] === n) d.fields.delete(k);
+      if (share) d.shares.shift();
+      Object.assign(d.c, values, share && { shared: [...d.c.shared || [], share] });
+      Object.assign(d.c, read(d.c));
+    } while (d.shares.length && !d.gone);
+    return true;
+  }).finally(() => { d.busy--; tidy(d); }));
   saving.add(work);
   const done = () => saving.delete(work);
   work.then(done, done);
   return work;
 };
-/// Whether the file of a clip is gone. Then the list knows it as well.
+/// Saves what is still wanted for a clip, also what comes while it saves, but not for ever. True when nothing is left of it and nothing was refused meanwhile.
+/// With `say`, it says so when the clip is not in the list.
+export const settle = async (c, say = false) => {
+  if (say ? refuse(c) : stale(c)) return false;
+  const d = draft(c), missed = d.missed;
+  d.busy++;
+  try {
+    for (let round = 0; round < 3; round++) {
+      await edit(c, {});
+      if (d.gone || d.missed !== missed) return false;
+      if (!waiting(d)) return true;
+      if (held(d)) { if (say) toast(tr("share.this_clip_is_gone", "This clip is gone"), tr("moments.its_file_was_deleted_or_moved", "Its file was deleted or moved."), true); return false; }
+    }
+    return false;
+  } finally { d.busy--; tidy(d); }
+};
+/// Before a clip is shared or exported from anywhere: what is wanted for it is saved first.
+export const saveWaiting = c => !refuse(c) && (mine(c) ? settle(c, true) : true);
+/// A deleted clip: no older look brings it back, and what was wanted for it is gone. Only what is of this recording: a delete
+/// that ends after another file took its place leaves that one as it is.
+export const forget = c => { edits++; if (!stale(c)) known.delete(c.id); const d = mine(c); if (d) drop(d); library.clips = library.clips.filter(x => x !== c); };
+/// Whether the file of a clip is gone, also when another one has its place now. Then the list knows it as well.
 export async function lost(c) {
   await load(true).catch(() => {});
-  return !library.clips.some(x => x.id === c.id);
+  return stale(c) || !library.clips.some(x => x.id === c.id);
 }
 export async function discard(c) {
-  if (!await question({ title: tr("moments.delete_value", "Delete {name}?", { name: c.label }), detail: tr("moments.the_clip_goes_to_the_recycle_binvalue", "The clip goes to the recycle bin{detail}.", { detail: c.gg ? tr("moments.and_steelseries_moments_loses_it_too", ", and SteelSeries Moments loses it too") : '' }), action: tr("moments.delete_clip", "Delete clip"), bad: true })) return false;
+  if (!await question({ title: tr("moments.delete_value", "Delete {name}?", { name: c.label }), detail: tr("moments.the_clip_goes_to_the_recycle_binvalue", "The clip goes to the recycle bin{detail}.", { detail: c.gg ? tr("moments.and_steelseries_moments_loses_it_too", ", and SteelSeries Moments loses it too") : '' }), action: tr("moments.delete_clip", "Delete clip"), bad: true }) || refuse(c)) return false;
   try { await invoke('delete_clip', { id: c.id }); } catch (e) {
     if (!await lost(c)) { fail(tr("moments.not_deleted", "Not deleted"))(e); return false; }
+    forget(c);
     toast(tr("moments.this_clip_was_gone_already", "This clip was gone already"), tr("moments.its_file_was_deleted_or_moved", "Its file was deleted or moved."));
     return true;
   }
-  edits++;
-  known.delete(c.id);
-  library.clips = library.clips.filter(x => x !== c);
+  forget(c);
   listed = undefined;
   toast(tr("moments.clip_deleted", "Clip deleted"), tr("moments.you_can_still_get_it_back_from_the_recycle_bin", "You can still get it back from the recycle bin."));
   fill();
   return true;
 }
 export const retitle = async c => { const title = await question({ title: tr("moments.title_of_the_clip", "Title of the clip"), value: c.label, action: tr("moments.save_title", "Save title") }); if (title) { await edit(c, { title }); fill(); } };
-export const reveal = c => invoke('reveal_clip', { id: c.id }).catch(fail(tr("moments.folder_not_opened", "Folder not opened")));
+export const reveal = c => call(c, 'reveal_clip', { id: c.id }).catch(fails(tr("moments.folder_not_opened", "Folder not opened")));
 export function star(c) {
   const b = square('star', '', async () => { await edit(c, { starred: !c.starred }); paint(); }, 'square plain star');
   const paint = () => { b.ariaPressed = !!c.starred; b.ariaLabel = b.title = c.starred ? tr("moments.remove_the_star", "Remove the star") : tr("moments.give_it_a_star", "Give it a star"); };
@@ -243,16 +359,17 @@ export function star(c) {
 // Choosing several
 
 let picking = false;
-const picked = new Set();
+// The chosen clips by ID. A new file at the same ID is not chosen.
+const picked = new Map(), isPicked = c => picked.get(c.id) === c;
 function pick(c, box) {
-  picked.has(c.id) ? picked.delete(c.id) : picked.add(c.id);
-  box.classList.toggle('picked', picked.has(c.id));
+  isPicked(c) ? picked.delete(c.id) : picked.set(c.id, c);
+  box.classList.toggle('picked', isPicked(c));
   tools();
 }
 /// The bar with what can be done with all chosen clips
 function tools() {
-  for (const id of picked) if (!library.clips.some(c => c.id === id)) picked.delete(id);
-  const all = library.clips.filter(c => picked.has(c.id)), n = all.length;
+  for (const [id, c] of picked) if (!library.clips.includes(c)) picked.delete(id);
+  const all = library.clips.filter(isPicked), n = all.length;
   choosing.hidden = !picking && !n;
   grid.classList.toggle('picking', !choosing.hidden);
   if (choosing.hidden) return;
@@ -260,12 +377,12 @@ function tools() {
   const stop = () => { picking = false; picked.clear(); syncPicked(); tools(); };
   const join = make('button', { className: 'main', icon: 'media', disabled: n < 2 || n > 50, title: n > 50 ? tr("moments.not_more_than_50_clips", "Not more than 50 clips") : '', onclick: async () => { const made = await montage(all); if (made) { stop(); play(made); } } }, tr("moments.create_montage", "Create montage"));
   choosing.replaceChildren(text('', n ? trCount("moments.value_value_selected_value", n === 1 ? "{n} clip selected, {size}" : "{n} clips selected, {size}", n, { size: megabytes(all.reduce((s, c) => s + c.size, 0)) }) : tr("moments.select_2_or_more_clips_to_create_a_montage", "Select 2 or more clips to create a montage.")),
-    make('button', { textContent: tr("moments.select_all", "Select all"), onclick: () => { for (const c of found()) picked.add(c.id); syncPicked(); tools(); } }),
+    make('button', { textContent: tr("moments.select_all", "Select all"), onclick: () => { for (const c of found()) picked.set(c.id, c); syncPicked(); tools(); } }),
     make('button', { icon: 'star', disabled: !n, onclick: async () => { const starred = !all.every(c => c.starred); for (const c of all) await edit(c, { starred }); fill(); } }, tr("moments.star", "Star")),
     make('button', { icon: 'bin', disabled: !n, onclick: async () => {
       if (!await question({ title: trCount("moments.delete_value_value", n === 1 ? "Delete {n} clip?" : "Delete {n} clips?", n), detail: tr("moments.they_go_to_the_recycle_binvalue", "They go to the recycle bin{detail}.", { detail: all.some(c => c.gg) ? tr("moments.and_steelseries_moments_loses_its_own_too", ", and SteelSeries Moments loses its own too") : '' }), action: tr("moments.delete", "Delete"), bad: true })) return;
       let gone = 0;
-      for (const c of all) try { await invoke('delete_clip', { id: c.id }); gone++; edits++; known.delete(c.id); library.clips = library.clips.filter(x => x !== c); picked.delete(c.id); } catch (e) { if (await lost(c)) gone++; else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
+      for (const c of all) if (!refuse(c)) try { await invoke('delete_clip', { id: c.id }); gone++; forget(c); if (isPicked(c)) picked.delete(c.id); } catch (e) { if (await lost(c)) { gone++; forget(c); } else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
       if (gone) { listed = undefined; toast(trCount("moments.value_value_deleted", gone === 1 ? "{n} clip deleted" : "{n} clips deleted", gone), tr("moments.you_can_still_get_them_back_from_the_recycle_bin", "You can still get them back from the recycle bin.")); }
       picking = false; picked.clear(); fill();
     } }, tr("moments.delete", "Delete")), join, square('close', tr("moments.stop_selecting", "Stop selecting"), stop));
@@ -293,13 +410,13 @@ export function fill() {
     last = group;
     const img = make('img', { crossOrigin: 'anonymous', loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
     // Windows needs a moment before it has a picture of a new clip.
-    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return invoke('clip_tracks', { id: c.id }).catch(() => img.isConnected && img.after(make('span', { className: 'broken', icon: 'alert' }, tr("moments.cannot_be_read", "Cannot be read")))); setTimeout(() => { if (img.isConnected) img.src += '?'; }, 1500); };
+    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return !stale(c) && invoke('clip_tracks', { id: c.id }).catch(() => img.isConnected && img.after(make('span', { className: 'broken', icon: 'alert' }, tr("moments.cannot_be_read", "Cannot be read")))); setTimeout(() => { if (img.isConnected) img.src += '?'; }, 1500); };
     img.onload = () => img.classList.remove('none');
-    const more = square('more', tr("moments.more_for_value", "More for {name}", { name: c.label }), () => menu(more, [[tr("moments.share_to", "Share to..."), 'share', () => details(c.id).then(d => share(c, d.seconds)).then(fill)], [tr("moments.export", "Export"), 'bring', () => details(c.id).then(d => exportClip(c, d.seconds))], [tr("moments.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("moments.not_opened", "Not opened")))], [tr("moments.rename", "Rename"), 'rename', () => retitle(c)], [tr("moments.open_file_location", "Open file location"), 'folder', () => reveal(c)], null, [tr("moments.delete", "Delete"), 'bin', () => discard(c), { bad: true }]]));
+    const more = square('more', tr("moments.more_for_value", "More for {name}", { name: c.label }), () => menu(more, [[tr("moments.share_to", "Share to..."), 'share', () => withLength(c, share).then(fill)], [tr("moments.export", "Export"), 'bring', () => withLength(c, exportClip)], [tr("moments.open", "Open"), 'play', () => call(c, 'open_clip', { id: c.id }).catch(fails(tr("moments.not_opened", "Not opened")))], [tr("moments.rename", "Rename"), 'rename', () => retitle(c)], [tr("moments.open_file_location", "Open file location"), 'folder', () => reveal(c)], null, [tr("moments.delete", "Delete"), 'bin', () => discard(c), { bad: true }]]));
     const box = make('article', { className: 'clip', data: { id: c.id } }, make('div', { className: 'day cut', textContent: first ? group : '' }), make('div', { className: 'shot' }, img, make('span', { className: 'badge' }), make('time')),
       make('button', { className: 'open', ariaLabel: tr("moments.open_value", "Open {name}", { name: c.label }), draggable: true, onclick: () => picking || picked.size ? pick(c, box) : play(c), ondragstart: grabClip(c) }), make('button', { className: 'tick', icon: 'check', ariaLabel: tr("moments.select_value", "Select {name}", { name: c.label }), title: tr("moments.select", "Select"), onclick: () => pick(c, box) }),
-      make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date, nowTime, today)}, ${megabytes(c.size)}${c.shared?.length ? tr("moments.shared_on_value", ", shared on {site}", { site: siteName(c.shared.at(-1).site) }) : ''}`)), make('div', { className: 'side' }, star(c), square('share', tr("moments.share_value", "Share {name}", { name: c.label }), () => details(c.id).then(d => share(c, d.seconds)).then(fill)), more)));
-    box.classList.toggle('picked', picked.has(c.id));
+      make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date, nowTime, today)}, ${megabytes(c.size)}${c.shared?.length ? tr("moments.shared_on_value", ", shared on {site}", { site: siteName(c.shared.at(-1).site) }) : ''}`)), make('div', { className: 'side' }, star(c), square('share', tr("moments.share_value", "Share {name}", { name: c.label }), () => withLength(c, share).then(fill)), more)));
+    box.classList.toggle('picked', isPicked(c));
     lengths.observe(box);
     return box;
   }));
