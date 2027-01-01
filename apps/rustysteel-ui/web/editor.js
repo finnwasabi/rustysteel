@@ -3,7 +3,7 @@ import { currentLanguage, t as tr } from './i18n.js';
 // clip on the right, the buttons, and below them a track for the picture and one for each sound.
 import { icon } from './icons.js';
 import { choose, fail, invoke, make, menu, popover, redraw, segments, shutPopup, slider, square, text, toast, unseen } from './ui.js';
-import { address, clock, details, discard, edit, fill, found, lost, megabytes, reach, retitle, reveal, settle, star, want, wanted } from './moments.js';
+import { address, clock, details, discard, edit, fill, found, lost, megabytes, reach, restore, retitle, reveal, settle, star, want, wanted } from './moments.js';
 import { playback } from './playback.js';
 import { STYLES, addSticker, canvasSize, drawText, exportClip, isEdited, lettering, saveTrim, share, siteName } from './share.js';
 
@@ -40,17 +40,12 @@ export async function play(c) {
   const player = { volume: Number(localStorage.volume ?? 1), muted: localStorage.muted === '1' };
   const end = () => e.to || seconds;
 
-  // Saved a moment after the last change, and when the clip is left
-  const save = () => { clearTimeout(dirty); dirty = undefined; return edit(c, { edit: isEdited(e) ? structuredClone(e) : {} }); };
-  const changed = () => { clearTimeout(dirty); dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
-  // Hands over what waits, also what came while it saved, but not for ever. True when all of this clip is saved.
-  const flush = async () => {
-    for (let round = 0; round < 3; round++) {
-      if (!await settle(c, dirty === undefined ? undefined : save())) return false;
-      if (dirty === undefined) return true;
-    }
-    return false;
-  };
+  // Wanted at once, so no older change can be put over it. Saved a moment after the last change, and when the clip is left.
+  const now = () => ({ edit: isEdited(e) ? structuredClone(e) : {} });
+  const save = () => { clearTimeout(dirty); dirty = undefined; return edit(c, {}); };
+  const changed = () => { want(c, now()); clearTimeout(dirty); dirty = setTimeout(save, 600); saveButton.disabled = !(e.from || e.to); };
+  // True when all of this clip is saved
+  const flush = () => { clearTimeout(dirty); dirty = undefined; return settle(c); };
 
   // Playing
 
@@ -402,8 +397,12 @@ export async function play(c) {
     const before = structuredClone(e);
     clearTimeout(dirty);
     dirty = undefined;
+    const n = want(c, { edit: {} });
+    await edit(c, {});
     // Not saved, and that was said. The edits stay, and are saved later. Where the clip was opened again meanwhile, it shows them.
-    if (!await edit(c, { edit: {} })) { want(c, { edit: before }); if (closed && document.getElementById('viewer')?.clip === c) play(c); return; }
+    if (restore(c, n, { edit: before })) { if (closed && document.getElementById('viewer')?.clip === c) play(c); return; }
+    // A trim made after it stays.
+    if (isEdited(wanted(c).edit)) return;
     if (!closed) await play(c);
     else fill();
     toast(tr("editor.edits_undone", "Edits undone"), tr("editor.the_clip_is_as_it_was_recorded", "The clip is as it was recorded."), false, [tr("editor.bring_them_back", "Bring them back"), async () => {

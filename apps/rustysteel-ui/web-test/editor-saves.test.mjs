@@ -199,6 +199,8 @@ test('concurrent clip edits run in order so an older save never overwrites a new
 test('saving a trim waits for an in-flight edit and retries after a failed save; failed description reverts', async () => {
   const c = { id: 'clip2', name: 'Game__2026-12-30__10-00-00', path: 'C:/clips/a.mp4', time: Date.now(), size: 1000, date: new Date(), label: 'Game, 10:00', description: 'old note', edit: {} };
   moments.library.clips = [c];
+  // The list has what the library has.
+  mock.clipsHandler = () => listOf(...moments.library.clips)();
   await editor.play(c);
   const viewer = document.getElementById('viewer');
   assert.ok(viewer);
@@ -751,6 +753,7 @@ test('Save trim makes the file once when its texts and settings cannot be writte
   c.edit = { from: 2 };
   c.title = 'Ace';
   moments.library.clips = [c];
+  mock.clipsHandler = listOf(c, { id: 'trim-made', name: 'trim', path: 'C:/clips/trim.mp4', time: c.time });
   const notes = [];
   mock.editHandler = args => { if (args.id === 'trim-made') { notes.push(args.what); if (notes.length === 1) return Promise.reject(new Error('disk full')); } };
   let files = 0;
@@ -789,6 +792,7 @@ test('a clip the player can play but whose details cannot be read is shared as a
 const sites = c => (c.shared || []).map(s => s.site);
 test('two shares made while a save runs are both written, once each and in order', async () => {
   const c = fresh('d-share-busy');
+  moments.library.clips = [c];
   gate();
   const busy = moments.edit(c, { starred: true });
   await tick();
@@ -802,6 +806,7 @@ test('two shares made while a save runs are both written, once each and in order
 
 test('a refused share is written again before the next one, and neither twice', async () => {
   const c = fresh('d-share-refused');
+  moments.library.clips = [c];
   gate();
   const a = moments.edit(c, { shared: 'a' });
   await tick();
@@ -815,4 +820,193 @@ test('a refused share is written again before the next one, and neither twice', 
   assert.deepEqual(sites(c), ['a', 'b']);
   assert.equal(await moments.settle(c), true, 'nothing is left to write');
   assert.equal(writes.length, 3);
+});
+
+// A refused Undo puts the old edits back only where no newer change came after it.
+const undoThenNewer = async (c, queued) => {
+  moments.library.clips = [c];
+  gate();
+  let o = await open(c);
+  o.trim('from', 6);
+  o.v.leave();
+  await tick();
+  writes[0].ok();
+  await settle();
+  o = await open(c);
+  const undo = o.menu('Undo all edits');
+  await tick();
+  assert.deepEqual(writes[1].what, { edit: {} });
+  o.v.leave();
+  o = await open(c);
+  o.trim('from', 9);
+  if (queued) flushTimers();
+  const viewer = document.getElementById('viewer');
+  await tick();
+  writes[1].no();
+  await undo;
+  await settle();
+  return { o, viewer };
+};
+test('a refused Undo does not put the old trim over a newer one that is already on its way', async () => {
+  const c = fresh('d-undo-queued');
+  const { o } = await undoThenNewer(c, true);
+  await answerAll();
+  assert.ok(!writes.slice(2).some(w => near(w.what.edit?.from ?? 0, 6)), 'the old trim is not written again');
+  assert.ok(near(c.edit.from, 9));
+  assert.ok(near(o.start(), 9));
+  o.v.leave();
+});
+test('a refused Undo does not put the old trim over a newer one that waits for its moment', async () => {
+  const c = fresh('d-undo-waiting');
+  const { o, viewer } = await undoThenNewer(c, false);
+  assert.equal(document.getElementById('viewer'), viewer, 'the editor with the newer trim stays as it is');
+  assert.ok(near(moments.wanted(c).edit.from, 9));
+  o.v.leave();
+  await answerAll();
+  assert.ok(!writes.slice(2).some(w => near(w.what.edit?.from ?? 0, 6)), 'the old trim is not written again');
+  assert.ok(near(c.edit.from, 9));
+});
+
+// A draft is for one recording. The list may miss a clip for a moment, and a new file may take its place.
+const listOf = (...clips) => () => ({ folder: 'C:/clips', clips: clips.map(({ id, name, path, time, title, edit }) => ({ id, name, path, time, title, edit, size: 1 })), free: 1e10, total: 1e11, memory: 2e9 });
+test('a refused title is not given to a new recording that takes the place of its clip', async () => {
+  const c = fresh('d-replaced');
+  moments.library.clips = [c];
+  gate();
+  const sent = moments.edit(c, { title: 'Old title' });
+  await tick();
+  writes[0].no();
+  await sent;
+  mock.clipsHandler = listOf();
+  await moments.load();
+  mock.clipsHandler = listOf({ ...c, time: c.time + 60000 });
+  await moments.load();
+  const now = moments.library.clips.find(x => x.id === c.id);
+  assert.notEqual(moments.wanted(now).title, 'Old title');
+  await moments.saved();
+  await answerAll();
+  assert.equal(writes.length, 1, 'the old title is not written to the new file');
+});
+test('a refused title waits while the list misses its clip or fails, and is written with the next save once the clip is back', async () => {
+  const c = fresh('d-missed');
+  moments.library.clips = [c];
+  gate();
+  const sent = moments.edit(c, { title: 'Kept' });
+  await tick();
+  writes[0].no();
+  await sent;
+  mock.clipsHandler = () => Promise.reject('busy');
+  await moments.load().catch(() => {});
+  mock.clipsHandler = listOf();
+  await moments.load();
+  const closing = moments.saved();
+  await settle();
+  assert.equal(writes.length, 1, 'nothing is written for a clip that is not in the list');
+  await closing;
+  mock.clipsHandler = listOf(c);
+  await moments.load();
+  const again = moments.saved();
+  await answerAll();
+  await again;
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].what.title, 'Kept');
+  assert.equal(moments.library.clips.find(x => x.id === c.id).title, 'Kept');
+});
+
+// What waits is saved before Share or Export opens, also from the list.
+test('Share and Export from the list save a waiting trim first, and do not open when it is refused', async () => {
+  const c = fresh('d-list-share');
+  c.edit = { from: 2 };
+  moments.library.clips = [c];
+  gate();
+  const sent = moments.edit(c, { edit: { from: 5 } });
+  await tick();
+  writes[0].no();
+  await sent;
+  const shared = share.share(c, 30);
+  await tick();
+  assert.equal(mock.dialogs, 0, 'not with the old trim');
+  assert.equal(writes.length, 2);
+  writes[1].no();
+  await shared;
+  assert.equal(mock.dialogs, 0, 'not when the trim cannot be saved');
+  const exported = share.exportClip(c, 30);
+  await tick();
+  writes[2].ok();
+  await exported;
+  assert.equal(mock.dialogs, 1);
+  assert.equal(c.edit.from, 5);
+});
+
+// Save trim: trying the texts and settings again does not put back what was changed since.
+test('Try again after Save trim writes only what was not changed since', async () => {
+  const c = fresh('d-trim-again');
+  c.edit = { from: 2 };
+  c.title = 'Ace';
+  moments.library.clips = [c];
+  const made = { ...fresh('trim-new'), name: 'trim' };
+  mock.clipsHandler = listOf(c, made);
+  const notes = [];
+  mock.editHandler = args => { if (args.id === made.id) { notes.push(args.what); if (notes.length === 1) return Promise.reject(new Error('disk full')); } };
+  mock.exportHandler = () => ({ id: made.id, name: made.name, seconds: 20, bytes: 500 });
+  const o = await open(c);
+  await o.button('Save trim').onclick();
+  const partly = mock.toasts.find(t => t.title === 'The trim is saved, but not its texts and settings');
+  const clip = moments.library.clips.find(x => x.id === made.id);
+  await moments.edit(clip, { title: 'New title' });
+  await partly.action[1]();
+  assert.ok(!notes.slice(1).some(w => w.title === 'Ace, trimmed'), 'the old title is not put back');
+  assert.equal(clip.title, 'New title');
+  assert.deepEqual(notes.map(w => w.title), ['Ace, trimmed', 'New title'], 'the rename writes what still waited, and nothing is left to try again');
+  o.v.leave();
+});
+
+// A draft goes once all of it is saved, so a long session does not keep a note for every clip it touched.
+test('drafts go once saved: many clips saved, loaded and left, and removed or replaced ones', async () => {
+  const v8 = await import('node:v8'), vm = await import('node:vm');
+  v8.setFlagsFromString('--expose-gc');
+  const gc = vm.runInNewContext('gc');
+  const refs = [];
+  await (async () => {
+    for (let round = 0; round < 3; round++) {
+      const batch = Array.from({ length: 100 }, (_, i) => fresh(`d-many-${round}-${i}`));
+      mock.clipsHandler = listOf(...batch);
+      await moments.load();
+      refs.push(...moments.library.clips.map(c => new WeakRef(c)));
+      for (const [i, c] of moments.library.clips.entries()) await moments.edit(c, { title: `t${i}`, starred: true });
+      batch.length = 0;
+      mock.clipsHandler = listOf();
+      await moments.load();
+    }
+    for (let i = 0; i < 3; i++) {
+      const c = fresh(`d-left-${i}`);
+      refs.push(new WeakRef(c));
+      moments.library.clips = [c];
+      const o = await open(c);
+      o.trim('from', 3);
+      o.v.leave();
+      await moments.saved();
+    }
+    // Refused, then the clip is removed; and refused, then another file takes its place.
+    const gone = fresh('d-many-gone'), replaced = fresh('d-many-replaced');
+    refs.push(new WeakRef(gone), new WeakRef(replaced));
+    moments.library.clips = [gone, replaced];
+    mock.editHandler = () => Promise.reject('disk full');
+    await moments.edit(gone, { title: 'x' });
+    await moments.edit(replaced, { title: 'y' });
+    mock.editHandler = null;
+    moments.forget(gone);
+    mock.clipsHandler = listOf({ ...replaced, time: replaced.time + 60000 });
+    await moments.load();
+  })();
+  mock.clipsHandler = listOf();
+  await moments.load();
+  main.replaceChildren();
+  document.activeElement = undefined;
+  timers.clear();
+  mock.toasts.length = 0;
+  mock.menus.length = 0;
+  mock.invokes.length = 0;
+  for (let i = 0; i < 4; i++) { await tick(); gc(); }
+  assert.deepEqual(refs.map(r => r.deref()?.id).filter(Boolean), [], 'no clip is kept by a draft');
 });

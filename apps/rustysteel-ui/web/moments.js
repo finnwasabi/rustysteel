@@ -45,8 +45,9 @@ export async function load(quiet = false) {
     loadApplied = mine;
     const now = JSON.stringify([next.folder, next.clips]), same = now === listed;
     listed = now;
-    // The same clip stays the same object, because an open editor or dialog holds on to it.
+    // The same clip stays the same object, because an open editor or dialog holds on to it. Also one that left the list for a while.
     const old = new Map(library.clips.map(c => [c.id, c]));
+    for (const c of [$('viewer')?.clip, ...[...drafts.values()].map(d => d.c)]) if (c && !old.has(c.id)) old.set(c.id, c);
     const keep = new Set(next.clips.map(n => n.id));
     for (const id of known.keys()) if (!keep.has(id)) known.delete(id);
     const time = clipTime();
@@ -56,6 +57,7 @@ export async function load(quiet = false) {
       for (const k in c) if (!(k in n)) delete c[k];
       return Object.assign(c, n, read(n, time));
     });
+    look(next.clips);
     library = next;
     loaded = true;
     bar();
@@ -203,33 +205,59 @@ const saving = new Set();
 // What is wanted for each clip and not saved yet: for each field its value and the number of its change.
 // A good answer takes a field out only when no newer change came. A refused one leaves it, to be tried again.
 // A share is not a value but one more line in the list of shares, so each one waits in `shares` and is written once, in order.
+// A draft is for one recording: an ID with its file time. It goes when it is empty and no save holds it (`busy`).
 const drafts = new Map();
-const draft = c => { let d = drafts.get(c.id); if (!d) drafts.set(c.id, d = { c, fields: new Map(), shares: [], missed: 0 }); d.c = c; return d; };
+const draft = c => {
+  let d = drafts.get(c.id);
+  if (!d || d.time !== c.time) { if (d) d.gone = true; drafts.set(c.id, d = { c, time: c.time, fields: new Map(), shares: [], missed: 0, busy: 0 }); }
+  d.c = c;
+  return d;
+};
 const waiting = d => d.fields.size || d.shares.length;
+const mine = c => { const d = drafts.get(c.id); return d?.time === c.time ? d : undefined; };
+/// A clip that the last list does not have is not written until it is back. Then it waits for the next save, like a refused change.
+const away = id => loaded && !library.clips.some(x => x.id === id);
+/// What a new list says about the drafts: a clip that came back with another file time is another recording,
+/// so what was wanted for the old one is dropped.
+const look = clips => {
+  const byId = new Map(clips.map(n => [n.id, n]));
+  for (const [id, d] of drafts) {
+    const n = byId.get(id);
+    if (!n) continue;
+    if (n.time !== d.time) { d.gone = true; drafts.delete(id); } else d.c = n;
+  }
+};
 /// What a clip is meant to be: as saved, with what is not saved yet over it
 export const wanted = c => {
-  const w = { ...c }, d = drafts.get(c.id);
+  const w = { ...c }, d = mine(c);
   for (const [k, [v]] of d?.fields || []) w[k] = v;
   if (d?.shares.length) w.shared = [...c.shared || [], ...d.shares];
   return d?.fields.has('title') ? Object.assign(w, read(w)) : w;
 };
-/// Puts fields into the draft of a clip, to be saved with its next save
+/// Puts fields into the draft of a clip, to be saved with its next save. Gives the number of this change.
 export const want = (c, what) => {
   const d = draft(c), n = ++number;
   for (const k in what) if (k === 'shared') d.shares.push({ site: what.shared, time: Date.now() }); else d.fields.set(k, [what[k], n]);
-  return d;
+  return n;
 };
+/// Puts back what change `n` took the place of, in each field where it still waits and no newer change has taken it since. True when it did.
+export const restore = (c, n, what) => { const d = mine(c); let did = false; if (d) for (const k in what) if (d.fields.get(k)?.[1] === n) { d.fields.set(k, [what[k], n]); did = true; } return did; };
+const tidy = d => { if (!d.busy && !waiting(d) && drafts.get(d.c.id) === d) drafts.delete(d.c.id); };
 /// Ends when all notes are saved. What was refused is tried once more.
-export const saved = async () => { for (const d of drafts.values()) if (waiting(d)) edit(d.c, {}); while (saving.size) await Promise.allSettled([...saving]); };
+export const saved = async () => { for (const d of drafts.values()) if (waiting(d) && !away(d.c.id)) edit(d.c, {}); while (saving.size) await Promise.allSettled([...saving]); };
 /// Saves these fields, with what is still wanted from before, after all saves that came first. True when that went well.
 export const edit = (c, what) => {
   edits++;
-  const d = want(c, what);
+  want(c, what);
+  const d = draft(c);
+  d.busy++;
   // One after the other, so an older save cannot overwrite a newer one on disk or in memory.
   const work = durable(editQueue = editQueue.then(async () => {
-    if (drafts.get(c.id) !== d) return false; // deleted meanwhile
+    if (d.gone) return false; // deleted or replaced meanwhile
+    if (away(c.id)) return !waiting(d); // written when it is back in the list
+    if (!waiting(d)) return true;
     // One write carries one share, so a write is made for each share that waits.
-    while (waiting(d)) {
+    do {
       const sent = [...d.fields], values = Object.fromEntries(sent.map(([k, [v]]) => [k, v])), share = d.shares[0];
       // The save counts as done before the clip changes, so no older look is put over it.
       try { await invoke('edit_clip', { id: c.id, what: share ? { ...values, shared: share.site } : values }); } catch (e) { d.missed++; fail(tr("moments.not_saved", "Not saved"))(e); return false; } finally { edits++; listed = undefined; }
@@ -237,19 +265,32 @@ export const edit = (c, what) => {
       if (share) d.shares.shift();
       Object.assign(d.c, values, share && { shared: [...d.c.shared || [], share] });
       Object.assign(d.c, read(d.c));
-      if (drafts.get(c.id) !== d) break; // deleted meanwhile
-    }
+    } while (d.shares.length && !d.gone);
     return true;
-  }));
+  }).finally(() => { d.busy--; tidy(d); }));
   saving.add(work);
   const done = () => saving.delete(work);
   work.then(done, done);
   return work;
 };
-/// Waits for the last save of a clip, or saves what is still wanted. True when nothing is left of it and nothing was refused meanwhile.
-export const settle = async (c, work = edit(c, {})) => { const d = draft(c), missed = d.missed; await work; return drafts.get(c.id) === d && !waiting(d) && d.missed === missed; };
+/// Saves what is still wanted for a clip, also what comes while it saves, but not for ever. True when nothing is left of it and nothing was refused meanwhile.
+export const settle = async c => {
+  const d = draft(c), missed = d.missed;
+  d.busy++;
+  try {
+    for (let round = 0; round < 3; round++) {
+      await edit(c, {});
+      if (d.gone || d.missed !== missed) return false;
+      if (!waiting(d)) return true;
+      if (away(c.id)) return false;
+    }
+    return false;
+  } finally { d.busy--; tidy(d); }
+};
+/// Before a clip is shared or exported from anywhere: what is wanted for it is saved first.
+export const saveWaiting = c => mine(c) ? settle(c) : true;
 /// A deleted clip: no older look brings it back, and what was wanted for it is gone.
-export const forget = c => { edits++; known.delete(c.id); drafts.delete(c.id); library.clips = library.clips.filter(x => x !== c); };
+export const forget = c => { edits++; known.delete(c.id); const d = drafts.get(c.id); if (d) d.gone = true; drafts.delete(c.id); library.clips = library.clips.filter(x => x !== c); };
 /// Whether the file of a clip is gone. Then the list knows it as well.
 export async function lost(c) {
   await load(true).catch(() => {});

@@ -1,7 +1,7 @@
 import { t as tr } from './i18n.js';
 // New files out of clips: saving, exporting and sharing. The work is done by a process of its own, one job after the other.
 import { ask, choose, dialog, fail, invoke, make, menu, once, readable, segments, square, text, toast, toggle } from './ui.js';
-import { address, clock, details, edit, library, lost, megabytes, renew, show } from './moments.js';
+import { address, clock, details, edit, fill, library, load, lost, megabytes, renew, saveWaiting, show, want } from './moments.js';
 
 // Texts and pictures on a video
 
@@ -124,13 +124,17 @@ export async function saveTrim(c) {
   const from = e.from || 0, items = (e.items || []).map(i => ({ ...i, from: Math.max(0, i.from - from), to: Math.min(i.to - from, made.seconds) })).filter(i => i.to > i.from);
   const next = { ...e, items, from: 0, to: 0 };
   const marks = c.marks?.map(m => ({ ...m, time: m.time - from })).filter(m => m.time >= 0 && m.time < made.seconds);
-  const what = { title: c.title ? `${c.title}, trimmed` : undefined, marks, edit: isEdited(next) ? next : undefined };
-  // The new file is there. When its texts and settings cannot be written, only that write is tried again.
-  const note = () => invoke('edit_clip', { id: made.id, what }).then(
-    () => toast(tr("share.trim_saved", "Trim saved"), tr("share.value_as_a_new_clip_the_original_stays_as_it_is", "{duration} as a new clip. The original stays as it is.", { duration: clock(made.seconds) })),
-    e => toast(tr("share.the_trim_is_saved_but_not_its_texts_and_settings", "The trim is saved, but not its texts and settings"), readable(e), true, [tr("share.try_again", "Try again"), () => note().then(show)]));
+  // The new file is there, and the list knows it. Its texts and settings are wanted like any change, so trying again
+  // writes only what no newer change has taken the place of.
+  await load(true).catch(() => {});
+  const trimmed = library.clips.find(x => x.id === made.id) || { id: made.id, name: made.name };
+  want(trimmed, { ...c.title && { title: `${c.title}, trimmed` }, marks, ...isEdited(next) && { edit: next } });
+  const note = async () => {
+    if (await edit(trimmed, {})) toast(tr("share.trim_saved", "Trim saved"), tr("share.value_as_a_new_clip_the_original_stays_as_it_is", "{duration} as a new clip. The original stays as it is.", { duration: clock(made.seconds) }));
+    else toast(tr("share.the_trim_is_saved_but_not_its_texts_and_settings", "The trim is saved, but not its texts and settings"), '', true, [tr("share.try_again", "Try again"), () => note().then(fill)]);
+  };
   await note();
-  await show();
+  fill();
   return made;
 }
 
@@ -145,7 +149,7 @@ async function unusable(c, seconds, file = false) {
 }
 
 export const exportClip = once(async (c, seconds) => {
-  if (await unusable(c, seconds)) return;
+  if (!await saveWaiting(c) || await unusable(c, seconds)) return;
   return dialog('', close => {
     let size = '0';
     const about = make('div', { className: 'dim' }), format = make('div', {}, formatChoice('export', () => paint())), words = text('dim');
@@ -263,7 +267,7 @@ function leaning(card) {
 }
 
 export const share = once(async (c, seconds) => {
-  if (await unusable(c, seconds, true)) return;
+  if (!await saveWaiting(c) || await unusable(c, seconds, true)) return;
   const sounds = await soundsOf(c), whole = !(sounds > 1);
   let site = localStorage.site in SITES ? localStorage.site : 'discord';
   const ready = {}, sizes = {}, failed = {};
@@ -394,6 +398,7 @@ export function montage(chosen) {
       make('div', { className: 'buttons' }, make('button', { textContent: tr("share.cancel", "Cancel"), onclick: () => close() }), go)];
   }).then(async yes => {
     if (!yes) return;
+    for (const c of list) if (!await saveWaiting(c)) return;
     const d = new Date(), two = n => String(n).padStart(2, '0');
     const name = `Montage ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`;
     const made = await run(tr("share.creating_the_montage", "Creating the montage"), async () => ({ ...job, parts: await Promise.all(list.map(async c => {
