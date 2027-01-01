@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- Switching presets during a save no longer lets an edit in the new preset discard the last change in the previous one.
 - Clip changes that could not be saved are kept and tried again, also after leaving the clip. Saving a trim, sharing and exporting wait for them, a trim whose texts could not be written says so, and a clip whose details cannot be read can still be shared as a file.
 
 ## [0.13.17] - 2027-01-01
