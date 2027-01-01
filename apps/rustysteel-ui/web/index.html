@@ -6,20 +6,38 @@
 <title>RustySteel</title>
 <link rel="modulepreload" href="i18n.js">
 <link rel="modulepreload" href="app.js">
-<script src="bootstrap.js"></script>
 <style>
   html[data-starting] main > section { transition: none; }
-  #opening { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; gap: 16px; text-align: center; background: var(--ground); }
+  /* Cover the intentional reload before the CSS bundle or English fallback labels paint. */
+  html[data-language-transition] { background: var(--ground, light-dark(#ededed, #171717)); color-scheme: light dark; }
+  html[data-language-transition][data-theme=light] { color-scheme: light; }
+  html[data-language-transition][data-theme=dark] { color-scheme: dark; }
+  #language-curtain { position: fixed; inset: 0; z-index: 99; opacity: 0; visibility: hidden; pointer-events: none; background: var(--ground, light-dark(#ededed, #171717)); }
+  html[data-language-transition] #language-curtain { opacity: 1; visibility: visible; pointer-events: auto; }
+  /* Keep the invariant app mark and frame geometry still, rather than flashing a blank screen. */
+  #language-curtain::before, #language-curtain::after { content: ""; position: absolute; background: var(--line, light-dark(#d9d9d9, #353535)); }
+  #language-curtain::before { inset: 39px 0 auto; height: 1px; }
+  #language-curtain::after { inset: 40px auto 0 83px; width: 1px; }
+  #language-curtain .mark { position: absolute; left: 30px; top: 8px; width: 24px; height: 24px; fill: none; stroke: var(--ink, light-dark(#171717, #ededed)); stroke-width: 3.4; stroke-linejoin: round; }
+  #language-curtain .mark rect { fill: var(--ink, light-dark(#171717, #ededed)); stroke: none; }
+  #language-curtain .mark rect + rect { fill: var(--ground, light-dark(#ededed, #171717)); }
+  #language-curtain strong { position: absolute; left: 82px; top: 10px; font: 600 14px/20px Archivo, "Segoe UI", sans-serif; font-stretch: 112%; color: var(--ink, light-dark(#171717, #ededed)); }
+  html[data-language-transition=loading] :is(#bar, #rail, main) { visibility: hidden; }
+  html[data-language-transition] :is(#bar, #rail, main), html[data-language-transition] :is(#bar, #rail, main) * { transition-property: none !important; }
+  #opening .opening-actions { display: flex; justify-content: center; gap: 8px; }
+  #opening { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; gap: 16px; text-align: center; background: var(--ground, light-dark(#ededed, #171717)); }
 </style>
+<script src="bootstrap.js"></script>
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="editor.css">
 </head>
 <body>
+<div id="language-curtain" aria-hidden="true"><svg class="mark" viewBox="0 0 24 24"><path d="M18.3 6.2A8.6 8.6 0 1 0 20.6 12H12"/><rect x="9.7" y="9.7" width="4.6" height="4.6" rx=".9"/><rect x="9.7" y="11.65" width="4.6" height=".7"/></svg><strong>RustySteel</strong></div>
 <div id="opening" hidden>
   <strong>RustySteel</strong>
   <span role="status" data-i18n="settings.loading">Loading…</span>
-  <button data-i18n="window.close">Close</button>
+  <div class="opening-actions"><button data-i18n="window.close">Close</button><button id="opening-retry" class="main" data-i18n="settings.try_again" hidden>Try again</button></div>
 </div>
 <header id="bar">
   <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.3 6.2A8.6 8.6 0 1 0 20.6 12H12"/><rect x="9.7" y="9.7" width="4.6" height="4.6" rx=".9"/><rect x="9.7" y="11.65" width="4.6" height=".7"/></svg>

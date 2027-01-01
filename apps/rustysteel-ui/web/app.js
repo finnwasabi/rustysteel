@@ -15,9 +15,15 @@ const pages = { home, sonar, moments, board, settings };
 // A language change reloads the WebView only. Wait for edits just as on closing,
 // because a queued clip title/trim save may outlive navigation into Settings.
 setReloadGuard(async () => {
+  const page = localStorage.page, view = {
+    page, section: localStorage.settingsSection, scroll: $(page)?.scrollTop || 0,
+    focus: document.activeElement?.id === 'settings-language' ? 'settings-language' : '',
+  };
+  shutPopup();
   document.activeElement?.blur();
   $('viewer')?.leave();
   await Promise.allSettled([moments.saved(), settled()]);
+  return view;
 });
 
 export function go(name, section) {
@@ -117,12 +123,20 @@ addEventListener('unhandledrejection', e => toast(tr("app.something_went_wrong_i
 
 go(Object.hasOwn(pages, localStorage.page) ? localStorage.page : 'sonar');
 export const ready = refresh();
-ready.then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
-  // Once for each broken file, and after the guide, which would lie over it.
-  const e = state.status?.problem;
-  if (e && localStorage.problem !== e) toast(...(e.includes('All of it is used') ? [tr("app.some_settings_could_not_be_read", "Some settings could not be read"), e] : [tr("app.your_settings_could_not_be_read", "Your settings could not be read"), tr("app.default_settings_error", "RustySteel started with the standard ones. {error}", { error: e })]), true);
-  localStorage.problem = e || '';
-});
+// A refresh that catches an IPC outage resolves without config. Never reveal that
+// incomplete frame or one whose language changed again while it was loading.
+export const languageReady = configured => !!state.config && !!state.status && (state.config.general.language || '') === configured;
+export function windowReady() {
+  return ready.then(() => state.config && !state.config.general.welcomed && settings.welcome()).then(() => {
+    // Once for each broken file, and after the guide, which would lie over it.
+    const e = state.status?.problem;
+    if (e && localStorage.problem !== e) toast(...(e.includes('All of it is used') ? [tr("app.some_settings_could_not_be_read", "Some settings could not be read"), e] : [tr("app.your_settings_could_not_be_read", "Your settings could not be read"), tr("app.default_settings_error", "RustySteel started with the standard ones. {error}", { error: e })]), true);
+    localStorage.problem = e || '';
+  });
+}
+// On a language reload, wait until the translated frame is revealed before opening
+// a welcome dialog in the browser's top layer, above the transition veil.
+if (!document.documentElement.dataset.languageTransition) windowReady();
 let refreshing = false;
 setInterval(() => {
   if (unseen() || refreshing) return;

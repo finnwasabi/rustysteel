@@ -8,6 +8,19 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - A sound packet that comes late no longer makes every channel drop out.
 - After a gap caused by heavy load, the sound gets a longer queue instead of breaking again and again.
 
+## [0.13.19] - 2027-01-01
+
+### Changed
+- Audio device settings show preferred devices, backups, automatic choices, excluded devices and actual active routes, with labeled priority and permission controls.
+
+### Fixed
+- Switching the window language keeps a covered, themed transition until the saved language and settings are ready. Failed saves or reloads leave a clear way to retry instead of flashing mixed text or hiding controls.
+
+## [0.13.18] - 2027-01-01
+
+### Fixed
+- Switching presets during a save preserves the last edit to each preset. Reset, Copy, Delete, Rename, and Export respect pending changes, and copying a preset no longer overrides a newer selection. This fixes reproducible preset-edit ordering issues; intermittent Chat audio clarity still needs real-world feedback.
+
 ## [0.13.17] - 2027-01-01
 
 ### Fixed
