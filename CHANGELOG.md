@@ -8,6 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - The peak limiter keeps its gain from one wave to the next, so very loud or boosted voices, deep ones most of all, sound less rough.
 - The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
 - Game profiles on Home recover after a preset load error, ignore stale redraws when switching quickly, keep the selected profile if removal fails, and release removed icon URLs.
+- A Sonar preset that cannot be imported no longer stays selected, so a later import can select a working one.
 
 ## [0.13.16] - 2026-12-31
 
