@@ -56,8 +56,9 @@ test('restore is explicit even with Steam installed, and replacement requires co
 const TRIES = 3; // as in sonar.js
 let fresh = 0;
 /// A new copy of sonar.js, so that no test sees what an earlier one left
-async function page() {
+async function page(latest) {
   restart();
+  T.latest = latest;
   return import(`${new URL('../web/sonar.js', import.meta.url).href}?${++fresh}`);
 }
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
@@ -621,6 +622,50 @@ const openMenu = (name, item) => {
 };
 const resolveRead = (g, marker, changed = false) => { const d = settings(marker); g.resolve({ data: d, curve: [0, 0], changed, original: structuredClone(d) }); };
 
+test('editing the next Chat preset keeps the last queued edit for each preset', async () => {
+  const { latest, settled } = await import('../web/ui.js');
+  const sonar = await page(latest);
+  T.lists[3].push({ id: 'D', name: 'D', favourite: true });
+  const show = id => {
+    const data = { ...settings(id), globalEnableState: true, acousticEchoCancelingState: false };
+    for (const key of ['noiseReductionState', 'impactNoiseReductionState', 'noiseCancelingState', 'noiseGateState', 'automaticNoiseGateState', 'volumeStabilizerState']) {
+      data[key] = { enabled: false, value: 0 };
+    }
+    last(id).resolve({ data, curve: [0, 0], changed: false, original: structuredClone(data) });
+  };
+  sonar.open(3);
+  await flush();
+  show('C');
+  await flush();
+  T.buttons.findLast(b => b.title === 'D').onclick();
+  await flush();
+  // C is still visible while the request for D is ahead of its saves.
+  let release;
+  T.onSave = () => new Promise(r => { release = r; });
+  setFreq(250);
+  setFreq(500);
+  setFreq(3000);
+  show('D');
+  await flush();
+  setFreq(600);
+  assert.equal(T.saves.length, 1);
+  T.buttons.findLast(b => b.title === 'C').onclick();
+  await flush();
+  assert.equal(asked('C'), 1, 'returning must not read C ahead of its queued save');
+  T.onSave = null;
+  release({ curve: [0, 0], changed: true, original: settings('C') });
+  await settled();
+  await flush();
+  assert.equal(asked('C'), 2);
+  assert.equal(T.requests.at(-1).type, 'get_preset');
+  assert.deepEqual(T.saves.map(s => [s.id, s.data.parametricEQ.filter1.frequency]), [['C', 250], ['C', 3000], ['D', 600]]);
+  const data = T.saves[1].data;
+  last('C').resolve({ data, curve: [0, 0], changed: true, original: settings('C') });
+  await flush();
+  assert.equal(Number(T.nodes.findLast(n => n.tag === 'input' && n.ariaLabel === 'Frequency').value), 3000);
+  assert.deepEqual(T.toasts, []);
+});
+
 test('a failed preset save reloads the real preset, and invalid EQ numbers do not corrupt or save', async () => {
   await game();
   const savesBefore = T.saves.length;
@@ -978,5 +1023,278 @@ test('a save that finishes while on Mixer, another channel, or hidden still sett
     await flush();
     assert.equal(T.saves.at(-1).data.generalGain, stored.generalGain, `${name}: next edit sent stale gain`);
     assert.equal(T.saves.at(-1).data.parametricEQ.filter1.frequency, 2500, `${name}: next edit lost new frequency`);
+  }
+});
+
+test('review reset of another preset wins over its queued earlier drag', async () => {
+  const { latest, settled } = await import('../web/ui.js');
+  const sonar = await page(latest);
+  T.lists[1][0].changed = true;
+  sonar.open(1);
+  await flush();
+  resolveRead(last('A'), 'A', true);
+  await flush();
+  const backend = { A: 100, B: 100 };
+  let finish, n=0;
+  T.onSave = request => {
+    backend[request.id]=request.data.parametricEQ.filter1.frequency;
+    const result={ curve:[0,0], changed:true, original:settings(request.id) };
+    if(n++===0) return new Promise(r=> {finish=()=>r(result);});
+    return Promise.resolve(result);
+  };
+  T.onReset = preset => { backend[preset.id]=100; };
+  setFreq(250);
+  setFreq(500);
+  assert.equal(T.saves.length,1);
+  await pick('B');
+  resolveRead(last('B'), 'B', true);
+  await flush();
+  setFreq(700);
+  const browse=T.buttons.findLast(b=>b.ariaLabel==='Browse presets');
+  assert.ok(browse);
+  browse.onclick();
+  openMenu('A','Reset to original');
+  await flush();
+  assert.equal(backend.A,250,'reset waits for earlier writes');
+  finish();
+  await settled();
+  await Promise.allSettled(T.durables);
+  await flush();
+  console.log('cross-preset reset backend',backend,'sent',T.saves.map(s=>[s.id,s.data.parametricEQ.filter1.frequency]));
+  assert.equal(backend.A,100,'an earlier A drag must not overwrite the later Reset A');
+  assert.equal(backend.B,700);
+});
+test('review confirmed reset of shown preset freezes its old controls until authoritative reload', async () => {
+  const { latest, settled } = await import('../web/ui.js');
+  const sonar = await page(latest);
+  T.lists[1][0].changed = true;
+  sonar.open(1);
+  await flush();
+  resolveRead(last('A'), 'A', true);
+  await flush();
+  let finish, resetCount = 0;
+  T.onSave = () => new Promise(r=>{finish=r;});
+  setFreq(250);
+  T.onReset = () => {resetCount++;};
+  openMenu('A','Reset to original');
+  await flush();
+  assert.equal(resetCount,0);
+  // The real editor is inert; even a queued/detached event must not save stale data.
+  assert.ok(T.nodes.some(n=>n.inert===true));
+  setFreq(600);
+  assert.equal(T.saves.length,1);
+  T.onSave=null;
+  finish({curve:[0,0],changed:true,original:settings('A')});
+  await settled(); await Promise.allSettled(T.durables); await flush();
+  assert.equal(resetCount,1);
+  assert.equal(asked('A'),2);
+  resolveRead(last('A'),'reset-original',false);
+  await flush();
+  setFreq(900);
+  await settled(); await flush();
+  assert.equal(T.saves.length,2);
+  assert.equal(T.saves[1].data.marker,'reset-original');
+  assert.equal(T.saves[1].data.parametricEQ.filter1.frequency,900);
+});
+
+test('review Delete, Copy and Export observe all earlier edits of another preset', async () => {
+  const { latest, settled } = await import('../web/ui.js');
+  for (const [label,hook] of [['Delete','onRemove'],['Save as a new preset','onCopy'],['Save to a file','onToFile']]) {
+    const sonar=await page(latest);
+    sonar.open(1);
+    await flush();
+    resolveRead(last('A'),'A',true);
+    await flush();
+    const values={A:100,B:100}; let held, count=0, operationValue;
+    const operations=[];
+    T.onSave = request => {
+      const f=request.data.parametricEQ.filter1.frequency;
+      values[request.id]=f;operations.push(['save',request.id,f]);
+      const reply={curve:[0,0],changed:true,original:settings(request.id)};
+      if(count++===0) return new Promise(r=>{held=()=>r(reply);});
+      return Promise.resolve(reply);
+    };
+    T[hook] = preset => {
+      operationValue=values[preset.id];operations.push([hook,preset.id,operationValue]);
+      if(hook==='onRemove') delete values[preset.id];
+    };
+    setFreq(250);setFreq(500);
+    await pick('B');
+    resolveRead(last('B'),'B',true);
+    await flush();
+    setFreq(700);
+    T.buttons.findLast(b=>b.ariaLabel==='Browse presets').onclick();
+    openMenu('A',label);
+    await flush();
+    assert.equal(operationValue,undefined,label+' must wait for the writes');
+    held();
+    await settled(); await Promise.allSettled(T.durables);await flush();
+    assert.equal(operationValue,500,label+' observes the latest A edit');
+    assert.deepEqual(operations,[['save','A',250],['save','A',500],['save','B',700],[hook,'A',500]]);
+    if(hook==='onRemove') assert.equal(values.A,undefined);
+    assert.equal(values.B,700);
+  }
+});
+
+test('review rapid A→B→A→B return with rejected older save keeps latest selected data', async () => {
+  const { latest, settled } = await import('../web/ui.js');
+  const sonar=await page(latest);
+  sonar.open(1); await flush(); resolveRead(last('A'),'A',true); await flush();
+  let failOld, count=0;
+  T.onSave = req => {
+    const reply={curve:[0,0],changed:true,original:settings(req.id)};
+    if(count++===0) return new Promise((r,j)=>{failOld=j;});
+    return Promise.resolve(reply);
+  };
+  setFreq(250);setFreq(500);
+  await pick('B');resolveRead(last('B'),'B',true);await flush();
+  setFreq(700);
+  await pick('A');
+  assert.equal(asked('A'),1);
+  await pick('B');
+  // B is still displayed and its newest optimistic edit must remain visible.
+  setFreq(800);
+  failOld('older A write failed');
+  await settled();await flush();
+  assert.equal(shownName(),'B');
+  assert.deepEqual(T.saves.map(s=>[s.id,s.data.parametricEQ.filter1.frequency]),[['A',250],['A',500],['B',800]]);
+  assert.ok(T.toasts.some(t=>t.includes('older A write failed')));
+  assert.equal(Number(T.nodes.findLast(n=>n.tag==='input'&&n.ariaLabel==='Frequency').value),800);
+});
+test('review a read already in flight when another preset is reset cannot expose stale controls', async () => {
+  const { latest } = await import('../web/ui.js');
+  const sonar=await page(latest);
+  T.lists[1][0].changed=true;
+  sonar.open(1);await flush();resolveRead(last('A'),'A',true);await flush();
+  await pick('B');resolveRead(last('B'),'B',true);await flush();
+  await pick('A');
+  const oldRead=last('A');
+  assert.equal(asked('A'),2);
+  let released;
+  T.onReset=()=>new Promise(r=>{released=r;});
+  T.buttons.findLast(b=>b.ariaLabel==='Browse presets').onclick();
+  openMenu('A','Reset to original');
+  await flush();
+  assert.ok(released);
+  resolveRead(oldRead,'old-before-reset',true);
+  await flush();
+  assert.equal(shownName(),'B','obsolete read from before confirmed reset must not be drawn');
+  released();
+  await Promise.allSettled(T.durables);await flush();
+  assert.equal(asked('A'),3);
+  resolveRead(last('A'),'after-reset',false);
+  await flush();
+  assert.equal(shownName(),'A');
+  T.buttons.findLast(b=>b.ariaLabel==='Close presets').onclick();
+  setFreq(900);
+  await flush();
+  assert.equal(T.saves.at(-1).data.marker,'after-reset');
+});
+test('review copying a preset while navigating leaves a fresh list on the original channel', async () => {
+  const { latest } = await import('../web/ui.js');
+  for (const delayed of ['copy','selection']) {
+    const sonar=await page(latest); T.cacheLists=true;
+    sonar.open(1);await flush();resolveRead(last('A'),'A',true);await flush();
+    let finish;
+    const made=()=>{ T.lists[1].push({id:'N',name:'N',favourite:true});return 'N'; };
+    if(delayed==='copy') T.onCopy=()=>new Promise(r=>{finish=()=>r(made());});
+    else {
+      T.onCopy=made;
+      T.onUse=(n,id,apply)=>new Promise(r=>{finish=()=>r(apply());});
+    }
+    openMenu('A','Save as a new preset');await flush();
+    assert.ok(finish);
+    sonar.open(3);await flush();resolveRead(last('C'),'C',true);await flush();
+    finish();await Promise.allSettled(T.durables);await flush();
+    sonar.open(1);await flush();
+    assert.equal(state.config.sound.game.preset,'A');
+    assert.equal(state.config.sound.chat.preset,'C');
+    resolveRead(last('A'),'A',true);await flush();
+    assert.ok(T.buttons.some(b=>b.title==='N'),'new preset must appear in original channel list');
+  }
+});
+
+test('review finishing a preset reset on the Mixer invalidates the cache without a false error', async () => {
+  const { latest }=await import('../web/ui.js');
+  const sonar=await page(latest);
+  sonar.open(1);await flush();resolveRead(last('A'),'A',true);await flush();
+  let finish;T.onReset=()=>new Promise(r=>{finish=r;});
+  openMenu('A','Reset to original');await flush();
+  assert.ok(finish);
+  sonar.open(0);await flush();
+  const forgotten=T.forgets;
+  finish();await Promise.allSettled(T.durables);await flush();
+  assert.ok(T.forgets>forgotten);
+  assert.deepEqual(T.toasts,[]);
+});
+test('review a copied preset never replaces a newer choice on the same channel', async () => {
+  const { latest } = await import('../web/ui.js');
+  for (const choices of [['B'], ['B','A']]) {
+    const sonar=await page(latest);T.cacheLists=true;
+    sonar.open(1);await flush();resolveRead(last('A'),'A',true);await flush();
+    let finish;
+    T.onCopy=()=>new Promise(r=>{finish=()=>{T.lists[1].push({id:'N',name:'N',favourite:true});r('N');};});
+    openMenu('A','Save as a new preset');await flush();
+    assert.ok(finish);
+    for(const name of choices) {
+      await pick(name);resolveRead(last(name),name,true);await flush();
+    }
+    finish();await Promise.allSettled(T.durables);await flush();
+    assert.equal(state.config.sound.game.preset,choices.at(-1));
+    resolveRead(last(choices.at(-1)),choices.at(-1),true);await flush();
+    assert.ok(T.buttons.some(b=>b.title==='N'),'the copied preset still appears');
+  }
+});
+
+test('review queued copy selection rechecks a newer choice before applying, but ordinary copy selects', async () => {
+  const { latest } = await import('../web/ui.js');
+  for (const chooseOther of [false,true]) {
+    const sonar=await page(latest);
+    sonar.open(1);await flush();resolveRead(last('A'),'A',true);await flush();
+    let finish;
+    T.onCopy=()=>{T.lists[1].push({id:'N',name:'N',favourite:true});return 'N';};
+    T.onUse=(n,id,apply)=>id==='N'?new Promise(r=>{finish=()=>r(apply());}):apply();
+    openMenu('A','Save as a new preset');await flush();assert.ok(finish);
+    if(chooseOther) {await pick('B');resolveRead(last('B'),'B',true);await flush();}
+    finish();await Promise.allSettled(T.durables);await flush();
+    const selected=chooseOther?'B':'N';
+    assert.equal(state.config.sound.game.preset,selected);
+    resolveRead(last(selected),selected,true);await flush();
+    assert.ok(T.buttons.some(b=>b.title==='N'));
+  }
+});
+
+test('review copy confirmed after a queued choice wins and cancellation does not supersede', async () => {
+  const { latest } = await import('../web/ui.js');
+  for (const scenario of ['B-then-copy','first-copy-then-second','first-copy-then-cancel']) {
+    const sonar=await page(latest);
+    sonar.open(1);await flush();resolveRead(last('A'),'A',true);await flush();
+    let finishWrite,finishCopy,copyCount=0;
+    T.onUse=(n,id,apply)=>((scenario==='B-then-copy'&&id==='B')||(scenario==='first-copy-then-second'&&id==='N1'))?new Promise(r=>{finishWrite=()=>r(apply());}):apply();
+    T.onCopy=()=>{
+      const name='N'+ ++copyCount;
+      T.lists[1].push({id:name,name,favourite:true});
+      if(scenario==='first-copy-then-cancel') return new Promise(r=>{finishCopy=()=>r(name);});
+      return name;
+    };
+    if(scenario==='B-then-copy') {
+      T.buttons.findLast(b=>b.title==='B').onclick();await flush(); assert.ok(finishWrite);
+      // The newer confirmed operation must run after the older queued choice.
+      openMenu('A','Save as a new preset');await flush();
+      finishWrite();await flush();
+    } else {
+      openMenu('A','Save as a new preset');await flush();
+      if(scenario==='first-copy-then-cancel') {
+        assert.ok(finishCopy);T.confirm=false;
+        openMenu('A','Save as a new preset');await flush();
+        finishCopy();await flush();
+      } else {
+        assert.ok(finishWrite);
+        openMenu('A','Save as a new preset');await flush();
+        finishWrite();await flush();
+      }
+    }
+    await Promise.allSettled(T.durables);await flush();
+    assert.equal(state.config.sound.game.preset,scenario==='first-copy-then-second'?'N2':'N1',scenario);
   }
 });

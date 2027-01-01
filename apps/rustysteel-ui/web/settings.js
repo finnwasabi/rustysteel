@@ -1,4 +1,5 @@
 import { currentLanguage, languages, saveLanguage, t as tr } from './i18n.js';
+import { reloadLanguage } from './language-transition.js';
 // Settings that have no better place.
 import { masterRecordingEnabled, recordingActive, setRecordingSource } from './recording.js';
 import { setRecordingEnabled } from './capture-controls.js';
@@ -103,7 +104,15 @@ export const importSonar = once(async () => {
   } catch (e) { fail(tr("settings.not_imported", "Not imported"))(e); }
 });
 /// Shown once, on the first start.
-export const changeLanguage = id => saveLanguage(id, value => change(c => { c.general.language = value; }), settled, () => location.reload());
+export const changeLanguage = id => saveLanguage(id, value => change(c => { c.general.language = value; }), settled,
+  async (language, current, view, labels) => {
+    const retry = () => toast(tr('language.refresh_failed', 'Language saved, but the window could not refresh. Choose the language again or close and reopen RustySteel.'), undefined, true);
+    try {
+      const reloaded = await reloadLanguage(language, current, view, labels, settled, retry);
+      if (reloaded === false) retry();
+      return reloaded;
+    } catch { retry(); return false; }
+  });
 
 // The language step happens before the first-run guide and its one-time preset import.
 export async function welcome() {
@@ -192,19 +201,66 @@ function draw() {
   panel.ariaLabel = tr("settings.section_region", "{section} settings", { section: sections.find(([id]) => id === selected)[1] });
   if (!state.config) return;
   const { general, capture, sound: s } = state.config, { version, capture_pid, capture_restarts, source, manual_desktop_capture: manual } = state.status, [news, label, act] = updates();
-  const now = JSON.stringify([selected, revision, general, { ...s, master: 0, profiles: 0 }, capture, manual, capture_pid, capture_restarts, state.status.capture_problem, selected === 'capture' && state.status.clip_mic_available, state.status.sonar, source, news, label]);
+  // These are actual routes, not the preferred device. The engine can have several active playback sessions.
+  const playback = selected === 'audio' ? [...new Set([state.status.sound?.output, ...(state.status.sound?.outputs || []).map(([, id]) => id)].filter(Boolean))].sort() : [];
+  const input = selected === 'audio' && state.status.sound?.mic?.input ? [state.status.sound.mic.input] : [];
+  const now = JSON.stringify([selected, revision, general, { ...s, master: 0, profiles: 0 }, capture, manual, capture_pid, capture_restarts, state.status.capture_problem, selected === 'capture' && state.status.clip_mic_available, selected === 'audio' && [playback, input], state.status.sonar, source, news, label]);
   if (now === filled || inUse(panel)) return;
   filled = now;
   const set = (part, key) => v => change(c => { c[part][key] = v; });
   const recordSource = key => v => change(c => setRecordingSource(c.capture, key, v));
   const key = (title, name) => row(title, '', hotkey(title, () => state.config.sound[name], (c, v) => { c.sound[name] = v; }));
-  /// `wanted` and `unwanted` are the settings with the order and with the devices that are switched off.
-  const order = (found, wanted, unwanted) => make('ol', { className: 'order' }, ...ordered(found, s[wanted]).map(([id, name], i, all) => {
-    const move = (i, step) => { const ids = all.map(d => d[0]); [ids[i], ids[i + step]] = [ids[i + step], ids[i]]; put(wanted, ids); };
-    const out = s[unwanted].includes(id), arrow = (icon, label, step) => { const b = square(icon, tr("settings.reorder_device", "{label} {name}", { label, name }), () => move(i, step)); b.disabled = !all[i + step]; return b; };
-    return make('li', { className: out ? 'out' : '' }, make('span', { className: 'cut', textContent: name, title: name }), arrow('up', tr("settings.move_up", "Move up"), -1), arrow('down', tr("settings.move_down", "Move down"), 1),
-      toggle(tr("settings.use_device", "Use {name}", { name }), !out, v => change(c => { c.sound[unwanted] = [...c.sound[unwanted].filter(o => o !== id), ...v ? [] : [id]]; })));
-  }));
+  /// `wanted` and `unwanted` are the settings with the order and with the devices that are switched off, `live` is the device in use.
+  /// Only what the user has ranked and allows gets a number: without any of those, Windows' earlier choice counts and not the first one here.
+  const order = (found, wanted, unwanted, live) => {
+    const names = new Map(found);
+    const ranks = sound => {
+      const every = [...new Set(sound[wanted])], out = id => sound[unwanted].includes(id);
+      const ranked = every.filter(id => !out(id));
+      // Show the missing preferred device and any missing priorities ahead of a connected or active one.
+      const shown = ranked.slice(0, Math.max(1, ranked.findLastIndex(id => names.has(id) || live.includes(id)) + 1));
+      return { every, out, ranked, shown };
+    };
+    const { every, out, ranked, shown } = ranks(s);
+    // Capture only the user's device and intent. change() reads the latest config for every queued save and CAS retry.
+    const alter = (id, action) => change(c => {
+      const { every, out, shown } = ranks(c.sound);
+      if (out(id)) return; // an earlier exclusion wins over a stale reorder button
+      const next = action(every, shown);
+      if (next) c.sound[wanted] = next;
+    });
+    const first = id => alter(id, every => [id, ...every.filter(o => o !== id)]);
+    const swap = (id, by) => alter(id, (every, shown) => {
+      const i = shown.indexOf(id), other = i >= 0 && shown[i + by];
+      if (other) return every.map(o => o === id ? other : o === other ? id : o);
+    });
+    const append = id => alter(id, (every, shown) => {
+      if (!every.includes(id)) return every.toSpliced(every.indexOf(shown.at(-1)) + 1, 0, id);
+    });
+    // Not `disabled`, because that would drop the focus of somebody who moves a device to the end with the keyboard.
+    const act = (label, name, onclick) => make('button', { type: 'button', textContent: label, ariaLabel: tr("settings.reorder_device", "{label} {name}", { label, name }), ariaDisabled: onclick ? null : 'true', onclick });
+    const entry = (id, rank) => {
+      const here = names.has(id), used = live.includes(id), off = out(id);
+      const name = here ? names.get(id) : used ? tr("settings.device_just_connected", "Device not in list yet") : wanted === 'inputs' ? tr("settings.device_missing_mic", "Unavailable microphone") : tr("settings.device_missing", "Unavailable device");
+      const role = off ? tr("settings.device_not_used", "Not used") : rank === 1 ? tr("settings.device_preferred", "Preferred") : rank ? tr("settings.device_backup", "Backup") : here ? tr("settings.device_automatic", "Automatic") : '';
+      const lack = here || used ? '' : rank > 1 ? tr("settings.device_not_connected", "Not connected") : s.fallback ? tr("settings.device_missing_next", "Not connected. RustySteel uses the next available device until it returns.") : tr("settings.device_missing_wait", "Not connected. RustySteel waits until it returns.");
+      const step = (label, by) => { const other = shown[rank - 1 + by]; return act(label, name, other && (() => swap(id, by))); };
+      const moves = off ? [] : rank ? shown.length > 1 ? [step(tr("settings.move_up", "Move up"), -1), step(tr("settings.move_down", "Move down"), 1)] : []
+        : [act(tr("settings.device_prefer", "Set as preferred"), name, () => first(id)), ...shown.length ? [act(tr("settings.device_add_backup", "Add as backup"), name, () => append(id))] : []];
+      return make('li', { className: [rank && 'ranked', off && 'out', !here && !used && 'gone'].filter(Boolean).join(' '), data: { seat: `${wanted} ${id}` } },
+        make('span', { className: 'rank', textContent: rank ? String(rank) : '' }),
+        make('div', {}, make('span', { className: 'name', textContent: name }),
+          make('p', {}, make('span', { textContent: role }), used && make('span', { className: 'now', textContent: tr("settings.device_in_use", "In use") }), lack && make('span', { textContent: lack }))),
+        here && make('div', { className: 'acts' }, ...moves, make('label', {}, make('span', { textContent: tr("settings.device_use", "Allow") }),
+          toggle(tr("settings.use_device", "Use {name}", { name }), !off, v => change(c => { c.sound[unwanted] = [...c.sound[unwanted].filter(o => o !== id), ...v ? [] : [id]]; })))));
+    };
+    const rest = [...new Set([...ordered(found, s[wanted]).map(d => d[0]), ...live])];
+    const note = !rest.length ? tr("settings.device_none_found", "No connected device found.")
+      : rest.every(out) ? tr("settings.device_all_excluded", "Every connected device is switched off here, so RustySteel uses none of them.")
+      : !ranked.length ? tr("settings.device_no_priority", "No priority set. RustySteel picks the device Windows used before, or another available one. Set one as preferred to choose it yourself.") : '';
+    const rows = [...shown.map((id, i) => entry(id, i + 1)), ...rest.filter(id => !out(id) && !every.includes(id)).map(id => entry(id, 0)), ...rest.filter(out).map(id => entry(id, 0))];
+    return make('div', { className: 'priority' }, note && make('p', { textContent: note }), rows.length > 0 && make('ol', { className: 'order' }, ...rows));
+  };
   const gain = () => {
     const v = slider({ least: -12, most: 12, step: 0.5, value: s.extra, zero: 0, label: tr("settings.loudness", "Loudness"), write: decibels, oninput: latest(set('sound', 'extra')) });
     return make('div', { className: 'slide' }, v, v.out);
@@ -251,10 +307,16 @@ function draw() {
       : input;
   };
 
+  const languageChoice = () => {
+    // If refresh failed, the old language stays actionable for a retry.
+    const select = choose(tr('language.title', 'Language'), languages(), currentLanguage(), changeLanguage);
+    select.id = 'settings-language';
+    return select;
+  };
   const pages = {
     general: () => [
       group(tr("settings.startup_and_appearance", "Startup and appearance"),
-        row(tr('language.title', 'Language'), tr('language.detail', 'Choose the language of RustySteel. Your recordings and audio settings stay the same.'), choose(tr('language.title', 'Language'), languages(), currentLanguage(), id => changeLanguage(id))),
+        row(tr('language.title', 'Language'), tr('language.detail', 'Choose the language of RustySteel. Your recordings and audio settings stay the same.'), languageChoice()),
         row(tr("settings.theme", "Theme"), '', segments(tr("settings.theme", "Theme"), [['', tr("settings.windows", "Windows")], ['light', tr("settings.light", "Light")], ['dark', tr("settings.dark", "Dark")]], ['light', 'dark'].includes(general.theme) ? general.theme : '', set('general', 'theme'))),
         row(tr("settings.start_with_windows", "Start with Windows"), tr("settings.runs_quietly_in_the_tray_so_the_volume_keys_and_clips_always_work", "Runs quietly in the tray, so the volume keys and clips always work."), toggle(tr("settings.start_with_windows", "Start with Windows"), general.start_with_windows, set('general', 'start_with_windows')))),
       group(tr("settings.on_screen_notifications", "On-screen notifications"),
@@ -263,9 +325,9 @@ function draw() {
     ],
     audio: () => [
       group(tr("settings.devices", "Devices"),
-        make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: tr("settings.output_devices_2", "Output devices") }), make('p', { textContent: tr("settings.the_first_one_that_is_connected_plays_switch_off_devices_that_you_neve", "The first one that is connected plays. Switch off devices that you never want to use.") })), loaded('outputs', d => order(d.outputs, 'outputs', 'excluded'), readAudio)),
-        make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: tr("settings.microphones", "Microphones") }), make('p', { textContent: tr("settings.mic_route_detail", "The first one that is connected is used. Apps hear it as {device} - Microphone, with the effects of the Mic channel.", { device: source.own ? 'RustySteel' : 'SteelSeries Sonar' }) })), loaded('inputs', d => order(d, 'inputs', 'excluded_inputs'), readAudio)),
-        row(tr("settings.use_the_next_device_when_one_is_unplugged", "Use the next device when one is unplugged"), s.fallback ? tr("settings.for_the_sound_and_the_microphone", "For the sound and the microphone.") : tr("settings.the_sound_and_the_microphone_wait_until_the_chosen_device_is_back", "The sound and the microphone wait until the chosen device is back."), toggle(tr("settings.use_the_next_device_when_one_is_unplugged", "Use the next device when one is unplugged"), s.fallback, set('sound', 'fallback')))),
+        make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: tr("settings.output_devices_2", "Output devices") }), make('p', { textContent: tr("settings.output_priority_detail", "Where sound plays, in your order of priority. A channel with a device of its own uses that one first.") })), loaded('outputs', d => order(d.outputs, 'outputs', 'excluded', playback), readAudio)),
+        make('div', { className: 'row tall' }, make('div', {}, make('h3', { textContent: tr("settings.microphones", "Microphones") }), make('p', { textContent: tr("settings.mic_priority_detail", "Which microphone is used, in your order of priority. Apps hear it as {device} - Microphone, with the effects of the Mic channel.", { device: source.own ? 'RustySteel' : 'SteelSeries Sonar' }) })), loaded('inputs', d => order(d, 'inputs', 'excluded_inputs', input), readAudio)),
+        row(tr("settings.use_the_next_device_when_one_is_unplugged", "Use the next device when one is unplugged"), s.fallback ? tr("settings.fallback_on_detail", "When number 1 is missing, RustySteel tries your backups in order, then any other device you allow.") : tr("settings.fallback_off_detail", "RustySteel waits for number 1 in each list instead of using another device. A list without a priority still picks automatically."), toggle(tr("settings.use_the_next_device_when_one_is_unplugged", "Use the next device when one is unplugged"), s.fallback, set('sound', 'fallback')))),
       group(tr("settings.sound_channels_and_steelseries_gg", "Sound channels and SteelSeries GG"),
         row(tr("settings.sound_through_rustysteel", "Sound through RustySteel"), s.enabled ? tr("settings.on_rustysteel_plays_the_channels", "On. RustySteel plays the channels.") : state.status.sonar ? tr("settings.off_steelseries_sonar_handles_your_sound", "Off. SteelSeries Sonar handles your sound.") : tr("settings.off_nobody_plays_the_channels", "Off. Nobody plays the channels."), toggle(tr("settings.sound_through_rustysteel", "Sound through RustySteel"), s.enabled, v => { sound(v).then(show); })),
         ...source.copy && !source.gg && (source.own || !source.channels) ? [row(tr("settings.sonar_channels", "Sonar channels"), tr("settings.use_the_saved_sonar_driver_without_reinstalling_steelseries_gg", "Use the saved Sonar driver without reinstalling SteelSeries GG."), make('button', { textContent: tr("settings.restore_sonar", "Restore Sonar"), onclick: restoreSonar }))] : [],
@@ -324,9 +386,22 @@ function draw() {
         row(tr("settings.help_and_source_code", "Help and source code"), tr("settings.rustysteel_is_free_software_under_the_gpl_it_has_nothing_to_do_with_st", "RustySteel is free software under the GPL. It has nothing to do with SteelSeries."), make('div', { className: 'side' }, make('button', { textContent: tr("settings.report_a_problem", "Report a problem"), onclick: () => invoke('open_site', { site: 'issue' }).catch(fail(tr("settings.page_not_opened", "Page not opened"))) }), make('button', { textContent: 'GitHub', onclick: () => invoke('open_site', { site: 'rustysteel' }).catch(fail(tr("settings.page_not_opened", "Page not opened"))) }))))
     ]
   };
-  const at = $('settings').scrollTop;
+  const page = $('settings'), at = page.scrollTop, held = document.activeElement;
+  const seat = held?.closest?.('.order li')?.dataset.seat, pressed = held?.ariaLabel;
+  const visible = el => {
+    const r = el?.getBoundingClientRect?.(), bounds = page.getBoundingClientRect?.(), header = page.querySelector?.('.settings-header')?.getBoundingClientRect?.();
+    return r && bounds && r.top >= Math.max(bounds.top, header?.bottom || bounds.top) - 1 && r.bottom <= bounds.bottom + 1;
+  };
+  const keepVisible = seat && held.matches?.(':focus-visible') && visible(held);
   redraw(panel, ...pages[selected]());
-  $('settings').scrollTop = at;
+  page.scrollTop = at;
+  // Whoever uses the keyboard stays with the same device. If that row moved out of view, bring only that control back.
+  const there = seat && [...panel.querySelectorAll('.order li')].find(li => li.dataset.seat === seat);
+  if (there) {
+    const focus = [...there.querySelectorAll('button, input')].find(e => e.ariaLabel === pressed) ?? there.querySelector('button, input');
+    focus?.focus({ preventScroll: true });
+    if (focus && keepVisible && !visible(focus)) focus.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
 }
 addEventListener('unsaved', () => { filled = undefined; if (document.activeElement?.held) document.activeElement.held = 0; });
 onRefresh(draw);
