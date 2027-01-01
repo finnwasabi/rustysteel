@@ -1,9 +1,14 @@
-//! The output thread never waits for a neural network block.
+//! The AI blocks run on the output thread, as before, unless they cannot keep up there. Then a worker takes them, and the
+//! output thread never waits for one.
 use super::*;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::thread::JoinHandle;
 
 const FRAMES: usize = 4800;
+/// Pieces shorter than this are not safe from an AI block on the audio thread: one took up to 4.3 ms.
+const SHORT: Duration = Duration::from_millis(5);
+/// What a wake-up should leave of its period, as in `run_session`
+const MARGIN: Duration = Duration::from_micros(300);
 
 /// Sizes of the packets in a batch, so that the worker takes them through the chain one by one, as the audio thread would.
 /// A batch of very small packets shares the last place.
@@ -139,11 +144,16 @@ pub(super) struct Effects {
     /// Fades over sound that did not fit into `waiting`
     splice: Splice,
     dropping: bool,
+    /// AI blocks go to the worker. Once set, for the rest of the session.
+    offload: bool,
+    /// Time of the AI blocks on the audio thread since the last wake-up
+    spent: Duration,
 }
 
 impl Effects {
+    /// The AI blocks run on the audio thread, as long as `opened` and `wrote` do not hand them over.
     pub(super) fn new(plan: &Plan) -> Self {
-        let mut effects = Self {
+        Self {
             job: Some(Box::new(Job {
                 chain: Chain::new(plan),
                 plan: None,
@@ -168,11 +178,51 @@ impl Effects {
             owed: 0,
             splice: Splice::default(),
             dropping: false,
-        };
-        if offload(plan) {
-            effects.start();
+            offload: false,
+            spent: Duration::ZERO,
         }
-        effects
+    }
+
+    /// The output opened with pieces of `period`, at the start or after a step to longer pieces, which keeps the worker.
+    pub(super) fn opened(&mut self, period: Duration) {
+        self.spent = Duration::ZERO;
+        if period < SHORT {
+            self.hand_over();
+        }
+    }
+
+    /// A wake-up took `busy` of its `period`. When it was too slow only because of the AI blocks here, they go to the
+    /// worker for the rest of the session. Blocks that took more than two periods are a stall, which would make the worker
+    /// just as late, so they do not count. Called after the write, so that a start of the worker does not delay it.
+    pub(super) fn wrote(&mut self, busy: Duration, period: Duration) {
+        let spent = std::mem::take(&mut self.spent);
+        let slow = busy + MARGIN > period && busy.saturating_sub(spent) + MARGIN <= period && spent < 2 * period;
+        if slow && !self.offload {
+            log!(
+                "microphone: AI noise cancelling took {} ms of {} ms, moving it off the audio thread",
+                spent.as_millis(),
+                period.as_millis()
+            );
+            self.hand_over();
+        }
+    }
+
+    fn hand_over(&mut self) {
+        self.offload = true;
+        // Without a worker the job is here.
+        let ai = self.plan.as_ref().is_some_and(offload) || self.job.as_ref().is_some_and(|job| job.chain.uses_ai());
+        if ai && self.worker.is_none() {
+            self.start();
+        }
+    }
+
+    /// The next packet goes through the chain here: nothing waits for the worker, and the AI is not handed over or not on.
+    fn here(&self) -> bool {
+        self.waiting.is_empty()
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|job| !self.offload || (self.plan.as_ref().is_none_or(|p| !offload(p)) && !job.chain.uses_ai()))
     }
 
     fn start(&mut self) {
@@ -185,7 +235,7 @@ impl Effects {
     }
 
     pub(super) fn set(&mut self, plan: &Plan) {
-        if offload(plan) && self.worker.is_none() {
+        if self.offload && offload(plan) && self.worker.is_none() {
             self.start();
         }
         self.plan = Some(plan.clone());
@@ -208,11 +258,15 @@ impl Effects {
         if self.waiting.is_empty() && mono.is_empty() {
             return Ok(());
         }
-        if self.waiting.is_empty() && self.plan.as_ref().is_none_or(|p| !offload(p)) {
-            if let Some(job) = self.job.as_mut().filter(|j| !j.chain.uses_ai()) {
+        // One look for the whole packet: which recording runs, if one does
+        let now = out.shared.take.load(Relaxed);
+        let (take, recording) = (which(now), running(now));
+        if self.here() {
+            if let Some(job) = self.job.as_mut() {
                 if let Some(plan) = self.plan.take() {
                     job.chain.set(&plan);
                 }
+                // Only handed over AI has a worker.
                 if let Some(worker) = self.worker.take() {
                     // The last job of the AI is back, and nothing waits. The worker frees its buffers and ends.
                     let rest = Rest {
@@ -225,20 +279,21 @@ impl Effects {
                 }
                 self.splice.packet(mono, false, false);
                 self.dropping = false;
-                out.packet(&mut job.chain, mono);
+                let clock = job.chain.uses_ai().then(Instant::now);
+                out.packet(&mut job.chain, mono, recording.then_some(take));
+                self.spent += clock.map_or(Duration::ZERO, |t| t.elapsed());
                 return Ok(());
             }
         }
         if self.job.is_some() && !self.waiting.is_empty() && self.waiting.len() + mono.len() > FRAMES {
             self.send()?;
         }
-        let take = out.shared.takes.load(Relaxed);
         if take != self.take {
             // What waits belongs to no tape now.
             self.owed -= self.end.unwrap_or(self.waiting.len()) - self.old;
             (self.take, self.old, self.end) = (take, self.waiting.len(), None);
         }
-        if self.end.is_none() && !out.shared.recording.load(Relaxed) {
+        if self.end.is_none() && !recording {
             self.end = Some(self.waiting.len());
         }
         let n = mono.len().min(FRAMES - self.waiting.len());
@@ -308,6 +363,12 @@ mod tests {
 
     fn begin(state: &Shared, one_input: bool, frames: usize) {
         state.record(one_input, frames);
+    }
+
+    /// The recording that sound on the audio thread belongs to now, as `Effects::feed` sees it
+    fn now(state: &Shared) -> Option<usize> {
+        let now = state.take.load(Relaxed);
+        running(now).then_some(which(now))
     }
 
     /// Leaves the sound as it is, but goes through it like `Job::process`.
@@ -412,6 +473,7 @@ mod tests {
     fn effects(plan: &Plan, copy: bool) -> (Effects, Hand) {
         let mut fx = Effects::new(plan);
         assert!(fx.worker.is_none());
+        fx.offload = true;
         let (hand, worker) = Hand::new(copy);
         fx.worker = Some(worker);
         (fx, hand)
@@ -441,84 +503,247 @@ mod tests {
         worked
     }
 
-    // Release measurements for Noisy room with Deep voice. In each second use
-    // 98 median blocks, one p99 and one worst block. The shared mixer takes
-    // 10 ms and is written on wake too, so the 10 ms row holds for it. No real
-    // clock or audio device is involved.
-    #[test]
-    fn ai_blocks_do_not_hold_up_the_last_write() {
-        for period in [3000, 5000, 10000] {
-            // In halves of the measured load
-            for load in [2, 3, 4, 8] {
-                let dry = simulate(period, load);
-                println!("{period} us, load {}: dry {dry}", load as f32 / 2.0);
-                if load == 2 {
-                    assert_eq!(dry, 0);
-                }
-            }
+    /// How long one AI block of 10 ms took in a release build (Noisy room with Deep voice): most, p99, longest, in us
+    const COSTS: [f64; 3] = [1236.0, 2654.0, 4274.0];
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
         }
     }
 
-    fn simulate(period: usize, load: usize) -> u32 {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Way {
+        /// The blocks run on the output thread, as on main.
+        Inline,
+        /// All blocks go to the worker.
+        Worker,
+        /// As `Effects` decides
+        Policy,
+    }
+
+    #[derive(Default)]
+    struct Paired {
+        late: u32,
+        dry: u32,
+        /// From capture to output, in ms, one for each written piece after the first two seconds
+        delays: Vec<f64>,
+        /// Steps to a longer piece
+        steps: u32,
+        /// `Effects` had handed the blocks to the worker by the end.
+        over: bool,
+    }
+
+    /// A frame of the test sound. It goes up slowly, so that every frame tells when it was captured.
+    fn ramp(k: usize) -> f32 {
+        (k % 65536) as f32 / 131_072.0
+    }
+
+    fn us(t: f64) -> Duration {
+        Duration::from_nanos((t * 1000.0) as u64)
+    }
+
+    /// The microphone sends 480 frames every 10 ms on its own clock, a little late at times. The output takes a piece at
+    /// each event of its own clock, exclusive at 3, 5 or 10 ms (`pace` 0 to 2), or the shared mixer at 10 ms (`pace` 3),
+    /// written at once on wake. All ways get the same arrivals, the same block costs and the same wake-ups from `seed`,
+    /// and on the exclusive path they step to a longer piece after three misses within 20 s, as main does.
+    fn paired(way: Way, mut pace: usize, load: f64, seed: u64, seconds: usize) -> Paired {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let drift = (rng.unit() * 2.0 - 1.0) * 1e-4;
+        let start = rng.unit() * 10_000.0;
+        let frame = 1e6 / 48_000.0 * (1.0 + drift);
+        let mut arrivals = vec![];
+        let mut last = 0f64;
+        for p in 1..=seconds * 100 {
+            last = last.max(start + p as f64 * 480.0 * frame + rng.unit() * 1000.0);
+            arrivals.push(last);
+        }
+        let costs: Vec<f64> = (0..=arrivals.len())
+            .map(|_| {
+                let r = rng.unit();
+                let cost = load * COSTS[usize::from(r > 0.98) + usize::from(r > 0.99)];
+                cost + if rng.unit() < 1.0 / 4000.0 { 20_000.0 } else { 0.0 }
+            })
+            .collect();
+        let mut wakes = Rng(seed ^ 0x5bd1_e995);
         let state = Shared::default();
         let mut out = out(&state, "");
         let mut health = Health::default();
-        let mut fx = Effects::new(&voice_plan(0.0));
-        assert!(fx.worker.is_none());
+        let (plain, ai) = plans();
+        let mut fx = Effects::new(&plain);
         let (hand, worker) = Hand::new(true);
-        fx.worker = Some(worker);
         let (jobs, done) = (hand.jobs, hand.done);
-        let mut plan = voice_plan(0.0);
-        plan.settings.clean = Some(0.004);
-        fx.set(&plan);
-        let mut busy: Option<Box<Job>> = None;
-        let (mut next, mut finished, mut blocks, mut received, mut overruns) = (7000, 0, 0, 0, 0);
-        let mut piece = [0.; 480];
-        let mut packet = [[0.1]; 480];
-        for now in (0..2_000_000).step_by(period) {
+        // In place of the worker that `Effects` starts when it hands the blocks over
+        let mut spare = Some(worker);
+        let mut swap = |fx: &mut Effects| {
+            if fx.worker.is_some() && spare.is_some() {
+                fx.worker = spare.take();
+            }
+        };
+        let period = |pace: usize| [3000.0, 5000.0, 10_000.0, 10_000.0][pace];
+        fx.offload = way == Way::Worker;
+        fx.set(&ai);
+        fx.opened(us(period(pace)));
+        swap(&mut fx);
+        let mut busy: Option<(Box<Job>, f64)> = None;
+        let mut free = 0f64;
+        let (mut packet, mut block) = (0, 0);
+        let mut result = Paired::default();
+        let mut piece = [0.0; 480];
+        let mut misses = (0f64, 0);
+        let mut event = 20_000.0;
+        let mut dry = 0;
+        let end = seconds as f64 * 1e6;
+        while event < end {
+            let p = period(pace);
+            let jitter = wakes.unit() * if pace == 3 { 1000.0 } else { 200.0 };
+            let stall = if wakes.unit() < 1.0 / 4000.0 { 6000.0 } else { 0.0 };
+            let wake = (event + jitter + stall).max(free);
+            // Events that came while the thread was busy are one wake-up, and their pieces are missing.
+            let mut skipped = false;
+            while wake >= event + p {
+                event += p;
+                skipped = true;
+            }
+            let mut now = wake + 30.0;
             out.new = 0;
-            if now >= finished {
-                if let Some(job) = busy.take() {
-                    done.send(job).unwrap();
+            if let Some((job, _)) = busy.take_if(|(_, done)| *done <= now) {
+                done.send(job).unwrap();
+            }
+            while packet < arrivals.len() && arrivals[packet] <= now {
+                let mut mono: Vec<[f32; 1]> = (packet * 480..packet * 480 + 480).map(|k| [ramp(k)]).collect();
+                packet += 1;
+                if way == Way::Inline || fx.here() {
+                    // The chain here, which only copies in this test
+                    now += costs[block];
+                    fx.spent += us(costs[block]);
+                    block += 1;
+                    out.put(mono.as_flattened(), None);
+                    out.note_arrival(480);
+                } else {
+                    fx.feed(&mut mono, &mut health, &mut out).unwrap();
+                    if let Ok(Work::Job(mut job)) = jobs.try_recv() {
+                        copy(&mut job);
+                        let blocks = job.input.len() / 480;
+                        let done = now.max(free_worker(&busy)) + costs[block..block + blocks].iter().sum::<f64>();
+                        block += blocks;
+                        busy = Some((job, done));
+                    }
                 }
             }
-            let input: &mut [[f32; 1]] = if now >= next {
-                next += 10000;
-                &mut packet
-            } else {
-                &mut []
-            };
-            fx.feed(input, &mut health, &mut out).unwrap();
-            if blocks == 0 {
-                assert_eq!(out.new, 0, "the wire processed the first packet itself");
+            if way != Way::Inline {
+                fx.feed(&mut [], &mut health, &mut out).unwrap();
             }
-            received += out.new;
-            if let Ok(Work::Job(mut job)) = jobs.try_recv() {
-                assert!(busy.is_none());
-                copy(&mut job);
-                finished = now;
-                for _ in job.input.as_chunks::<480>().0 {
-                    let cost = match blocks % 100 {
-                        40 => 2654,
-                        80 => 4274,
-                        _ => 1236,
-                    };
-                    finished += load * cost / 2;
-                    blocks += 1;
+            let size = (p * 0.048) as usize;
+            out.line.take(&mut piece[..size], out.new);
+            let write = now + 20.0;
+            let late = skipped || write > event + p;
+            free = write;
+            fx.wrote(us(write - wake), us(p));
+            swap(&mut fx);
+            let missing = out.line.dry - dry;
+            dry = out.line.dry;
+            result.late += u32::from(late);
+            result.dry += missing;
+            let mid = size / 2;
+            let step = piece[mid + 1] - piece[mid];
+            if event > 2e6 && missing == 0 && (step * 131_072.0 - 1.0).abs() < 0.3 {
+                let play = event + p + mid as f64 * frame;
+                let newest = (play - start) / frame;
+                let k = newest - (newest - piece[mid] as f64 * 131_072.0).rem_euclid(65536.0);
+                result.delays.push((play - (start + (k + 1.0) * frame)) / 1000.0);
+            }
+            if pace < 3 && (late || missing > 0) {
+                if wake - misses.0 > 20e6 {
+                    misses = (wake, 0);
                 }
-                overruns += usize::from(finished > now + period);
-                busy = Some(job);
+                misses.1 += 1;
+                if misses.1 >= 3 {
+                    // A new stream with silence in it for the first piece
+                    pace += 1;
+                    result.steps += 1;
+                    misses = (wake, 0);
+                    event = write + period(pace);
+                    fx.opened(us(period(pace)));
+                    swap(&mut fx);
+                    continue;
+                }
             }
-            out.line.take(&mut piece[..period * 48 / 1000], out.new);
+            event += p;
         }
-        // A stalled worker owns its packet across writes. No more than the last
-        // few packets may still be in flight when the virtual clock stops.
-        assert!(blocks >= 198 && received >= 197 * 480);
         assert_eq!(health.truncated_frames, 0);
-        if period == 3000 {
-            assert!(overruns > 0);
+        result.over = way == Way::Policy && fx.offload;
+        result
+    }
+
+    /// When the worker is free again
+    fn free_worker(busy: &Option<(Box<Job>, f64)>) -> f64 {
+        busy.as_ref().map_or(0.0, |(_, done)| *done)
+    }
+
+    /// Gaps (late writes and an empty line), delay mean and p99 in ms, steps to longer pieces, runs handed over
+    fn summary(runs: &[Paired]) -> (u32, f64, f64, u32, usize) {
+        let gaps = runs.iter().map(|r| r.late + r.dry).sum();
+        let mut all: Vec<f64> = runs.iter().flat_map(|r| r.delays.iter().copied()).collect();
+        all.sort_by(f64::total_cmp);
+        let mean = all.iter().sum::<f64>() / all.len().max(1) as f64;
+        let p99 = all.get(all.len() * 99 / 100).copied().unwrap_or(f64::NAN);
+        (
+            gaps,
+            mean,
+            p99,
+            runs.iter().map(|r| r.steps).sum(),
+            runs.iter().filter(|r| r.over).count(),
+        )
+    }
+
+    /// The same sound and the same clocks with the blocks on the output thread (main), with the worker, and as `Effects`
+    /// decides. The choice must cost no delay where the worker prevents no gaps, and keep the worker where it does.
+    #[test]
+    fn the_worker_only_where_it_prevents_gaps() {
+        let seeds: u64 = std::env::var("PAIRED_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let seconds: usize = std::env::var("PAIRED_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        println!("{seeds} runs of {seconds} s: gaps (late writes + empty line), delay mean / p99 ms, steps to longer pieces, runs handed over");
+        for pace in 0..4 {
+            for load in [1.0, 1.5, 2.0, 4.0] {
+                let [inline, worker, policy] = [Way::Inline, Way::Worker, Way::Policy].map(|way| {
+                    let runs: Vec<Paired> = (0..seeds).map(|s| paired(way, pace, load, s + 1, seconds)).collect();
+                    let row = summary(&runs);
+                    println!(
+                        "{:>9} load {load:>3} {:<7} gaps {:>5}, delay {:5.1} / {:5.1}, steps {:>2}, over {:>2}",
+                        ["3 ms", "5 ms", "10 ms", "shared 10"][pace],
+                        format!("{way:?}"),
+                        row.0,
+                        row.1,
+                        row.2,
+                        row.3,
+                        row.4
+                    );
+                    row
+                });
+                if pace == 0 {
+                    // Pieces shorter than a block: the worker from the start
+                    assert_eq!(policy.0, worker.0, "3 ms, load {load}");
+                } else if load == 1.0 {
+                    // No more delay than main, where the worker would add some
+                    assert!(policy.4 == 0 && policy.1 <= inline.1 + 0.2 && policy.2 <= inline.2 + 0.5, "pace {pace}");
+                    assert!(policy.1 + 3.0 < worker.1, "pace {pace}");
+                } else if load >= 2.0 {
+                    // Slow blocks: the worker after the first time they made a write late
+                    assert!(policy.0 * 4 < inline.0, "pace {pace}, load {load}");
+                    assert!(load < 4.0 || policy.4 as u64 == seeds, "pace {pace}");
+                }
+            }
         }
-        out.line.dry
     }
 
     #[test]
@@ -533,8 +758,7 @@ mod tests {
     #[test]
     fn the_chain_survives_a_round_trip_to_the_worker() {
         let state = Shared::default();
-        state.recording.store(true, Relaxed);
-        lock(&state.tape).samples = Vec::with_capacity(4800);
+        begin(&state, false, 4800);
         let mut out = out(&state, "");
         let mut health = Health::default();
         let plain = voice_plan(0.0);
@@ -543,6 +767,7 @@ mod tests {
         let mut reference = Chain::new(&plain);
         let mut expected = vec![];
         let mut fx = Effects::new(&plain);
+        fx.offload = true;
         let (hand, worker) = Hand::new(true);
         let mut worker = Some(worker);
         let (jobs, done) = (hand.jobs, hand.done);
@@ -777,6 +1002,10 @@ mod tests {
         Stop,
         Ai(bool),
         Take,
+        /// The blocks stay on the audio thread, as on main. Only at the start.
+        Inline,
+        /// They go to the worker from now on, as after a write that they made late.
+        Over,
     }
 
     struct Both {
@@ -819,7 +1048,7 @@ mod tests {
                     dropping = dropped > 0;
                     needless += u64::from(back && dropped > 0);
                     if dropped < n {
-                        sync.packet(&mut chain, &mono[..n - dropped]);
+                        sync.packet(&mut chain, &mono[..n - dropped], now(&b));
                     }
                     hand.pick();
                 }
@@ -834,14 +1063,14 @@ mod tests {
                 }
                 Step::Stop => {
                     lost += u32::from(fx.job.is_none() || !fx.waiting.is_empty());
-                    a.recording.store(false, Relaxed);
-                    b.recording.store(false, Relaxed);
+                    a.stop_test();
+                    b.stop_test();
                 }
                 Step::Ai(on) => {
                     // Settings that change while packets wait are used for those too, a little early.
                     if fx.waiting.is_empty() {
                         let plan = if on { &ai } else { &plain };
-                        if on && fx.worker.is_none() {
+                        if on && fx.offload && fx.worker.is_none() {
                             fx.worker = Some(hand.worker());
                         }
                         fx.set(plan);
@@ -851,6 +1080,14 @@ mod tests {
                 Step::Take => {
                     out.line.take(&mut piece, out.new);
                     sync.line.take(&mut piece, sync.new);
+                }
+                Step::Inline => fx.offload = false,
+                Step::Over => {
+                    // As `hand_over` does, with the worker of the test
+                    fx.offload = true;
+                    if fx.worker.is_none() && (fx.plan.as_ref().is_some_and(offload) || fx.job.as_ref().unwrap().chain.uses_ai()) {
+                        fx.worker = Some(hand.worker());
+                    }
                 }
             }
             passed[0] += out.new;
@@ -1033,6 +1270,112 @@ mod tests {
         assert!(wrong.is_empty(), "orders {wrong:?}");
     }
 
+    /// The blocks go from the audio thread to the worker while sound runs: nothing is lost, doubled or out of order.
+    #[test]
+    fn handing_over_keeps_the_sound_whole() {
+        use Step::*;
+        let p = Packet(480);
+        let orders: [&[Step]; 5] = [
+            &[
+                Inline,
+                Ai(true),
+                Record(false, 48_000),
+                p,
+                p,
+                Take,
+                Over,
+                p,
+                Take,
+                Back,
+                Poll,
+                p,
+                Take,
+                Back,
+                Poll,
+                p,
+            ],
+            // Right after a packet, with nothing in between
+            &[Inline, Ai(true), Record(false, 48_000), p, Over, p, p, p, Back, Poll, Back, Poll, p],
+            // While the AI fades out, and when it is off
+            &[
+                Inline,
+                Ai(true),
+                Record(false, 48_000),
+                p,
+                Ai(false),
+                Over,
+                p,
+                p,
+                Back,
+                Poll,
+                p,
+                Back,
+                Poll,
+                p,
+            ],
+            &[
+                Inline,
+                Record(false, 48_000),
+                p,
+                Over,
+                p,
+                Ai(true),
+                p,
+                Back,
+                Poll,
+                p,
+                Back,
+                Poll,
+                Ai(false),
+                p,
+                Back,
+                Poll,
+                p,
+            ],
+            // In the middle of a recording that stops
+            &[Inline, Ai(true), Record(false, 48_000), p, p, Over, p, Stop, p, Back, Poll, Back, Poll, p],
+        ];
+        for (i, order) in orders.iter().enumerate() {
+            let r = both(order);
+            let [worker, sync] = &r.tapes;
+            println!("over {i}: {} frames on tape, {} on the audio thread", worker.len(), sync.len());
+            assert!(!sync.is_empty(), "order {i}");
+            assert!(same_tape(&r), "order {i}: {} frames instead of {}", worker.len(), sync.len());
+            assert_eq!(r.passed[0], r.passed[1], "order {i}");
+            assert_eq!((r.gaps, r.discontinuities, r.needless, r.dropped), (0, 0, 0, 0), "order {i}");
+        }
+    }
+
+    /// Starts and stops that come between two looks of the audio thread. Each look sees one recording, whole.
+    #[test]
+    fn starts_and_stops_between_two_feeds() {
+        use Step::*;
+        let p = Packet(480);
+        let warm = [Ai(true), p, Back, Poll, p, Back, Poll];
+        let r = Record(false, 48_000);
+        let orders: [(&[Step], usize); 6] = [
+            // A start and a stop: nothing goes on the tape.
+            (&[p, r, Stop, p, Back, Poll, p, Back, Poll], 0),
+            // A stop and a start: only what comes after it
+            (&[r, p, Back, Poll, p, Stop, r, p, Back, Poll, p, Back, Poll], 960),
+            (&[r, p, p, Stop, r, p, Back, Poll, Back, Poll, p, Back, Poll], 960),
+            // Two starts
+            (&[p, r, r, p, Back, Poll, p, Back, Poll], 960),
+            (&[r, p, p, r, r, p, Back, Poll, Back, Poll], 480),
+            // Stop, stop, start, start
+            (&[r, p, Stop, Stop, r, r, p, Back, Poll, Back, Poll], 480),
+        ];
+        for (i, (order, frames)) in orders.iter().enumerate() {
+            let steps: Vec<Step> = warm.iter().chain(order.iter()).copied().collect();
+            let r = both(&steps);
+            let [worker, sync] = &r.tapes;
+            println!("between {i}: {} frames on tape, {} on the audio thread", worker.len(), sync.len());
+            assert!(same_tape(&r), "order {i}: {} frames instead of {}", worker.len(), sync.len());
+            assert_eq!(worker.len(), *frames, "order {i}");
+            assert_eq!(r.passed[0], r.passed[1], "order {i}");
+        }
+    }
+
     #[test]
     fn the_worker_ends_when_ai_is_off_and_comes_back() {
         let state = Shared::default();
@@ -1098,6 +1441,7 @@ mod tests {
         let mut health = Health::default();
         let (plain, ai) = plans();
         let mut fx = Effects::new(&plain);
+        fx.offload = true;
         let mut chain = Chain::new(&plain);
         let (mut made, mut ended, mut alive) = (0, vec![], 0);
         for cycle in 0..5usize {
@@ -1110,7 +1454,7 @@ mod tests {
             assert!(fx.worker.is_some());
             for _ in 0..3 {
                 let mono = feed_wave(&mut fx, &mut made, 480, &mut health, &mut out);
-                sync.packet(&mut chain, &mono);
+                sync.packet(&mut chain, &mono, now(&b));
                 home(&mut fx, &mut health, &mut out);
             }
             fx.set(&plain);
@@ -1121,7 +1465,7 @@ mod tests {
                 }
                 assert!(packet < 50, "cycle {cycle}: the worker stays");
                 let mono = feed_wave(&mut fx, &mut made, 480, &mut health, &mut out);
-                sync.packet(&mut chain, &mono);
+                sync.packet(&mut chain, &mono, now(&b));
                 home(&mut fx, &mut health, &mut out);
             }
             println!("cycle {cycle}: the worker was told to end");
