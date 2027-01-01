@@ -732,6 +732,11 @@ impl Sound {
         }
     }
 
+    /// Stops one sound of the soundboard, if it plays.
+    pub fn stop_sound(&self, id: &str) {
+        self.board.stop(Some(id), self.mic.as_ref().map(Mic::board));
+    }
+
     pub fn stop_sounds(&self) {
         self.board.stop(None, self.mic.as_ref().map(Mic::board));
     }
@@ -1872,5 +1877,19 @@ mod tests {
                 assert_eq!(actual.1, if actual.0 == channel { target } else { original.1 });
             }
         }
+    }
+
+    #[test]
+    fn stop_sound_is_idempotent_when_idle() {
+        let sound = Sound::new(Path::new("."));
+        sound.stop_sound("missing");
+        sound.stop_sound("missing");
+        assert_eq!(
+            sound.board(),
+            Response::Board {
+                playing: vec![],
+                used: false
+            }
+        );
     }
 }

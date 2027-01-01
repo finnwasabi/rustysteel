@@ -2054,6 +2054,10 @@ impl App {
                 },
                 Request::Mic { action } => done(lock(&self.sound).mic(action)),
                 Request::PlaySound { id, quiet } => done(self.play_sound(&id, quiet)),
+                Request::StopSound { id } => {
+                    lock(&self.sound).stop_sound(&id);
+                    Response::Ok
+                }
                 Request::StopSounds => {
                     lock(&self.sound).stop_sounds();
                     Response::Ok
@@ -3121,5 +3125,37 @@ mod tests {
         assert_eq!(of(1200, "F9"), "F9 saves the last 20 minutes");
         assert_eq!(of(45, "F9"), "F9 saves the last 45 seconds");
         assert!(of(45, "").starts_with("No key"));
+    }
+
+    #[test]
+    fn stop_sound_ipc_succeeds_for_idle_and_missing_sounds() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-stop-sound-{}", std::process::id()));
+        let app = Arc::new(App::new(dir, Config::default(), None));
+        let pipe = format!(r"\\.\pipe\rustysteel-stop-sound-test-{}", std::process::id());
+        let mut server = Server::bind(&pipe).unwrap();
+        let served = app.clone();
+        let handle = std::thread::spawn(move || {
+            let conn = server.accept().unwrap();
+            served.talk(conn);
+        });
+        let mut client = rustysteel_common::ipc::connect(&pipe, Duration::from_secs(2)).unwrap();
+        assert_eq!(client.ask(&Request::StopSound { id: "missing".into() }).unwrap(), Response::Ok);
+        assert_eq!(client.ask(&Request::StopSound { id: "missing".into() }).unwrap(), Response::Ok);
+        assert!(matches!(
+            client.ask(&Request::PlaySound {
+                id: "missing".into(),
+                quiet: false,
+            }),
+            Ok(Response::Error { .. })
+        ));
+        assert_eq!(
+            client.ask(&Request::Board).unwrap(),
+            Response::Board {
+                playing: vec![],
+                used: false
+            }
+        );
+        drop(client);
+        handle.join().unwrap();
     }
 }

@@ -45,11 +45,13 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) page.classList.remove
 addEventListener('drop', e => { page.classList.remove('over'); if (!ours(e)) return; e.preventDefault(); e.stopImmediatePropagation(); drop([...e.dataTransfer.files]); }, true);
 
 let sending = [];
+const removing = new Set();
 const play = (id, quiet = false) => {
+  if (removing.has(id)) return;
   const sent = ask({ type: 'play_sound', id, quiet });
-  const wait = sent.then(() => {}, () => {});
-  sending.push(wait);
-  wait.finally(() => { sending = sending.filter(p => p !== wait); });
+  const item = { id };
+  item.done = sent.finally(() => { sending = sending.filter(p => p !== item); }).then(() => {}, () => {});
+  sending.push(item);
   return sent.then(() => { stoppable = true; if (!page.hidden) paint(); return look(); }, fail(tr("board.sound_not_played", "Sound not played")));
 };
 
@@ -68,17 +70,19 @@ function options(anchor, id) {
   pop?.addEventListener('toggle', e => { if (e.newState === 'closed') setTimeout(draw, 200); });
 }
 async function remove(id) {
+  if (removing.has(id)) return;
   const at = board().sounds.findIndex(n => n.id === id), n = board().sounds[at];
   if (!n) return;
-  // playing can be old or a click can still be on its way, so ask again before a second play_sound.
-  if (stoppable || sending.length) {
-    while (sending.length) await Promise.allSettled(sending);
-    const heard = await ask({ type: 'board' }).then(r => r.playing, () => null);
-    if (!heard) await ask({ type: 'stop_sounds' }).then(look, e => { fail(tr("board.sounds_not_stopped", "Sounds not stopped"))(e); return look(); });
-    else if (heard.some(p => p[0] === id)) await play(id);
+  removing.add(id);
+  try {
+    let pending;
+    while ((pending = sending.filter(p => p.id === id)).length) await Promise.all(pending.map(p => p.done));
+    await ask({ type: 'stop_sound', id }).then(look, e => { fail(tr("board.sounds_not_stopped", "Sounds not stopped"))(e); return look(); });
+    if (await change(c => { c.board.sounds = c.board.sounds.filter(n => n.id !== id); }) === false) return;
+    toast(tr("board.value_removed", "{name} removed", { name: n.name }), '', false, [tr("board.undo", "Undo"), () => change(c => { if (!c.board.sounds.some(o => o.id === id)) c.board.sounds.splice(at, 0, { ...n, key: owner(c, n.key) ? '' : n.key }); })]);
+  } finally {
+    removing.delete(id);
   }
-  if (await change(c => { c.board.sounds = c.board.sounds.filter(n => n.id !== id); }) === false) return;
-  toast(tr("board.value_removed", "{name} removed", { name: n.name }), '', false, [tr("board.undo", "Undo"), () => change(c => { if (!c.board.sounds.some(o => o.id === id)) c.board.sounds.splice(at, 0, { ...n, key: owner(c, n.key) ? '' : n.key }); })]);
 }
 const move = (id, to) => change(c => {
   const s = c.board.sounds, from = s.findIndex(n => n.id === id);
