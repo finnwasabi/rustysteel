@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
+- The peak limiter keeps its gain from one wave to the next, so very loud or boosted voices, deep ones most of all, sound less rough.
 - The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
 - Game profiles on Home recover after a preset load error, ignore stale redraws when switching quickly, keep the selected profile if removal fails, and release removed icon URLs.
 - Devices with no readable name or adapter are no longer taken as a real microphone, so a virtual microphone cannot feed back.
