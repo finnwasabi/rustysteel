@@ -1,7 +1,7 @@
 import { count as trCount, t as tr } from './i18n.js';
 // After a game: the new clips of the match, to keep, look at, share or delete.
 import { ask, dialog, fail, invoke, make, square, state, text, toast, toggle } from './ui.js';
-import { address, ago, clock, details, forget, library, load, megabytes, refuse, star } from './moments.js';
+import { address, ago, clock, details, forget, library, load, megabytes, refuse, star, withLength } from './moments.js';
 import { play } from './editor.js';
 import { share } from './share.js';
 
@@ -37,7 +37,7 @@ async function show(clips, drop = new Set()) {
       img.onerror = () => { if (!img.src.endsWith('?')) setTimeout(() => { img.src += '?'; }, 1500); };
       const row = make('div', { className: 'row' }, make('button', { className: 'shot', ariaLabel: tr("review.open_value", "Open {name}", { name: c.label }), onclick: () => { look = c; close(); } }, img, time),
         make('div', {}, make('h3', { className: 'cut', textContent: c.label }), make('p', { textContent: `${ago(c.date)}, ${megabytes(c.size)}` })),
-        star(c), square('share', tr("review.share_value", "Share {name}", { name: c.label }), () => details(c.id).then(d => share(c, d.seconds))),
+        star(c), square('share', tr("review.share_value", "Share {name}", { name: c.label }), () => withLength(c, share)),
         toggle(tr("review.keep_value", "Keep {name}", { name: c.label }), !drop.has(c), on => { on ? drop.delete(c) : drop.add(c); row.classList.toggle('off', !on); label(); }));
       row.classList.toggle('off', drop.has(c));
       return row;

@@ -224,6 +224,20 @@ export const refuse = (c, n) => {
   toast(tr("share.this_clip_is_gone", "This clip is gone"), tr("moments.its_file_was_deleted_or_moved", "Its file was deleted or moved."), true);
   return true;
 };
+/// A native call for the file of a clip, or of all clips in a list. It is not made when one of them is another recording now,
+/// and what comes back then is not used: that is said, and it fails with 'stopped'. Nothing waits between the look and the call.
+export const call = async (clips, cmd, args, options) => {
+  const gone = () => { const c = [clips].flat().find(stale); return !!c && refuse(c); };
+  if (gone()) throw 'stopped';
+  let answer;
+  try { answer = await invoke(cmd, args, options); } catch (e) { if (gone()) throw 'stopped'; throw e; }
+  if (gone()) throw 'stopped';
+  return answer;
+};
+/// Gives a clip and its length to `f`, as Share and Export want them. Not for a clip that is another recording now.
+export const withLength = async (c, f) => { if (!refuse(c)) return f(c, (await details(c.id)).seconds); };
+/// Says that something did not work, but not for an action that was stopped: that was said already.
+export const fails = what => e => { if (e !== 'stopped') fail(what)(e); };
 const draft = c => {
   let d = drafts.get(c.id);
   if (!d || d.time !== c.time) { if (d) drop(d); drafts.set(c.id, d = { c, time: c.time, fields: new Map(), shares: [], missed: 0, busy: 0 }); }
@@ -333,7 +347,7 @@ export async function discard(c) {
   return true;
 }
 export const retitle = async c => { const title = await question({ title: tr("moments.title_of_the_clip", "Title of the clip"), value: c.label, action: tr("moments.save_title", "Save title") }); if (title) { await edit(c, { title }); fill(); } };
-export const reveal = c => invoke('reveal_clip', { id: c.id }).catch(fail(tr("moments.folder_not_opened", "Folder not opened")));
+export const reveal = c => call(c, 'reveal_clip', { id: c.id }).catch(fails(tr("moments.folder_not_opened", "Folder not opened")));
 export function star(c) {
   const b = square('star', '', async () => { await edit(c, { starred: !c.starred }); paint(); }, 'square plain star');
   const paint = () => { b.ariaPressed = !!c.starred; b.ariaLabel = b.title = c.starred ? tr("moments.remove_the_star", "Remove the star") : tr("moments.give_it_a_star", "Give it a star"); };
@@ -394,12 +408,12 @@ export function fill() {
     last = group;
     const img = make('img', { crossOrigin: 'anonymous', loading: 'lazy', decoding: 'async', alt: '', src: address('thumb', c.id) });
     // Windows needs a moment before it has a picture of a new clip.
-    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return invoke('clip_tracks', { id: c.id }).catch(() => img.isConnected && img.after(make('span', { className: 'broken', icon: 'alert' }, tr("moments.cannot_be_read", "Cannot be read")))); setTimeout(() => { if (img.isConnected) img.src += '?'; }, 1500); };
+    img.onerror = () => { img.classList.add('none'); if (img.src.endsWith('?')) return !stale(c) && invoke('clip_tracks', { id: c.id }).catch(() => img.isConnected && img.after(make('span', { className: 'broken', icon: 'alert' }, tr("moments.cannot_be_read", "Cannot be read")))); setTimeout(() => { if (img.isConnected) img.src += '?'; }, 1500); };
     img.onload = () => img.classList.remove('none');
-    const more = square('more', tr("moments.more_for_value", "More for {name}", { name: c.label }), () => menu(more, [[tr("moments.share_to", "Share to..."), 'share', () => details(c.id).then(d => share(c, d.seconds)).then(fill)], [tr("moments.export", "Export"), 'bring', () => details(c.id).then(d => exportClip(c, d.seconds))], [tr("moments.open", "Open"), 'play', () => invoke('open_clip', { id: c.id }).catch(fail(tr("moments.not_opened", "Not opened")))], [tr("moments.rename", "Rename"), 'rename', () => retitle(c)], [tr("moments.open_file_location", "Open file location"), 'folder', () => reveal(c)], null, [tr("moments.delete", "Delete"), 'bin', () => discard(c), { bad: true }]]));
+    const more = square('more', tr("moments.more_for_value", "More for {name}", { name: c.label }), () => menu(more, [[tr("moments.share_to", "Share to..."), 'share', () => withLength(c, share).then(fill)], [tr("moments.export", "Export"), 'bring', () => withLength(c, exportClip)], [tr("moments.open", "Open"), 'play', () => call(c, 'open_clip', { id: c.id }).catch(fails(tr("moments.not_opened", "Not opened")))], [tr("moments.rename", "Rename"), 'rename', () => retitle(c)], [tr("moments.open_file_location", "Open file location"), 'folder', () => reveal(c)], null, [tr("moments.delete", "Delete"), 'bin', () => discard(c), { bad: true }]]));
     const box = make('article', { className: 'clip', data: { id: c.id } }, make('div', { className: 'day cut', textContent: first ? group : '' }), make('div', { className: 'shot' }, img, make('span', { className: 'badge' }), make('time')),
       make('button', { className: 'open', ariaLabel: tr("moments.open_value", "Open {name}", { name: c.label }), draggable: true, onclick: () => picking || picked.size ? pick(c, box) : play(c), ondragstart: grabClip(c) }), make('button', { className: 'tick', icon: 'check', ariaLabel: tr("moments.select_value", "Select {name}", { name: c.label }), title: tr("moments.select", "Select"), onclick: () => pick(c, box) }),
-      make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date, nowTime, today)}, ${megabytes(c.size)}${c.shared?.length ? tr("moments.shared_on_value", ", shared on {site}", { site: siteName(c.shared.at(-1).site) }) : ''}`)), make('div', { className: 'side' }, star(c), square('share', tr("moments.share_value", "Share {name}", { name: c.label }), () => details(c.id).then(d => share(c, d.seconds)).then(fill)), more)));
+      make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date, nowTime, today)}, ${megabytes(c.size)}${c.shared?.length ? tr("moments.shared_on_value", ", shared on {site}", { site: siteName(c.shared.at(-1).site) }) : ''}`)), make('div', { className: 'side' }, star(c), square('share', tr("moments.share_value", "Share {name}", { name: c.label }), () => withLength(c, share).then(fill)), more)));
     box.classList.toggle('picked', picked.has(c.id));
     lengths.observe(box);
     return box;

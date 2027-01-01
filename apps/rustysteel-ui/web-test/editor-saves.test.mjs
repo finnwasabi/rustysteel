@@ -147,6 +147,9 @@ const mock = {
   tracksHandler: null,
   exportHandler: null,
   clipsHandler: null,
+  dialogHandler: null,
+  preparedHandler: null,
+  dragHandler: null,
 };
 globalThis.window = { __TAURI__: { core: { Channel: function () {}, invoke: async (cmd, args) => mock.invokes.push([cmd, args]) } } };
 
@@ -171,6 +174,7 @@ beforeEach(() => {
   mock.tracksHandler = null;
   mock.exportHandler = null;
   mock.clipsHandler = null;
+  mock.dialogHandler = mock.preparedHandler = mock.dragHandler = null;
   timers.clear();
   main.replaceChildren();
   document.getElementById('moments').inert = false;
@@ -1212,4 +1216,196 @@ test('a trim, a star and a title keep the recording: the editor stays open on th
   assert.equal(document.getElementById('viewer')?.clip, c);
   assert.equal(said('This clip is gone'), 0);
   o.v.leave();
+});
+
+// Files given to other programs: drag, copy, folder, site, prepared files and exports. Nothing of a clip goes out once its file
+// is another recording, also when that is found out while a lookup is on its way.
+globalThis.devicePixelRatio ??= 1;
+globalThis.matchMedia ??= () => ({ matches: false });
+globalThis.getComputedStyle ??= () => ({ color: '#fff', fontFamily: 'sans-serif' });
+const held = () => { let open; const p = new Promise(r => { open = r; }); return { p, open }; };
+const sent = cmd => mock.invokes.filter(([c]) => c === cmd).length;
+const tile = () => { const box = new El('article'), shot = new El('div'), button = new El('button'); box.className = 'clip'; shot.className = 'shot'; shot.append(new El('img')); box.append(shot, button); return { box, shot, e: { preventDefault() {}, currentTarget: button, clientX: 0, clientY: 0 } }; };
+const one = { width: 1920, height: 1080, seconds: 30, sounds: ['Game'] }, two = { ...one, sounds: ['Game', 'Mic'] };
+/// A Share dialog that stays open: raw file, Original size, even loudness off
+const sharing = async c => {
+  Object.assign(localStorage, { site: 'youtube', even: '0' });
+  let d;
+  mock.dialogHandler = x => { d = x; };
+  const done = share.share(c, 30);
+  for (let i = 0; i < 10 && !d; i++) await tick();
+  const button = label => d.box.querySelectorAll('button').find(b => b.children.includes(label));
+  return { d, button, card: d.box.querySelector('.print'), slot: d.box.querySelector('.place'), end: async () => { d.close(); await done; delete localStorage.site; delete localStorage.even; } };
+};
+test('a drag that waits for the tracks while the file is replaced gives nothing to Windows and says so once', async () => {
+  const first = fresh('x-drag');
+  const c = await listed(first);
+  const t = held();
+  mock.tracksHandler = () => t.p;
+  const { box, shot, e } = tile();
+  const going = share.grabClip(c)(e);
+  await tick();
+  await listed(replacement(first));
+  t.open(one);
+  await going;
+  assert.equal(sent('drag_clip'), 0, 'not dragged');
+  assert.equal(said('This clip is gone'), 1);
+  assert.ok(!shot.classList.contains('away'), 'the card is back');
+  assert.ok(box);
+});
+test('Copy file in an open Share dialog gives nothing once the file was replaced, and says so once', async () => {
+  const first = fresh('x-copy');
+  const c = await listed(first);
+  const s = await sharing(c);
+  await listed(replacement(first));
+  await s.button('Copy file').onclick();
+  await settle();
+  assert.equal(sent('copy_clip'), 0, 'not copied');
+  assert.equal(said('Clip copied'), 0);
+  assert.equal(said('This clip is gone'), 1);
+  assert.equal(sent('edit_clip'), 0, 'no share is noted');
+  await s.end();
+});
+test('a prepared file that comes back after the file was replaced is not dragged', async () => {
+  const first = fresh('x-prepared');
+  const c = await listed(first);
+  mock.tracksHandler = () => two;
+  const p = held();
+  mock.preparedHandler = () => p.p;
+  const { shot, e } = tile();
+  const going = share.grabClip(c)(e);
+  for (let i = 0; i < 5; i++) await tick();
+  await listed(replacement(first));
+  p.open({ id: 'prep1', bytes: 10 });
+  await going;
+  assert.equal(sent('drag_clip'), 0);
+  assert.equal(said('This clip is gone'), 1);
+  assert.ok(!shot.classList.contains('away'));
+});
+test('the card of an open Share dialog, Show in folder and Open the site give nothing once the file was replaced', async () => {
+  const first = fresh('x-card');
+  const c = await listed(first);
+  const s = await sharing(c);
+  await listed(replacement(first));
+  await s.card.ondragstart({ preventDefault() {}, clientX: 0, clientY: 0 });
+  assert.ok(!s.slot.classList.contains('out'), 'the card is back in its place');
+  await s.button('Show in folder').onclick();
+  s.button('Open YouTube').onclick();
+  await settle();
+  assert.equal(sent('drag_clip') + sent('reveal_clip') + sent('open_site'), 0);
+  assert.equal(said('Dropped. Drag it again for another place.'), 0);
+  assert.equal(said('This clip is gone'), 3, 'once for each');
+  assert.equal(sent('edit_clip'), 0);
+  await s.end();
+});
+test('an export whose texts wait for the tracks while the file is replaced makes nothing', async () => {
+  const first = fresh('x-export');
+  first.edit = { items: [{ text: 'Ace', style: 'plain', size: 0.1, from: 0, to: 5, x: 0.5, y: 0.5 }] };
+  const c = await listed(first);
+  let looks = 0;
+  const t = held();
+  mock.tracksHandler = () => ++looks === 1 ? one : t.p;
+  let files = 0;
+  mock.exportHandler = () => { files++; return { id: 'e1', name: 'e', seconds: 1, bytes: 1 }; };
+  mock.dialogHandler = ({ close }) => close('0');
+  const going = share.exportClip(c, 30);
+  for (let i = 0; i < 10 && looks < 2; i++) await tick();
+  assert.equal(looks, 2, 'the texts ask for the size of the video');
+  await listed(replacement(first));
+  t.open(one);
+  await going;
+  assert.equal(files, 0);
+  assert.equal(said('This clip is gone'), 1);
+  assert.equal(said('Clip exported'), 0);
+});
+test('an export that ends after the file was replaced is not offered', async () => {
+  const first = fresh('x-exported');
+  const c = await listed(first);
+  const x = held();
+  mock.exportHandler = () => x.p;
+  mock.dialogHandler = ({ close }) => close('0');
+  const going = share.exportClip(c, 30);
+  for (let i = 0; i < 10 && !sent('export_clip'); i++) await tick();
+  await listed(replacement(first));
+  x.open({ id: 'e2', name: 'e', seconds: 1, bytes: 1 });
+  await going;
+  assert.equal(said('Clip exported'), 0);
+  assert.equal(said('This clip is gone'), 1);
+});
+test('a montage whose one clip is replaced while another is looked at makes nothing, and says so once', async () => {
+  const a = fresh('x-mont-a'), b = fresh('x-mont-b');
+  mock.clipsHandler = listOf(a, b);
+  await moments.load();
+  const ca = moments.library.clips.find(x => x.id === a.id), cb = moments.library.clips.find(x => x.id === b.id);
+  const t = held();
+  mock.tracksHandler = ({ id }) => id === b.id ? t.p : one;
+  let files = 0;
+  mock.exportHandler = () => { files++; return { id: 'm1', name: 'm', seconds: 1, bytes: 1 }; };
+  mock.dialogHandler = ({ cls, close }) => close(true);
+  const going = share.montage([ca, cb]);
+  for (let i = 0; i < 20 && !mock.invokes.some(([cmd, args]) => cmd === 'clip_tracks' && args.id === b.id); i++) await tick();
+  mock.clipsHandler = listOf(replacement(a), b);
+  await moments.load();
+  t.open(one);
+  await going;
+  assert.equal(files, 0);
+  assert.equal(said('This clip is gone'), 1);
+});
+test('Open file location, Open, a screenshot and Balance voices of an old clip call nothing', async () => {
+  const first = fresh('x-folder');
+  const c = await listed(first);
+  mock.tracksHandler = () => two;
+  const o = await open(c);
+  await settle();
+  const menuOf = () => { mock.menus.length = 0; o.button('More').onclick(); return mock.menus.at(-1); };
+  const items = menuOf(), snap = o.button('Take a screenshot'), balance = o.button('Balance voices');
+  // The editor closes when the list shows the new file. What was on the screen a moment before still says no.
+  await listed(replacement(first));
+  assert.equal(said('This clip is gone'), 1);
+  mock.invokes.length = 0;
+  await moments.reveal(c);
+  await items.find(x => x && x[0] === 'Open')[2]();
+  globalThis.OffscreenCanvas ??= class { constructor(w, h) { this.width = w; this.height = h; } getContext() { return { drawImage() {}, getImageData: () => ({ data: new Uint8Array(4), width: 1, height: 1 }) }; } };
+  await snap.onclick();
+  balance.onclick();
+  await settle();
+  assert.deepEqual(mock.invokes.map(([cmd]) => cmd).filter(cmd => ['reveal_clip', 'open_clip', 'snapshot', 'clip_loudness'].includes(cmd)), []);
+  assert.equal(said('This clip is gone'), 5, 'once for each');
+  assert.ok(!mock.toasts.some(t => t.title === 'Not balanced' || t.title === 'No screenshot'));
+});
+test('a clip that is not replaced is still dragged and copied, and the share is noted', async () => {
+  const first = fresh('x-normal');
+  const c = await listed(first);
+  const { e } = tile();
+  await share.grabClip(c)(e);
+  assert.equal(sent('drag_clip'), 1);
+  assert.equal(mock.invokes.find(([cmd]) => cmd === 'drag_clip')[2].headers.id, c.id);
+  const s = await sharing(c);
+  await s.button('Copy file').onclick();
+  await settle();
+  assert.equal(sent('copy_clip'), 1);
+  assert.equal(said('Clip copied'), 1);
+  assert.deepEqual(mock.invokes.filter(([cmd]) => cmd === 'edit_clip').map(([, a]) => a.what.shared), ['youtube']);
+  // A new file of Save trim, without a time yet, can be dragged too.
+  const made = { id: 'x-no-time', name: 'trim' };
+  await share.grabClip(made)(tile().e);
+  assert.equal(sent('drag_clip'), 2);
+  assert.equal(said('This clip is gone'), 0);
+  await s.end();
+});
+test('Share to and Export in the menu of an old tile look nothing up', async () => {
+  const first = fresh('x-tile');
+  await listed(first);
+  const grid = document.getElementById('moments').querySelector('.clips');
+  mock.menus.length = 0;
+  grid.querySelector('[data-id="x-tile"]').querySelectorAll('button').find(b => b.ariaLabel?.startsWith('More for')).onclick();
+  const items = mock.menus.at(-1);
+  assert.ok(items, 'the menu of the tile');
+  await listed(replacement(first));
+  mock.invokes.length = 0;
+  await items.find(x => x && x[0] === 'Share to...')[2]();
+  await items.find(x => x && x[0] === 'Export')[2]();
+  assert.equal(sent('clip_details'), 0);
+  assert.equal(mock.dialogs, 0);
+  assert.equal(said('This clip is gone'), 2);
 });

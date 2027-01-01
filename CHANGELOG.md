@@ -5,7 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ## [Unreleased]
 
 ### Fixed
-- Clip changes that could not be saved are kept and tried again, also after leaving the clip. Saving a trim, sharing and exporting wait for them, a trim whose texts could not be written says so, and a clip whose details cannot be read can still be shared as a file. When a new file takes the place of a clip, none of the old changes go to it, and an open editor of the old one closes and says so.
+- Clip changes that could not be saved are kept and tried again, also after leaving the clip. Saving a trim, sharing and exporting wait for them, a trim whose texts could not be written says so, and a clip whose details cannot be read can still be shared as a file. When a new file takes the place of a clip, none of the old changes go to it, nothing of the old one is dragged, copied, opened or exported any more, and an open editor of the old one closes and says so.
 
 ## [0.13.20] - 2027-01-01
 
