@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
+- Game profiles on Home recover after a preset load error, ignore stale redraws when switching quickly, keep the selected profile if removal fails, and release removed icon URLs.
 - The clip editor, the Clips page and the game profiles on Home keep all their buttons in reach with a large Windows text size or on a small screen.
 
 ## [0.13.16] - 2026-12-31
