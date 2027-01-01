@@ -31,6 +31,34 @@ try {
 if ($bad) { exit $bad }
 Check 'installs' ((Setup) -eq 0 -and (Test-Path "$dir\rustysteel.exe") -and (Test-Path "$dir\rustysteel-ui.exe"))
 Check 'silent fresh install stays quiet' (-not (Get-Process rustysteel, rustysteel-ui -ErrorAction SilentlyContinue))
+# An unfinished recovery must stop uninstallation before its files and recovery path are removed.
+# The fixture is a stand-in in this CI scratch installation; it never touches audio devices.
+$realExe = Join-Path $Scratch 'rustysteel-real.exe'
+$fixture = Join-Path $Scratch 'uninstall-recovery-fixture.rs'
+$stub = Join-Path $Scratch 'uninstall-recovery-fixture.exe'
+if (Test-Path "$env:RUSTYSTEEL_DATA\uninstall-recovery-check.called") { throw 'Recovery fixture requires fresh scratch data' }
+@"
+fn main() {
+    if std::env::args().any(|a| a == "--quit-clean") {
+        let dir = std::path::PathBuf::from(std::env::var_os("RUSTYSTEEL_DATA").unwrap());
+        std::fs::write(dir.join("uninstall-recovery-check.called"), b"checked").unwrap();
+        std::process::exit(1);
+    }
+}
+"@ | Set-Content $fixture -Encoding UTF8
+& rustc --edition=2021 $fixture -o $stub
+if ($LASTEXITCODE -ne 0) { throw 'Cannot build recovery fixture' }
+Move-Item -LiteralPath "$dir\rustysteel.exe" -Destination $realExe
+try {
+  Copy-Item -LiteralPath $stub -Destination "$dir\rustysteel.exe"
+  $rejected = Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait -PassThru
+  Check 'uninstall called the recovery check' (Test-Path "$env:RUSTYSTEEL_DATA\uninstall-recovery-check.called")
+  Check 'uninstall refuses unresolved recovery' ($rejected.ExitCode -ne 0)
+  Check 'uninstall keeps recovery executable and registration' ((Test-Path "$dir\rustysteel.exe") -and (Test-Path "$dir\unins000.exe") -and (Test-Path $uninst))
+} finally {
+  if (Test-Path $dir) { Copy-Item -LiteralPath $realExe -Destination "$dir\rustysteel.exe" -Force }
+}
+if ($bad) { exit $bad }
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'RustySteel.lnk'
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 Check 'Start menu opens the window' ($link.Arguments -eq '--open')

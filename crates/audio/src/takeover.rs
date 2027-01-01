@@ -361,6 +361,11 @@ pub fn taken(dir: &Path) -> bool {
     dir.join(FILE).exists() || dir.join(SHOWN).exists()
 }
 
+/// Like `taken`, but destructive cleanup must not mistake an I/O error for a missing recovery file.
+pub fn recovery_pending(dir: &Path) -> io::Result<bool> {
+    Ok(dir.join(FILE).try_exists()? || dir.join(SHOWN).try_exists()?)
+}
+
 /// Channels of these names that are hidden now
 fn missing(names: &[&str]) -> io::Result<Vec<device::Device>> {
     let mut all = device::hidden()?;
@@ -651,6 +656,21 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn checked_recovery_waits_for_both_journals() {
+        let dir = folder("checked");
+        assert!(!recovery_pending(&dir).unwrap());
+        fs::write(dir.join(FILE), b"damaged").unwrap();
+        assert!(recovery_pending(&dir).unwrap());
+        fs::create_dir(dir.join(SHOWN)).unwrap();
+        fs::remove_file(dir.join(FILE)).unwrap();
+        // Even a damaged journal or one replaced with a directory is not clean.
+        assert!(recovery_pending(&dir).unwrap());
+        fs::remove_dir(dir.join(SHOWN)).unwrap();
+        assert!(!recovery_pending(&dir).unwrap());
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

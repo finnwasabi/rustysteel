@@ -70,7 +70,7 @@ pub struct Channel {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
-    /// The device that channels without a choice of their own play on
+    /// The active session on the preferred output, or the first active session if that output is not in use.
     pub output: Option<String>,
     /// Index of each channel, and the device it plays on
     pub outputs: Vec<(usize, String)>,
@@ -383,6 +383,7 @@ fn supervise(shared: &Arc<Shared>) {
     let mut all = vec![];
     let mut channels = vec![];
     let (mut wanted, mut main) = (vec![], None);
+    let mut published_main = None;
     let mut last: Option<Instant> = None;
     let mut ends: Vec<End> = vec![];
     let mut stuck: Vec<(String, Stuck)> = vec![];
@@ -493,27 +494,46 @@ fn supervise(shared: &Arc<Shared>) {
             sessions.push(Session::start(shared, w.clone()));
             changed = true;
         }
-        if changed {
-            let id = |s: &Session| s.setup.output.id.clone();
-            *lock(&shared.playing) = Stats {
-                output: sessions
-                    .iter()
-                    .map(id)
-                    .find(|d| Some(d) == main.as_ref())
-                    .or_else(|| sessions.first().map(id)),
-                outputs: sessions
-                    .iter()
-                    .flat_map(|s| s.setup.sources.iter().map(move |(i, _)| (*i, id(s))))
-                    .collect(),
-                ..Stats::default()
-            };
-        }
+        publish_routes(&shared.playing, sessions.iter().map(|s| &s.setup), &main, &mut published_main, changed);
         std::thread::park_timeout(LOOK);
     }
     sessions.iter().for_each(|s| s.stop.store(true, Relaxed));
     for s in sessions {
         s.end();
     }
+}
+
+/// Every channel can have its own output: switching the preferred one may leave all sessions intact. Publish the actual
+/// primary in that case, without touching the routes or restarting sessions, and only with existing supervisor updates.
+fn publish_routes<'a>(
+    playing: &Mutex<Stats>,
+    setups: impl Iterator<Item = &'a Setup> + Clone,
+    main: &Option<String>,
+    published_main: &mut Option<String>,
+    changed: bool,
+) {
+    if !changed && *published_main == *main {
+        return;
+    }
+    // The primary must be one of the actual sessions even if the preferred device is unavailable or not playing.
+    let primary = setups
+        .clone()
+        .find(|s| Some(s.output.id.as_str()) == main.as_deref())
+        .or_else(|| setups.clone().next())
+        .map(|s| s.output.id.as_str());
+    let mut stats = lock(playing);
+    if changed {
+        *stats = Stats {
+            output: primary.map(str::to_owned),
+            outputs: setups
+                .flat_map(|s| s.sources.iter().map(move |(i, _)| (*i, s.output.id.clone())))
+                .collect(),
+            ..Stats::default()
+        };
+    } else if stats.output.as_deref() != primary {
+        stats.output = primary.map(str::to_owned);
+    }
+    published_main.clone_from(main);
 }
 
 /// Windows stops changing the volume of a virtual channel once the pace of its mixer has changed while something played there.
@@ -1443,5 +1463,53 @@ mod tests {
         assert_eq!(plan([("Gaming", "gone"), ("Chat", "")], "b", true), [(id("b"), vec![1])]);
         // A virtual channel is never played into.
         assert_eq!(plan([("Gaming", "c"), ("Chat", "g")], "b", false), [(id("b"), vec![0, 1])]);
+    }
+    #[test]
+    fn changing_the_preferred_active_output_keeps_explicit_sessions() {
+        let all = devices();
+        let channels = [("Gaming", "a"), ("Chat", "b")].map(|(name, output)| Channel {
+            name: format!("SteelSeries Sonar - {name}"),
+            output: output.into(),
+            ..Channel::default()
+        });
+        let choose = |id: &str| Choice {
+            wanted: vec![id.into()],
+            ..Choice::default()
+        };
+        let before = setups(&all, &channels, &choose("a"));
+        let after = setups(&all, &channels, &choose("b"));
+        assert_eq!(before, after, "must not restart the explicit routes");
+        let playing = Mutex::new(Stats::default());
+        let mut published = None;
+        let primary = |id| device::pick(&all, &choose(id)).map(|d| d.id.clone());
+        publish_routes(&playing, before.iter(), &primary("a"), &mut published, true);
+        assert_eq!(lock(&playing).output.as_deref(), Some("a"));
+        lock(&playing).underruns = 7;
+        let routes = lock(&playing).outputs.clone();
+        publish_routes(&playing, after.iter(), &primary("b"), &mut published, false);
+        assert_eq!(lock(&playing).output.as_deref(), Some("b"));
+        assert_eq!(lock(&playing).outputs, routes);
+        assert_eq!(lock(&playing).underruns, 7);
+        // A preference that is absent or a virtual/hidden channel never becomes an active route.
+        for missing in [Some("gone"), Some("g"), None] {
+            publish_routes(&playing, after.iter(), &missing.map(str::to_owned), &mut published, false);
+            assert_eq!(lock(&playing).output.as_deref(), Some("a"));
+            assert_eq!(lock(&playing).outputs, routes);
+        }
+        let excluded = Choice {
+            wanted: vec!["a".into()],
+            excluded: vec!["a".into()],
+            ..Choice::default()
+        };
+        let only_b = setups(&all, &channels, &excluded);
+        assert_eq!(only_b.len(), 1);
+        let next = device::pick(&all, &excluded).map(|d| d.id.clone());
+        publish_routes(&playing, only_b.iter(), &next, &mut published, true);
+        assert_eq!(lock(&playing).output.as_deref(), Some("b"));
+        assert_eq!(lock(&playing).outputs, [(0, "b".into()), (1, "b".into())]);
+        // Even when a physical preference exists, none of the sessions may have opened.
+        publish_routes(&playing, [].iter(), &Some("b".into()), &mut published, true);
+        let s = lock(&playing);
+        assert_eq!((s.output.as_ref(), s.outputs.is_empty()), (None, true));
     }
 }

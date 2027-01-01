@@ -25,7 +25,7 @@ use events::{Director, Plan, Recent, Title};
 use ring::{Kept, Ring};
 pub use rustysteel_common::named;
 use rustysteel_common::{
-    clips::{folder as clip_folder, manual_partial_base, Mark},
+    clips::{folder as clip_folder, manual_partial_base, AutoFile, Mark},
     config::{AutoClip, Capture},
     data_dir,
     games::Game as Profile,
@@ -988,8 +988,8 @@ struct Save {
     title: Option<String>,
 }
 
-/// Path, start and end
-type Saved = (String, i64, i64);
+/// Path, start and end, and the witness of a finalized automatic recording.
+type Saved = (String, i64, i64, Option<AutoFile>);
 
 /// Only now, and not when the clip was asked for, because what happens is read a moment after its picture.
 struct Watching {
@@ -1019,21 +1019,27 @@ impl Watching {
 fn saved(save: Save, watching: &[Watching]) -> Request {
     let result = save.thread.join().unwrap_or_else(|_| Err("the save crashed, see the log".into()));
     let mut marks = match &result {
-        Ok((_, start, end)) => watching.iter().flat_map(|w| w.recent.marks(*start, *end)).collect(),
+        Ok((_, start, end, _)) => watching.iter().flat_map(|w| w.recent.marks(*start, *end)).collect(),
         _ => vec![],
     };
     marks.sort_by(|a: &Mark, b| a.time.total_cmp(&b.time));
-    report(result.map(|r| r.0), save.title, marks)
+    let auto_file = result.as_ref().ok().and_then(|r| r.3.clone());
+    report(result.map(|r| r.0), save.title, marks, auto_file)
 }
 
-fn report(result: Result<String, String>, title: Option<String>, marks: Vec<Mark>) -> Request {
+fn report(result: Result<String, String>, title: Option<String>, marks: Vec<Mark>, auto_file: Option<AutoFile>) -> Request {
     log!("save: {result:?}, {title:?}, {} marks", marks.len());
-    Request::ClipSaved { result, title, marks }
+    Request::ClipSaved {
+        result,
+        title,
+        auto_file,
+        marks,
+    }
 }
 
 /// Says why a clip is not written.
 fn refuse(main: &mut Conn, why: &str, title: Option<String>) -> io::Result<()> {
-    main.ask(&report(Err(why.into()), title, vec![])).map(|_| ())
+    main.ask(&report(Err(why.into()), title, vec![], None)).map(|_| ())
 }
 
 /// Waits for a hotkey, but no longer than this many milliseconds.
@@ -1129,6 +1135,15 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
         let _ = std::fs::remove_file(&part);
         e.to_string()
     })?;
+    // Obtain the identity of the finished automatic file while it still has our partial name, not from whatever might occupy
+    // the final path later. A failed witness must never stop a successful save or authorize automatic deletion.
+    let auto_file = span.and_then(|_| match AutoFile::of(&part) {
+        Ok(witness) => Some(witness),
+        Err(e) => {
+            log!("automatic clip will be kept: {e}");
+            None
+        }
+    });
     // Another program may still read it, as those that look for viruses do.
     let until = Instant::now() + Duration::from_secs(10);
     while let Err(e) = rustysteel_common::patiently(|| std::fs::rename(&part, &path)) {
@@ -1136,8 +1151,17 @@ fn save_clip(tracks: &Tracks, keep: i64, span: Option<(i64, i64)>, folder: &Path
             return Err(format!("the clip is still called {}: {e}", part.display()));
         }
     }
+    // Publishing must preserve the witness. If the final name was changed in the meantime, report the successful save but
+    // do not give automatic retention permission to recycle either file.
+    let auto_file = auto_file.filter(|witness| match AutoFile::of(&path) {
+        Ok(published) if &published == witness => true,
+        _ => {
+            log!("automatic clip will be kept: its published identity could not be confirmed");
+            false
+        }
+    });
     log!("{seconds:.2} s written");
-    Ok((path.display().to_string(), start, end))
+    Ok((path.display().to_string(), start, end, auto_file))
 }
 
 fn free_name(folder: &Path, game: &str) -> PathBuf {
