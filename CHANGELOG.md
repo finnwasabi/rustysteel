@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ### Fixed
 - The peak limiter keeps its gain from one wave to the next, so very loud or boosted voices, deep ones most of all, sound less rough.
+- The shared microphone output writes as soon as it wakes to avoid gaps after late notifications. This can add a little delay. The Mic page warns when Windows cannot select the output for echo cancellation.
 - The clip editor rests while it is paused or hidden, playing on past the end of a trim works, and the Clips list no longer builds itself again for every selection.
 - Game profiles on Home recover after a preset load error, ignore stale redraws when switching quickly, keep the selected profile if removal fails, and release removed icon URLs.
 - A Sonar preset that cannot be imported no longer stays selected, so a later import can select a working one.
