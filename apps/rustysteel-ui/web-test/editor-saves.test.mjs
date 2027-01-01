@@ -150,6 +150,7 @@ const mock = {
   dialogHandler: null,
   preparedHandler: null,
   dragHandler: null,
+  deleteHandler: null,
 };
 globalThis.window = { __TAURI__: { core: { Channel: function () {}, invoke: async (cmd, args) => mock.invokes.push([cmd, args]) } } };
 
@@ -174,7 +175,7 @@ beforeEach(() => {
   mock.tracksHandler = null;
   mock.exportHandler = null;
   mock.clipsHandler = null;
-  mock.dialogHandler = mock.preparedHandler = mock.dragHandler = null;
+  mock.dialogHandler = mock.preparedHandler = mock.dragHandler = mock.deleteHandler = null;
   timers.clear();
   main.replaceChildren();
   document.getElementById('moments').inert = false;
@@ -1408,4 +1409,129 @@ test('Share to and Export in the menu of an old tile look nothing up', async () 
   assert.equal(sent('clip_details'), 0);
   assert.equal(mock.dialogs, 0);
   assert.equal(said('This clip is gone'), 2);
+});
+
+// A delete that ends after another file took the place of the clip finishes only for the clip that was deleted.
+const review = await import('../web/review.js');
+const pending = () => { let ok, no; const p = new Promise((a, b) => { ok = a; no = b; }); return { p, ok, no }; };
+const bar = () => document.getElementById('moments').querySelector('.choosing') || body.querySelector('.choosing') || main.querySelector('.choosing');
+const tileOf = id => document.getElementById('moments').querySelector('.clips').querySelector(`[data-id="${id}"]`);
+/// Starts a delete of A that waits, lists B at its place, and leaves a refused title of B waiting for a retry.
+const deleteWhileReplaced = async (id, start) => {
+  const first = fresh(id);
+  const a = await listed(first);
+  const d = pending();
+  mock.deleteHandler = () => d.p;
+  const going = start(a, first);
+  for (let i = 0; i < 20 && !sent('delete_clip'); i++) await tick();
+  assert.equal(sent('delete_clip'), 1, 'the delete is on its way');
+  const b = await listed(replacement(first));
+  gate();
+  const titled = moments.edit(b, { title: 'New' });
+  await tick();
+  writes[0].no();
+  await titled;
+  await moments.details(b.id);
+  return { a, b, d, going };
+};
+const bStays = async b => {
+  assert.equal(moments.wanted(b).title, 'New', 'the waiting title of B stays');
+  assert.ok(moments.library.clips.includes(b), 'B stays in the list');
+  mock.invokes.length = 0;
+  await moments.details(b.id);
+  assert.equal(sent('clip_details'), 0, 'the length of B is still known');
+  const closing = moments.saved();
+  await answerAll();
+  await closing;
+  assert.deepEqual([writes.at(-1).id, writes.at(-1).what.title], [b.id, 'New'], 'and its title is written');
+};
+test('a delete that ends after a new file took the place of the clip leaves the new one and its waiting title', async () => {
+  const { b, d, going } = await deleteWhileReplaced('y-del', a => moments.discard(a));
+  d.ok();
+  assert.equal(await going, true);
+  assert.equal(said('Clip deleted'), 1);
+  await bStays(b);
+});
+test('a bulk delete that ends after a new file took the place of a clip leaves the new one', async () => {
+  const { b, d, going } = await deleteWhileReplaced('y-bulk', async a => {
+    tileOf(a.id).querySelectorAll('button').find(x => x.className === 'tick').onclick();
+    return bar().querySelectorAll('button').find(x => x.children.includes('Delete')).onclick();
+  });
+  d.ok();
+  await going;
+  assert.equal(said('1 clip deleted'), 1);
+  await bStays(b);
+});
+test('a delete after a game that ends after a new file took the place of the clip leaves the new one', async () => {
+  const { b, d, going } = await deleteWhileReplaced('y-review', (a, first) => {
+    mock.state.status.review = [first.path];
+    mock.dialogHandler = ({ box }) => {
+      const keep = box.querySelectorAll('input').find(i => i.ariaLabel?.startsWith('Keep'));
+      keep.checked = false;
+      keep.onchange();
+      box.querySelectorAll('button').find(x => x.className.includes('main')).onclick();
+    };
+    return review.review();
+  });
+  d.ok();
+  await going;
+  mock.state.status.review = undefined;
+  assert.equal(said('1 clip deleted'), 1);
+  await bStays(b);
+});
+test('a delete that fails after a new file took the place of the clip says the clip was gone, and leaves the new one', async () => {
+  const { b, d, going } = await deleteWhileReplaced('y-fail', a => moments.discard(a));
+  d.no(new Error('in use'));
+  assert.equal(await going, true);
+  assert.equal(said('Not deleted'), 0);
+  assert.equal(said('This clip was gone already'), 1);
+  await bStays(b);
+});
+test('a normal delete takes the waiting change, the length and the list entry of the clip with it', async () => {
+  const c = await listed(fresh('y-normal'));
+  gate();
+  const titled = moments.edit(c, { title: 'Old' });
+  await tick();
+  writes[0].no();
+  await titled;
+  await moments.details(c.id);
+  assert.equal(await moments.discard(c), true);
+  assert.equal(said('Clip deleted'), 1);
+  assert.ok(!moments.library.clips.some(x => x.id === c.id));
+  assert.equal(moments.wanted(c).title, '', 'nothing waits for it');
+  const closing = moments.saved();
+  await answerAll();
+  await closing;
+  assert.equal(writes.length, 1, 'nothing more is written');
+  mock.invokes.length = 0;
+  await moments.details(c.id);
+  assert.equal(sent('clip_details'), 1, 'its length is asked for anew');
+});
+test('a delete from the editor that ends after a new file came does not close the editor of the new one', async () => {
+  const first = fresh('y-editor'), other = { ...fresh('y-editor-next'), time: first.time - 1000 };
+  mock.clipsHandler = listOf(first, other);
+  await moments.load();
+  const a = moments.library.clips.find(x => x.id === first.id);
+  const d = pending();
+  mock.deleteHandler = () => d.p;
+  const o = await open(a);
+  const going = o.menu('Delete');
+  for (let i = 0; i < 20 && !sent('delete_clip'); i++) await tick();
+  mock.clipsHandler = listOf(replacement(first), other);
+  await moments.load();
+  const b = moments.library.clips.find(x => x.id === first.id);
+  await editor.play(b);
+  d.ok();
+  await going;
+  await settle();
+  assert.equal(document.getElementById('viewer')?.clip, b, 'the editor of the new one stays open');
+});
+test('a clip chosen before a new file took its place is not chosen any more', async () => {
+  const first = fresh('y-pick');
+  const a = await listed(first);
+  tileOf(a.id).querySelectorAll('button').find(x => x.className === 'tick').onclick();
+  assert.ok(tileOf(a.id).classList.contains('picked'));
+  await listed(replacement(first));
+  assert.ok(!tileOf(first.id).classList.contains('picked'), 'the new one is not chosen');
+  assert.equal(bar().hidden, true, 'nothing is chosen, so there is nothing to delete, star or join');
 });

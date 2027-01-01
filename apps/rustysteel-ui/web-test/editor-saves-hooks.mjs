@@ -21,7 +21,7 @@ const STUBS = {
     export const choose = (l, o, v, cb) => make('select', { value: v, onchange: () => cb(v) });
     export const segments = (l, o, v, cb) => make('div', { className: 'segments' });
     export const search = () => make('input', { type: 'search' });
-    export const toggle = () => make('input', { type: 'checkbox' });
+    export const toggle = (l, on, cb) => { const i = make('input', { type: 'checkbox', checked: !!on, ariaLabel: l }); i.onchange = () => cb?.(i.checked); return i; };
     export const hotkey = () => make('input');
     export const keycaps = () => make('span');
     export const empty = () => make('div');
@@ -43,13 +43,14 @@ const STUBS = {
     export const readable = e => String(e);
     export const unseen = () => false;
     export const durable = w => w;
-    export const state = { config: { capture: { clip_seconds: 60, height: 1080, fps: 60, bitrate_kbps: 20000, codec: 'h264', save_hotkey: '', auto: { enabled: false } } }, status: {} };
+    export const state = M.state = { config: { capture: { clip_seconds: 60, height: 1080, fps: 60, bitrate_kbps: 20000, codec: 'h264', save_hotkey: '', auto: { enabled: false } } }, status: {} };
     export const toast = (title, detail, bad, action) => { M.toasts.push({ title, detail, bad: !!bad, action }); };
     export const fail = what => e => { M.toasts.push({ title: what, detail: String(e), bad: true }); };
     export const invoke = async (cmd, args, options) => {
       M.invokes.push([cmd, args, options]);
       if (cmd === 'prepared' && M.preparedHandler) return M.preparedHandler(args);
       if (cmd === 'drag_clip' && M.dragHandler) return M.dragHandler(options);
+      if (cmd === 'delete_clip' && M.deleteHandler) return M.deleteHandler(args);
       if (cmd === 'edit_clip') return M.editHandler ? M.editHandler(args) : undefined;
       if (cmd === 'clip_tracks') return M.tracksHandler ? M.tracksHandler(args) : { width: 1920, height: 1080, seconds: 30, sounds: ['Game'] };
       if (cmd === 'clip_details') return { seconds: 30, height: 1080, fps: 60 };

@@ -325,12 +325,13 @@ export const settle = async (c, say = false) => {
 };
 /// Before a clip is shared or exported from anywhere: what is wanted for it is saved first.
 export const saveWaiting = c => !refuse(c) && (mine(c) ? settle(c, true) : true);
-/// A deleted clip: no older look brings it back, and what was wanted for it is gone.
-export const forget = c => { edits++; known.delete(c.id); const d = drafts.get(c.id); if (d) drop(d); library.clips = library.clips.filter(x => x !== c); };
-/// Whether the file of a clip is gone. Then the list knows it as well.
+/// A deleted clip: no older look brings it back, and what was wanted for it is gone. Only what is of this recording: a delete
+/// that ends after another file took its place leaves that one as it is.
+export const forget = c => { edits++; if (!stale(c)) known.delete(c.id); const d = mine(c); if (d) drop(d); library.clips = library.clips.filter(x => x !== c); };
+/// Whether the file of a clip is gone, also when another one has its place now. Then the list knows it as well.
 export async function lost(c) {
   await load(true).catch(() => {});
-  return !library.clips.some(x => x.id === c.id);
+  return stale(c) || !library.clips.some(x => x.id === c.id);
 }
 export async function discard(c) {
   if (!await question({ title: tr("moments.delete_value", "Delete {name}?", { name: c.label }), detail: tr("moments.the_clip_goes_to_the_recycle_binvalue", "The clip goes to the recycle bin{detail}.", { detail: c.gg ? tr("moments.and_steelseries_moments_loses_it_too", ", and SteelSeries Moments loses it too") : '' }), action: tr("moments.delete_clip", "Delete clip"), bad: true }) || refuse(c)) return false;
@@ -358,16 +359,17 @@ export function star(c) {
 // Choosing several
 
 let picking = false;
-const picked = new Set();
+// The chosen clips by ID. A new file at the same ID is not chosen.
+const picked = new Map(), isPicked = c => picked.get(c.id) === c;
 function pick(c, box) {
-  picked.has(c.id) ? picked.delete(c.id) : picked.add(c.id);
-  box.classList.toggle('picked', picked.has(c.id));
+  isPicked(c) ? picked.delete(c.id) : picked.set(c.id, c);
+  box.classList.toggle('picked', isPicked(c));
   tools();
 }
 /// The bar with what can be done with all chosen clips
 function tools() {
-  for (const id of picked) if (!library.clips.some(c => c.id === id)) picked.delete(id);
-  const all = library.clips.filter(c => picked.has(c.id)), n = all.length;
+  for (const [id, c] of picked) if (!library.clips.includes(c)) picked.delete(id);
+  const all = library.clips.filter(isPicked), n = all.length;
   choosing.hidden = !picking && !n;
   grid.classList.toggle('picking', !choosing.hidden);
   if (choosing.hidden) return;
@@ -375,12 +377,12 @@ function tools() {
   const stop = () => { picking = false; picked.clear(); syncPicked(); tools(); };
   const join = make('button', { className: 'main', icon: 'media', disabled: n < 2 || n > 50, title: n > 50 ? tr("moments.not_more_than_50_clips", "Not more than 50 clips") : '', onclick: async () => { const made = await montage(all); if (made) { stop(); play(made); } } }, tr("moments.create_montage", "Create montage"));
   choosing.replaceChildren(text('', n ? trCount("moments.value_value_selected_value", n === 1 ? "{n} clip selected, {size}" : "{n} clips selected, {size}", n, { size: megabytes(all.reduce((s, c) => s + c.size, 0)) }) : tr("moments.select_2_or_more_clips_to_create_a_montage", "Select 2 or more clips to create a montage.")),
-    make('button', { textContent: tr("moments.select_all", "Select all"), onclick: () => { for (const c of found()) picked.add(c.id); syncPicked(); tools(); } }),
+    make('button', { textContent: tr("moments.select_all", "Select all"), onclick: () => { for (const c of found()) picked.set(c.id, c); syncPicked(); tools(); } }),
     make('button', { icon: 'star', disabled: !n, onclick: async () => { const starred = !all.every(c => c.starred); for (const c of all) await edit(c, { starred }); fill(); } }, tr("moments.star", "Star")),
     make('button', { icon: 'bin', disabled: !n, onclick: async () => {
       if (!await question({ title: trCount("moments.delete_value_value", n === 1 ? "Delete {n} clip?" : "Delete {n} clips?", n), detail: tr("moments.they_go_to_the_recycle_binvalue", "They go to the recycle bin{detail}.", { detail: all.some(c => c.gg) ? tr("moments.and_steelseries_moments_loses_its_own_too", ", and SteelSeries Moments loses its own too") : '' }), action: tr("moments.delete", "Delete"), bad: true })) return;
       let gone = 0;
-      for (const c of all) if (!refuse(c)) try { await invoke('delete_clip', { id: c.id }); gone++; forget(c); picked.delete(c.id); } catch (e) { if (await lost(c)) { gone++; forget(c); } else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
+      for (const c of all) if (!refuse(c)) try { await invoke('delete_clip', { id: c.id }); gone++; forget(c); if (isPicked(c)) picked.delete(c.id); } catch (e) { if (await lost(c)) { gone++; forget(c); } else fail(tr("moments.value_not_deleted", "{name} not deleted", { name: c.label }))(e); }
       if (gone) { listed = undefined; toast(trCount("moments.value_value_deleted", gone === 1 ? "{n} clip deleted" : "{n} clips deleted", gone), tr("moments.you_can_still_get_them_back_from_the_recycle_bin", "You can still get them back from the recycle bin.")); }
       picking = false; picked.clear(); fill();
     } }, tr("moments.delete", "Delete")), join, square('close', tr("moments.stop_selecting", "Stop selecting"), stop));
@@ -414,7 +416,7 @@ export function fill() {
     const box = make('article', { className: 'clip', data: { id: c.id } }, make('div', { className: 'day cut', textContent: first ? group : '' }), make('div', { className: 'shot' }, img, make('span', { className: 'badge' }), make('time')),
       make('button', { className: 'open', ariaLabel: tr("moments.open_value", "Open {name}", { name: c.label }), draggable: true, onclick: () => picking || picked.size ? pick(c, box) : play(c), ondragstart: grabClip(c) }), make('button', { className: 'tick', icon: 'check', ariaLabel: tr("moments.select_value", "Select {name}", { name: c.label }), title: tr("moments.select", "Select"), onclick: () => pick(c, box) }),
       make('div', { className: 'info' }, make('div', {}, make('strong', { className: 'cut', textContent: c.label }), text('dim cut', `${ago(c.date, nowTime, today)}, ${megabytes(c.size)}${c.shared?.length ? tr("moments.shared_on_value", ", shared on {site}", { site: siteName(c.shared.at(-1).site) }) : ''}`)), make('div', { className: 'side' }, star(c), square('share', tr("moments.share_value", "Share {name}", { name: c.label }), () => withLength(c, share).then(fill)), more)));
-    box.classList.toggle('picked', picked.has(c.id));
+    box.classList.toggle('picked', isPicked(c));
     lengths.observe(box);
     return box;
   }));
