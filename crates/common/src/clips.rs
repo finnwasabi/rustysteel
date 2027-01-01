@@ -676,7 +676,7 @@ mod tests {
             note.auto_file = Some(witness.clone());
         })
         .unwrap();
-        assert_eq!(too_many(&d, 3), [final_clip.clone()]);
+        assert_eq!(too_many(&d, 3).as_slice(), std::slice::from_ref(&final_clip));
         fs::write(&incoming, "new").unwrap();
         fs::File::options().write(true).open(&incoming).unwrap().set_modified(time).unwrap();
         fs::remove_file(&final_clip).unwrap();
