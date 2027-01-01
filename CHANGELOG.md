@@ -7,6 +7,15 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Fixed
 - AI noise cancelling moves off the microphone output when it makes the output late, or when the output uses 3 ms pieces, so that slow moments of it are less likely to break the sound.
 
+## [0.13.20] - 2027-01-01
+
+### Fixed
+- Automatic clip retention verifies the identity of each newly recorded automatic clip before moving it to the Recycle Bin. Clips from older versions without recorded identity, and files no longer matching the recorded identity, size or modification time, are kept; they can still be removed manually.
+- Screen capture pauses when an exclusion policy applies but the foreground process cannot be identified. A reused window handle is checked against its new process ID.
+- The Master device display updates when its active primary output changes, even if all channels keep their individual routes.
+- Uninstall stops before deleting the program if shutdown or a recorded audio recovery cannot be confirmed, preserving the recovery executable.
+- A failed Windows startup registration no longer silently commits the new preferences. The app attempts to restore affected registry values and reports a rollback failure rather than hiding it.
+
 ## [0.13.19] - 2027-01-01
 
 ### Changed
