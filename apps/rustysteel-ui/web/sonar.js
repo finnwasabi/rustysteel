@@ -11,7 +11,7 @@ import { changer, studio, tuningSummary } from './changer.js';
 import { meter } from './meter.js';
 
 let page = 0; // 0 is the mixer
-let selection = 0, observedChoice;
+let selection = 0, selectionWrite = Promise.resolve();
 const micActive = () => page === 2 && !$('sonar').hidden;
 const key = number => channel(number)[2];
 const named = number => number ? channel(number)[1] : 'Master';
@@ -34,7 +34,6 @@ $('tabs').onkeydown = e => {
 export function open(n) {
   if (page !== n) selection++;
   page = n;
-  observedChoice = n ? state.config?.sound[key(n)].preset : undefined;
   if (n !== held) reload = 0;
   silence();
   for (const t of $('tabs').children) { t.ariaSelected = t.id === `tab${n}`; t.tabIndex = t.id === `tab${n}` ? 0 : -1; }
@@ -82,8 +81,6 @@ $('astray').append(square('close', tr("sonar.do_not_show_this_again", "Do not sh
 let warned = '';
 onRefresh(() => {
   const s = state.config.sound, now = state.status.sound;
-  const choice = page ? s[key(page)].preset : undefined;
-  if (choice !== observedChoice) { selection++; observedChoice = choice; }
   const trouble = now?.problem ? [tr("sonar.sonar_s_own_effect_is_still_on_so_you_may_hear_an_echo", "Sonar's own effect is still on, so you may hear an echo."), now.problem] : s.enabled && !now?.output ? [tr("sonar.there_is_nothing_to_play_on", "There is nothing to play on."), tr("sonar.plug_in_your_headset_or_choose_another_device_on_the_master_strip", "Plug in your headset, or choose another device on the Master strip.")] : s.enabled && state.status.sonar ? [tr("sonar.steelseries_gg_is_running_too_value", "SteelSeries GG is running too, {detail}", { detail: state.status.source.own ? tr("sonar.and_programs_may_end_up_on_its_channels", "and programs may end up on its channels.") : tr("sonar.so_you_may_hear_an_echo", "so you may hear an echo.") }), tr("sonar.use_only_one_of_the_two_right_click_the_icon_of_gg_in_the_tray_and_cho", "Use only one of the two. Right click the icon of GG in the tray and choose Exit.")] : undefined;
   const source = state.status.source;
   if (source.copy || source.gg) localStorage.sonarDriverExpected = '1';
@@ -577,29 +574,42 @@ const act = (what, p, invalidate = false) => what(p, orderPreset(p, invalidate))
   forget();
   return labels().catch(mixerFailed);
 }).catch(fail(tr("sonar.not_changed", "Not changed")));
+const selectPreset = (number, preset, when) => selectionWrite = use(number, preset, when);
 const choose = async p => {
   selection++;
   const number = page, before = loads;
-  if (await use(number, p.id) === false || page !== number) return;
+  if (await selectPreset(number, p.id) === false || page !== number) return;
   if (loads === before) load().catch(fail(tr("sonar.preset_not_loaded", "Preset not loaded")));
 };
 const create = async p => {
-  const number = page, mine = ++selection, from = state.config.sound[key(number)].preset;
-  const made = await copy(p, orderPreset(p));
+  const number = page, order = orderPreset(p);
+  let mine, baseline;
+  const made = await copy(p, work => {
+    // A canceled name prompt is not a new selection. Read the baseline after
+    // older queued selections, not from the possibly stale displayed config.
+    if (number === page) {
+      mine = ++selection;
+      baseline = selectionWrite.then(() => ask({ type: 'get_config' }))
+        .then(({ config }) => config.sound[key(number)].preset).catch(() => undefined);
+    }
+    return order(work);
+  });
   if (!made) return;
   // The new preset belongs to the original channel even if the user has
   // left it. Invalidate its cached list before updating any selection.
   forget();
   if (page !== number) return;
   // Even the queued config write must respect later selection or navigation.
-  const eligible = c => page === number && selection === mine && c.sound[key(number)].preset === from;
-  if (eligible(state.config)) await use(number, made, eligible);
+  const from = await baseline;
+  const current = () => from !== undefined && page === number && selection === mine;
+  const eligible = c => current() && c.sound[key(number)].preset === from;
+  if (current()) await selectPreset(number, made, eligible);
   if (page === number) {
     if (state.config.sound[key(number)].preset === made) browsing = false;
     load(true);
   }
 };
-const bringFile = async () => { selection++; const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
+const bringFile = async () => { const made = await fromFile(page); if (!made) return; await use(page, made); browsing = false; load(true); };
 const more = (anchor, p) => menu(anchor, [
   [tr("sonar.save_as_a_new_preset", "Save as a new preset"), 'copy', () => create(p)],
   [tr("sonar.save_to_a_file", "Save to a file"), 'folder', () => toFile(p, orderPreset(p))],

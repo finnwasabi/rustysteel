@@ -53,6 +53,7 @@ export function ask(request) {
   if (request.type in T.requestErrors) return Promise.reject(T.requestErrors[request.type]);
   if (request.type in T.responses) return Promise.resolve(T.responses[request.type]);
   if (['restore_sonar', 'desktop_capture', 'set_recording_enabled'].includes(request.type) && T.requestError) return Promise.reject(T.requestError);
+  if (request.type === 'get_config') return Promise.resolve({config:structuredClone(state.config)});
   if (request.type === 'get_preset') return new Promise((resolve, reject) => T.gets.push({ id: request.id, resolve, reject }));
   if (request.type === 'save_preset') {
     T.saves.push({ id: request.id, data: request.data });
@@ -127,7 +128,7 @@ export async function presets(number, fresh = false) {
 }
 export const forget = () => { T.forgets++; T.knownLists.clear(); }, origin = () => 'My preset', svg = fake, tile = fake;
 const immediately = action => action();
-export const use = (number, id, when=()=>true) => { const apply=()=>change(c => { if(when(c)) c.sound[channel(number)[2]].preset = id; }); return T.onUse ? T.onUse(number,id,apply) : apply(); }, copy = async (p, order = immediately) => order(() => T.onCopy?.(p)), fromFile = async () => {}, pick = async () => {}, remove = async (p, order = immediately) => order(() => T.onRemove?.(p)), rename = async (p, order = immediately) => order(() => T.onRename?.(p)), reset = async (p, order = immediately) => order(() => T.onReset?.(p)), star = async (p, order = immediately) => order(() => T.onStar?.(p)), toFile = async (p, order = immediately) => order(() => T.onToFile?.(p));
+export const use = (number, id, when=()=>true) => { const apply=()=>change(c => { if(when(c)) c.sound[channel(number)[2]].preset = id; }); return T.onUse ? T.onUse(number,id,apply) : apply(); }, copy = async (p, order = immediately) => T.confirm && order(() => T.onCopy?.(p)), fromFile = async () => {}, pick = async () => {}, remove = async (p, order = immediately) => order(() => T.onRemove?.(p)), rename = async (p, order = immediately) => order(() => T.onRename?.(p)), reset = async (p, order = immediately) => order(() => T.onReset?.(p)), star = async (p, order = immediately) => order(() => T.onStar?.(p)), toFile = async (p, order = immediately) => order(() => T.onToFile?.(p));
 
 // settings.js, setup.js, fit.js, voice.js, changer.js, meter.js and icons.js
 export const devices = async () => [], importSonar = () => {}, ordered = () => [], prefer = () => {}, sound = () => {};

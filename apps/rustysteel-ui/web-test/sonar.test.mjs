@@ -1263,3 +1263,38 @@ test('review queued copy selection rechecks a newer choice before applying, but 
     assert.ok(T.buttons.some(b=>b.title==='N'));
   }
 });
+
+test('review copy confirmed after a queued choice wins and cancellation does not supersede', async () => {
+  const { latest } = await import('../web/ui.js');
+  for (const scenario of ['B-then-copy','first-copy-then-second','first-copy-then-cancel']) {
+    const sonar=await page(latest);
+    sonar.open(1);await flush();resolveRead(last('A'),'A',true);await flush();
+    let finishWrite,finishCopy,copyCount=0;
+    T.onUse=(n,id,apply)=>((scenario==='B-then-copy'&&id==='B')||(scenario==='first-copy-then-second'&&id==='N1'))?new Promise(r=>{finishWrite=()=>r(apply());}):apply();
+    T.onCopy=()=>{
+      const name='N'+ ++copyCount;
+      T.lists[1].push({id:name,name,favourite:true});
+      if(scenario==='first-copy-then-cancel') return new Promise(r=>{finishCopy=()=>r(name);});
+      return name;
+    };
+    if(scenario==='B-then-copy') {
+      T.buttons.findLast(b=>b.title==='B').onclick();await flush(); assert.ok(finishWrite);
+      // The newer confirmed operation must run after the older queued choice.
+      openMenu('A','Save as a new preset');await flush();
+      finishWrite();await flush();
+    } else {
+      openMenu('A','Save as a new preset');await flush();
+      if(scenario==='first-copy-then-cancel') {
+        assert.ok(finishCopy);T.confirm=false;
+        openMenu('A','Save as a new preset');await flush();
+        finishCopy();await flush();
+      } else {
+        assert.ok(finishWrite);
+        openMenu('A','Save as a new preset');await flush();
+        finishWrite();await flush();
+      }
+    }
+    await Promise.allSettled(T.durables);await flush();
+    assert.equal(state.config.sound.game.preset,scenario==='first-copy-then-second'?'N2':'N1',scenario);
+  }
+});
