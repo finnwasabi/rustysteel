@@ -437,6 +437,9 @@ pub fn import(database: &Path, dir: &Path) -> io::Result<Imported> {
         .prepare("select vad, config_id from selected_config order by vad")
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(failed)?;
+    // A skipped preset must not occupy the selection and block a later import.
+    out.selected
+        .retain(|(channel, id)| read(dir, id).is_ok_and(|stored| stored.channel == *channel && Preset::deserialize(&stored.data).is_ok()));
     // Nice to have only, so a missing table or entry is fine.
     let device = |key: &str| db.query_row("select value from key_value where key = ?1", [key], |r| r.get(0)).ok();
     out.output = device("LAST_SELECTED_GAME");
@@ -610,7 +613,7 @@ mod tests {
         db.execute_batch(
             "create table configs (id text, name text, vad integer, data text, is_preset integer, is_favorite bool);
              create table selected_config (vad integer, config_id text);
-             insert into selected_config values (3, 'aa-1');",
+             insert into selected_config values (3, 'aa-1'), (2, 'broken-mic');",
         )
         .unwrap();
         let add = |id: &str, name: &str, data: &str| {
@@ -618,8 +621,13 @@ mod tests {
         };
         add("aa-1", "Mine", &voice(2.0));
         add("bb-2", "Broken", "{}");
+        db.execute(
+            "insert into configs values ('broken-mic', 'Mic', 2, ?1, 0, 1)",
+            [voice(1.0).replace("peakingEQ", "unknown")],
+        )
+        .unwrap();
         let first = import(&database, &dir).unwrap();
-        assert_eq!((first.new, first.skipped.len(), first.selected), (1, 1, vec![(3, "aa-1".into())]));
+        assert_eq!((first.new, first.skipped.len(), first.selected), (1, 2, vec![(3, "aa-1".into())]));
         assert_eq!(load(&dir, "aa-1").unwrap().equalizer().bands()[0].gain, 2.0);
         assert!(fs::read_to_string(dir.join("aa-1.json")).unwrap().contains("future"));
 
@@ -628,6 +636,77 @@ mod tests {
         assert_eq!(load(&dir, "aa-1").unwrap().equalizer().bands()[0].gain, 2.0);
         drop(db);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_selected_built_in_preset_stays_selected() {
+        let d = folder("built-in");
+        let (database, dir) = (d.join("sonar.db"), d.join("presets"));
+        let db = Connection::open(&database).unwrap();
+        db.execute_batch(
+            "create table configs (id text, name text, vad integer, data text, is_preset integer, is_favorite bool);
+             create table selected_config (vad integer, config_id text);
+             insert into selected_config values (2, 'gg-mic');",
+        )
+        .unwrap();
+        db.execute("insert into configs values ('gg-mic', 'Built in', 2, ?1, 1, 0)", [voice(0.0)])
+            .unwrap();
+        for new in [1, 0] {
+            let found = import(&database, &dir).unwrap();
+            assert_eq!((found.new, found.selected), (new, vec![(MIC, "gg-mic".into())]));
+            assert!(read(&dir, "gg-mic").unwrap().built_in);
+        }
+        drop(db);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn voice_controls_survive_import() {
+        use rustysteel_dsp::voice::{Gate, Settings};
+        use serde_json::json;
+        let mut raw: serde_json::Value = serde_json::from_str(&voice(-3.5)).unwrap();
+        for (name, value) in [
+            ("noiseReduction", 0.25),
+            ("impactNoiseReduction", 0.75),
+            ("noiseCanceling", 0.5),
+            ("noiseGate", -46.0),
+            ("automaticNoiseGate", 0.0),
+            ("volumeStabilizer", 0.4),
+        ] {
+            raw[format!("{name}State")] = json!({"enabled": true, "value": value});
+        }
+        raw["acousticEchoCancelingState"] = json!(true);
+        for (i, kind) in ["lowShelving", "highShelving", "lowPass", "highPass", "notchFilter", "peakingEQ"]
+            .iter()
+            .enumerate()
+        {
+            raw["parametricEQ"][format!("filter{}", i + 1)]["type"] = json!(kind);
+        }
+        raw["parametricEQ"]["filter2"]["enabled"] = json!(false);
+        let read = |raw: &serde_json::Value| {
+            let data = shape(&raw.to_string()).unwrap();
+            assert_eq!(&data, raw);
+            let Preset::Voice(p) = Preset::deserialize(data).unwrap() else {
+                panic!()
+            };
+            assert!(p.acoustic_echo_canceling_state && p.equalizer.enabled);
+            assert!(!p.equalizer.bands()[1].enabled);
+            assert_eq!(p.equalizer.bands()[9].gain, -3.5);
+            Settings::new(&p)
+        };
+        let settings = read(&raw);
+        assert_eq!(settings.gate, Gate::Auto);
+        assert_eq!(settings.clean, Some(rustysteel_dsp::db(-30.0) as f32));
+        raw["automaticNoiseGateState"]["enabled"] = json!(false);
+        raw["noiseCancelingState"]["enabled"] = json!(false);
+        let settings = read(&raw);
+        assert_eq!(settings.gate, Gate::At(-46.0));
+        assert_eq!(
+            (settings.clean, settings.steady, settings.knock, settings.stabilise),
+            (None, 0.25, 0.75, 0.4)
+        );
+        raw["globalEnableState"] = json!(false);
+        assert_eq!(read(&raw), Settings::OFF);
     }
 
     /// GG does the same when Sonar starts for the first time.
