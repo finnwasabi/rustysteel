@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+## [0.13.19] - 2027-01-01
+
 ### Changed
 - Audio device settings show preferred devices, backups, automatic choices, excluded devices and actual active routes, with labeled priority and permission controls.
 
