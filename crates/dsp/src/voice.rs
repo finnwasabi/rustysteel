@@ -432,10 +432,15 @@ pub struct Mic {
     gain: [f32; 2],
     /// Gain that keeps peaks in range. A real limiter would have to look ahead, and that is delay.
     hold: f32,
+    /// Samples until `hold` may go back up
+    wait: usize,
 }
 
 /// Peaks are held here, and `soften` bends what is left of them to below 0.98.
 const CEILING: f32 = 1.0;
+/// Samples that the gain stays after a peak close to the ceiling, 25 ms: longer than one wave of the lowest voice. Going back
+/// up between the waves would cut the top off the next one.
+const HOLD_PEAK: usize = 1200;
 
 /// Moves a gain to its goal in about 5 ms.
 #[inline(always)]
@@ -476,6 +481,7 @@ impl Mic {
             changer,
             gain: [plan.gain; 2],
             hold: 1.0,
+            wait: 0,
         }
     }
 
@@ -518,6 +524,7 @@ impl Mic {
             changer,
             gain,
             hold,
+            wait,
         } = self;
         let mut buffer = [[0.0; 1]; PART];
         voice.process(input, |x| {
@@ -535,9 +542,17 @@ impl Mic {
             changer.process(y);
             for y in y.iter_mut() {
                 let v = y[0] * glide(gain);
-                *hold += (1.0 - *hold) * 0.0004; // back in 50 ms
-                if v.abs() * *hold > CEILING {
+                if *wait > 0 {
+                    *wait -= 1;
+                } else {
+                    *hold += (1.0 - *hold) * 0.0004; // back in 50 ms
+                }
+                let top = v.abs() * *hold;
+                if top > CEILING {
                     *hold = CEILING / v.abs();
+                }
+                if top > 0.9 * CEILING {
+                    *wait = HOLD_PEAK;
                 }
                 if *hold > 0.9999 {
                     *hold = 1.0;
@@ -817,14 +832,16 @@ mod tests {
         }
     }
 
-    /// Distortion in dB of a tone of 200 Hz that is `over` times full scale, from second to tenth harmonic
-    fn distortion(over: f32) -> f64 {
-        let x: Vec<f32> = (0..48_000).map(|i| over * (std::f32::consts::TAU * i as f32 / 240.0).sin()).collect();
+    /// Distortion in dB of a tone with waves of `wave` samples that is `over` times full scale, from second to tenth harmonic
+    fn distortion(over: f32, wave: usize) -> f64 {
+        let x: Vec<f32> = (0..48_000)
+            .map(|i| over * (std::f32::consts::TAU * i as f32 / wave as f32).sin())
+            .collect();
         let y = through(&mut Mic::new(&plain()), &x, 480);
         let part = |n: usize| {
             let (mut re, mut im) = (0.0, 0.0);
             for (i, y) in y[24_000..].iter().enumerate() {
-                let (sin, cos) = (std::f64::consts::TAU * (i * n % 240) as f64 / 240.0).sin_cos();
+                let (sin, cos) = (std::f64::consts::TAU * (i * n % wave) as f64 / wave as f64).sin_cos();
                 re += *y as f64 * cos;
                 im += *y as f64 * sin;
             }
@@ -836,8 +853,19 @@ mod tests {
     #[test]
     fn loud_voices_bend_and_do_not_break() {
         for over in [0.9, 1.0, 2.0, 4.0] {
-            println!("{over} times full scale: {:.1} dB", distortion(over));
-            assert!(distortion(over) < -24.0, "{over}: {}", distortion(over));
+            println!("{over} times full scale: {:.1} dB", distortion(over, 240));
+            assert!(distortion(over, 240) < -24.0, "{over}: {}", distortion(over, 240));
+        }
+    }
+
+    /// A deep voice at 80 Hz, too loud by 6 or 12 dB: the limiter keeps its gain from one wave to the next, and does not cut
+    /// the top off each.
+    #[test]
+    fn loud_deep_voices_are_not_cut_at_every_wave() {
+        for over in [2.0, 4.0] {
+            let d = distortion(over, 600);
+            println!("{over} times full scale at 80 Hz: {d:.1} dB");
+            assert!(d < -28.0, "{over}: {d} dB");
         }
     }
 
