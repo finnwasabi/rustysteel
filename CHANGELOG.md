@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Added
+- The window, tray menu and notifications are available in Turkish. Choose it on the first start or under Settings > General.
+
 ## [0.13.21] - 2027-01-02
 
 ### Fixed

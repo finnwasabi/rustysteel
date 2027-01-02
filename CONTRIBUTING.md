@@ -48,4 +48,4 @@ By contributing you agree that your work is licensed under the [GPL-3.0 or later
 
 ## Translating RustySteel
 
-The app has English and Vietnamese locales. See [docs/LOCALIZATION.md](docs/LOCALIZATION.md) for adding or improving a language, preserving message placeholders and running the locale tests. No translation service or online language pack is used.
+The app has English, Vietnamese and Turkish locales. See [docs/LOCALIZATION.md](docs/LOCALIZATION.md) for adding or improving a language, preserving message placeholders and running the locale tests. No translation service or online language pack is used.
