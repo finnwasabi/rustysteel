@@ -174,21 +174,73 @@ struct Started {
     window: bool,
 }
 
+/// Reopen the window only for an update initiated there. A tracked UI child
+/// can be stale or absent, and its presence does not describe the tray action.
+#[derive(Clone, Copy)]
+pub enum Origin {
+    Window,
+    Tray,
+}
+
+/// Only one launch owns the restart note. A failed or cancelled installer can
+/// be retried once its process ends; nothing polls it in the background.
+#[derive(Default)]
+pub struct Installer {
+    child: Option<std::process::Child>,
+}
+
+impl Installer {
+    pub fn start(&mut self, dir: &Path, ready: &Ready, origin: Origin) -> io::Result<()> {
+        start_once(
+            &mut self.child,
+            |c| Ok(c.try_wait()?.is_none()),
+            || {
+                install_with(dir, ready, origin, &key(), |file, args| {
+                    std::process::Command::new(file).args(args).spawn()
+                })
+            },
+        )
+    }
+}
+
+fn start_once<T>(slot: &mut Option<T>, running: impl FnOnce(&mut T) -> io::Result<bool>, launch: impl FnOnce() -> io::Result<T>) -> io::Result<()> {
+    if let Some(child) = slot.as_mut() {
+        if running(child)? {
+            return Err(io::Error::other("An update is already being installed"));
+        }
+    }
+    *slot = None;
+    *slot = Some(launch()?);
+    Ok(())
+}
+
 /// Starts the installer, which asks this program to quit and starts the new one.
-pub fn install(dir: &Path, ready: &Ready, window: bool) -> io::Result<()> {
+fn install_with<T>(dir: &Path, ready: &Ready, origin: Origin, key: &str, start: impl FnOnce(&Path, &[&str]) -> io::Result<T>) -> io::Result<T> {
     // It may have been there for days. Held open, it stays what was looked at.
     let mut held = gg::hold(&ready.file)?;
     let mut data = vec![];
     held.read_to_end(&mut data)?;
-    genuine(&data, &ready.signature, &ready.version, &key())?;
+    genuine(&data, &ready.signature, &ready.version, key)?;
     let note = Started {
         version: ready.version.clone(),
-        window,
+        window: matches!(origin, Origin::Window),
     };
-    fs::write(dir.join(FOLDER).join(NOTE), serde_json::to_vec(&note)?)?;
+    let path = dir.join(FOLDER).join(NOTE);
+    fs::write(&path, serde_json::to_vec(&note)?)?;
     log!("installing {}", ready.version);
     let args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
-    std::process::Command::new(&ready.file).args(args).spawn().map(drop)
+    match start(&ready.file, &args) {
+        Ok(child) => Ok(child),
+        Err(e) => {
+            // Nothing was launched. Do not report that a later installation was ours.
+            if let Err(cleanup) = fs::remove_file(path) {
+                if cleanup.kind() != io::ErrorKind::NotFound {
+                    log!("cannot clear unstarted update: {cleanup}");
+                }
+            }
+            Err(e)
+        }
+    }
 }
 
 /// At the start: whether this version has just been installed by `install`, and then whether the window was open. Clears away what
@@ -232,6 +284,59 @@ mod tests {
         assert!(genuine(b"hello", SIGNATURE, "9.9.10", TEST_KEY).is_err(), "an old one under a new number");
         assert!(genuine(b"hello", SIGNATURE, "9.9.9", KEY).is_err(), "another key");
         assert!(genuine(b"hello", "", "9.9.9", TEST_KEY).is_err());
+    }
+
+    #[test]
+    fn a_running_installer_owns_the_restart_note_until_it_exits() {
+        let mut slot = None;
+        start_once(&mut slot, |_| unreachable!(), || Ok(true)).unwrap();
+        assert!(start_once(&mut slot, |running| Ok(*running), || panic!("second launch overwrites the first")).is_err());
+        assert_eq!(slot, Some(true));
+        assert!(start_once(&mut slot, |_| Err(io::Error::other("cannot check installer")), || panic!("unknown state")).is_err());
+        assert_eq!(slot, Some(true));
+        slot = Some(false);
+        assert!(start_once(&mut slot, |running| Ok(*running), || Err(io::Error::other("retry failed"))).is_err());
+        assert_eq!(slot, None);
+        start_once(&mut slot, |_| unreachable!(), || Ok(true)).unwrap();
+        assert_eq!(slot, Some(true));
+    }
+
+    #[test]
+    fn install_origin_survives_restart_only_after_a_successful_launch() {
+        let dir = std::env::temp_dir().join(format!("rustysteel-update-origin-{}", std::process::id()));
+        let folder = dir.join(FOLDER);
+        let ready = Ready {
+            version: "9.9.9".into(),
+            notes: String::new(),
+            file: folder.join(setup("9.9.9")),
+            signature: SIGNATURE.into(),
+        };
+        for (origin, window) in [(Origin::Window, true), (Origin::Tray, false)] {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(&ready.file, b"hello").unwrap();
+            install_with(&dir, &ready, origin, TEST_KEY, |file, args| {
+                assert_eq!(file, ready.file);
+                assert_eq!(args, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]);
+                let note: Started = serde_json::from_slice(&fs::read(folder.join(NOTE)).unwrap()).unwrap();
+                assert_eq!((note.version.as_str(), note.window), ("9.9.9", window));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(done(&dir, "9.9.9"), Some(window));
+            assert_eq!(done(&dir, "9.9.9"), None);
+        }
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&ready.file, b"hello").unwrap();
+        let e = install_with::<()>(&dir, &ready, Origin::Window, TEST_KEY, |_, _| Err(io::Error::other("cannot launch"))).unwrap_err();
+        assert_eq!(e.to_string(), "cannot launch");
+        assert_eq!(done(&dir, "9.9.9"), None);
+        assert!(ready.file.exists());
+        fs::write(&ready.file, b"tampered").unwrap();
+        assert!(install_with::<()>(&dir, &ready, Origin::Tray, TEST_KEY, |_, _| panic!("not genuine")).is_err());
+        assert!(!folder.join(NOTE).exists());
+        fs::remove_file(&ready.file).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
