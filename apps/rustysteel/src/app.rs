@@ -138,6 +138,7 @@ pub struct App {
     stop_gg: AtomicBool,
     update: Mutex<Update>,
     ready: Mutex<Option<update::Ready>>,
+    installer: Mutex<update::Installer>,
     /// The user wants to know now whether there is a new version.
     look_now: AtomicBool,
     /// The window was opened, without overriding the automatic update preference.
@@ -375,6 +376,7 @@ impl App {
             stop_gg: AtomicBool::new(false),
             update: Mutex::default(),
             ready: Mutex::default(),
+            installer: Mutex::default(),
             look_now: AtomicBool::new(false),
             look_on_open: AtomicBool::new(false),
             dir,
@@ -1744,7 +1746,7 @@ impl App {
         known
     }
 
-    pub fn install_update(&self, version: Option<&str>) -> std::io::Result<()> {
+    pub fn install_update(&self, version: Option<&str>, origin: update::Origin) -> std::io::Result<()> {
         // Keep the status guard until the verified installer starts; the worker cannot
         // replace the prepared file while it is being opened. Reject an outdated dialog.
         let status = lock(&self.update);
@@ -1756,8 +1758,7 @@ impl App {
         if version.is_some_and(|v| v != ready.version) {
             return Err(std::io::Error::other("The ready version has changed. Review the new update first."));
         }
-        let window = lock(&self.ui).as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-        update::install(&self.dir, &ready, window)
+        lock(&self.installer).start(&self.dir, &ready, origin)
     }
 
     /// The version that can be installed now
@@ -2042,7 +2043,7 @@ impl App {
                     self.request_update_check();
                     Response::Ok
                 }
-                Request::InstallUpdate { version } => done(self.install_update(version.as_deref())),
+                Request::InstallUpdate { version } => done(self.install_update(version.as_deref(), update::Origin::Window)),
                 Request::GetGg => done(self.get_gg()),
                 Request::StopGg => {
                     self.stop_gg.store(true, SeqCst);
@@ -2946,7 +2947,11 @@ mod tests {
         // The worker took the queued request but is still looking.
         app.request_update_check();
         assert!(!app.look_now.load(SeqCst));
-        assert!(app.install_update(None).unwrap_err().to_string().contains("in progress"));
+        assert!(app
+            .install_update(None, update::Origin::Window)
+            .unwrap_err()
+            .to_string()
+            .contains("in progress"));
         // A new intentional request can bypass the automatic cooldown when done.
         lock(&app.update).looking = false;
         app.request_update_check();

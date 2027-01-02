@@ -1,7 +1,7 @@
 // Offline locale catalog: the native side embeds locales.json and sends it once at startup.
 // English fallbacks also keep the window usable if the backend is unavailable.
 let language = 'en';
-let catalog = { languages: [{ id: 'en', name: 'English' }, { id: 'vi', name: 'Tiếng Việt' }], messages: {} };
+let catalog = { languages: [{ id: 'en', name: 'English' }, { id: 'vi', name: 'Tiếng Việt' }, { id: 'tr', name: 'Türkçe' }], messages: {} };
 
 let beforeReload = async () => {};
 let turn = 0, pending = 0, savedLanguage = { id: language, turn: 0 };

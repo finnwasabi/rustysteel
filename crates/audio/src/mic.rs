@@ -1076,6 +1076,10 @@ struct Health {
     dry: u64,
     missed: u64,
     late: u64,
+    // Observations, not underrun counts: the shared event may already have been delayed.
+    shared_wake_intervals: u64,
+    shared_max_wake_us: u64,
+    shared_wake_ge_1_5_nominal_periods: u64,
 }
 
 impl Health {
@@ -1091,6 +1095,17 @@ impl Health {
         self.packets += 1;
         self.truncated_frames += truncated as u64;
         self.near_full_scale += mono.iter().map(|v| u32::from(v[0].abs() >= 0.999)).sum::<u32>() as u64;
+    }
+
+    fn shared_wake(&mut self, previous: &mut Option<Instant>, woke: Instant, nominal: Duration) {
+        let Some(previous) = previous.replace(woke) else { return };
+        let elapsed = woke.duration_since(previous);
+        self.shared_wake_intervals += 1;
+        self.shared_max_wake_us = self.shared_max_wake_us.max(elapsed.as_micros().min(u64::MAX as u128) as u64);
+        // One skipped wake gives roughly two periods, not exactly two (jitter).
+        if !nominal.is_zero() && elapsed >= nominal.saturating_add(nominal / 2) {
+            self.shared_wake_ge_1_5_nominal_periods += 1;
+        }
     }
 
     fn opened(&mut self, exclusive: bool, frames: usize) {
@@ -1177,12 +1192,16 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
     let mut gain = f32::from_bits(shared.gain.load(Relaxed));
     let mut before = Instant::now();
     let mut misses = Misses::new(before);
+    let mut previous_shared_wake: Option<Instant> = None;
     while !shared.reopen.load(Relaxed) {
         // SAFETY: the event stays open for the session.
         if unsafe { WaitForSingleObject(event.0, 500) } != WAIT_OBJECT_0 {
             return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
         }
         let woke = Instant::now();
+        if !wire.alone {
+            health.shared_wake(&mut previous_shared_wake, woke, period);
+        }
         if shared.fresh.load(Relaxed) {
             if let Ok(plan) = shared.plan.try_lock() {
                 shared.fresh.store(false, Relaxed);
@@ -1238,6 +1257,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             gain = f32::from_bits(shared.gain.load(Relaxed));
             before = Instant::now();
             misses = Misses::new(before);
+            previous_shared_wake = None;
             continue;
         }
         let busy = woke.elapsed();
@@ -1409,6 +1429,78 @@ mod tests {
         assert_eq!((h.packets, h.discontinuities, h.near_full_scale, h.truncated_frames), (3, 1, 2, 4));
         assert_eq!((h.dry, h.missed, h.late), (0, 0, 0));
         assert_eq!((h.opens, h.last_exclusive, h.last_frames), (2, false, 480));
+    }
+
+    #[test]
+    fn shared_wake_observations_ignore_first_wake_and_rewire() {
+        let mut h = Health::default();
+        let mut previous = None;
+        let mut now = Instant::now();
+        let nominal = Duration::from_millis(10);
+        h.shared_wake(&mut previous, now, nominal);
+        assert_eq!(h.shared_wake_intervals, 0);
+        for gap in [10_000, 14_999, 15_000, 19_980] {
+            now += Duration::from_micros(gap);
+            h.shared_wake(&mut previous, now, nominal);
+        }
+        assert_eq!(h.shared_wake_intervals, 4);
+        assert_eq!(h.shared_wake_ge_1_5_nominal_periods, 2);
+        assert_eq!(h.shared_max_wake_us, 19_980);
+        // A rewire starts measuring from a new first wake, not the old session.
+        previous = None;
+        now += Duration::from_secs(3);
+        h.shared_wake(&mut previous, now, nominal);
+        assert_eq!(h.shared_wake_intervals, 4);
+        h.shared_wake(&mut previous, now + nominal, nominal);
+        assert_eq!(h.shared_wake_intervals, 5);
+        assert_eq!(h.shared_wake_ge_1_5_nominal_periods, 2);
+        assert_eq!(h.shared_max_wake_us, 19_980);
+        assert_eq!((h.dry, h.missed, h.late), (0, 0, 0));
+    }
+
+    #[test]
+    fn shared_render_wake_gap_can_hide_from_old_health_counters() {
+        // Model a device that drains the one-period shared wire every 10 ms.
+        // Capture keeps delivering complete packets; one render wake is lost.
+        // The device plays silence before the next wake, but the software Line
+        // has enough sound when we finally service it. No endpoint is opened.
+        let mut h = Health::default();
+        let mut line = Line::default();
+        let period = Duration::from_millis(10);
+        let mut queued = 480usize;
+        let mut device_missing = 0;
+        let mut last = 0;
+        let mut previous = None;
+        let start = Instant::now();
+        h.opened(false, 480);
+        for r in 1..=200 {
+            device_missing += 480 - queued;
+            queued = 0;
+            if r == 100 {
+                continue;
+            }
+            let wake = start + period * r;
+            h.shared_wake(&mut previous, wake, period);
+            for _ in last..r {
+                h.packet(0, &[[0.2]; 480], 0);
+                line.put(&[0.2; 480]);
+                line.note_arrival(480);
+            }
+            let mut piece = [0.0; 480];
+            let old_dry = line.dry;
+            line.take(&mut piece, 480 * (r - last) as usize);
+            h.dry += u64::from(line.dry - old_dry);
+            // No exclusive wake loss inference; elapsed in the thread after
+            // this wake is only 100 us, so `late` also stays zero as in run_session.
+            queued = piece.len();
+            last = r;
+        }
+        assert_eq!(device_missing, 480);
+        assert_eq!((h.dry, h.missed, h.late, h.discontinuities), (0, 0, 0, 0));
+        assert_eq!(h.packets, 200);
+        assert_eq!(h.shared_max_wake_us, 20_000);
+        assert_eq!(h.shared_wake_intervals, 198);
+        assert_eq!(h.shared_wake_ge_1_5_nominal_periods, 1);
     }
 
     #[test]
