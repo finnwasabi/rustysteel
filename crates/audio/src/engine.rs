@@ -980,6 +980,121 @@ impl Drop for Nap {
     }
 }
 
+/// When the device runs dry. It takes a period at each pass, which sets off the wake of the thread, and its padding only falls
+/// then: it runs dry at the first pass that finds less than a period, not before. The period is how far the padding falls
+/// between two looks, because Windows may change it while the stream runs, when another program asks for a shorter one. Then
+/// the period that it tells is wrong. The smaller of the last two falls counts, in case the thread slept through a pass, unless
+/// a fall came too quickly to hold two passes.
+///
+/// A wake may come long after its pass, so it only tells that the pass was not later. `low` is never later than the last pass:
+/// passes come at least a period apart, and the last one came less than a period before the look. The wakes of the last
+/// passes, each moved on by the periods since, are not earlier than it either, but the earliest of them is late only by the
+/// shortest delay of those wakes. Until there are a few since the stream started, `low` counts.
+struct Passes {
+    level: usize,
+    falls: [usize; 2],
+    /// When the last pass came, or a little later: see above
+    last: Option<Instant>,
+    low: Option<Instant>,
+    wakes: [Instant; Self::WAKES],
+    known: usize,
+    looked: Instant,
+}
+
+impl Passes {
+    const WAKES: usize = 8;
+    /// Wakes since the start before they count
+    const FEW: usize = 3;
+    /// For periods of 479 to 481 frames
+    const MARGIN: Duration = Duration::from_micros(50);
+
+    /// `period` is what Windows tells, until the padding has fallen once.
+    fn new(period: usize, now: Instant) -> Self {
+        Self {
+            level: 0,
+            falls: [period; 2],
+            last: None,
+            low: None,
+            wakes: [now; Self::WAKES],
+            known: 0,
+            looked: now,
+        }
+    }
+
+    /// For a stream that starts with `queued` frames: nothing is known of its passes yet.
+    fn start(&mut self, queued: usize) {
+        self.level = queued;
+        (self.last, self.low, self.known) = (None, None, 0);
+    }
+
+    /// The padding at a look, at `now`. A pass since the last look came after that look, and it set off the wake, which may
+    /// have come much later.
+    fn saw(&mut self, queued: usize, woke: Instant, now: Instant) {
+        if queued < self.level {
+            let fall = self.level - queued;
+            let before = self.period();
+            // Two passes in it would take at least half of it in time.
+            let one = now.saturating_duration_since(self.looked).as_secs_f64() * 2.0 * (RATE as f64) < fall as f64;
+            self.falls = if one { [fall; 2] } else { [self.falls[1], fall] };
+            let time = |frames: usize| Duration::from_secs_f64(frames as f64 / RATE as f64);
+            // How long the passes took at least: one or more of the longest period, each as far apart as the shortest one,
+            // less a little, for a device clock that is faster than the one of the PC.
+            let most = self.falls[0].max(self.falls[1]);
+            let step = time(((fall + most / 2) / most).max(1) * before.min(self.period())).mul_f64(0.999);
+            // Unless the device ran dry: then less fell than the passes took.
+            let earliest = match now.checked_sub(time(fall) + Self::MARGIN) {
+                Some(t) if queued > 0 => t.max(self.looked),
+                _ => self.looked,
+            };
+            let latest = if woke > self.looked { woke.min(now) } else { now };
+            let low = self.low.map_or(earliest, |low| (low + step).max(earliest));
+            for w in &mut self.wakes[..self.known] {
+                *w += step;
+            }
+            self.wakes.rotate_right(1);
+            self.wakes[0] = latest;
+            self.known = (self.known + 1).min(Self::WAKES);
+            let near = if self.known < Self::FEW {
+                low
+            } else {
+                self.wakes[..self.known].iter().min().map_or(low, |w| low.max(*w))
+            };
+            (self.low, self.last) = (Some(low), Some(near.min(latest)));
+        }
+        self.level = queued;
+        self.looked = now;
+    }
+
+    /// The padding after a write
+    fn wrote(&mut self, queued: usize) {
+        self.level = queued;
+    }
+
+    fn period(&self) -> usize {
+        self.falls[0].min(self.falls[1]).max(1)
+    }
+
+    /// Frames of time, at most, until the device runs dry. Either of the last two falls may be the period.
+    fn left(&self, queued: usize, now: Instant) -> usize {
+        let after = |last: bool| {
+            self.falls
+                .map(|p| (queued / p.max(1) + last as usize) * p.max(1))
+                .into_iter()
+                .min()
+                .unwrap_or(0)
+        };
+        // A pass may come at once.
+        let Some(last) = self.last else { return after(false) };
+        let gone = (now.saturating_duration_since(last).as_secs_f64() * RATE as f64) as usize;
+        after(true).saturating_sub(gone)
+    }
+
+    /// No more waiting for a late packet: the device runs dry soon, or it has almost nothing left, whatever the time.
+    fn time_up(&self, queued: usize, now: Instant) -> bool {
+        queued <= SPARE || self.left(queued, now) <= SPARE
+    }
+}
+
 /// Real time priority for the current thread.
 pub(crate) struct Priority(pub HANDLE);
 
@@ -1107,11 +1222,16 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
     let start = |c: &IAudioClient| unsafe { c.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &format(2).Format, None) };
     let (out, ()) = started(&setup.output.id, true, start)?;
     // SAFETY: the event outlives the client's use of it, because `out` is stopped before both go.
-    let (event, speaker, size) = unsafe {
+    let (event, speaker, size, period) = unsafe {
         let event = Event::new()?;
         out.SetEventHandle(event.0)?;
-        (event, out.GetService::<IAudioRenderClient>()?, out.GetBufferSize()?)
+        let mut period = 0;
+        out.GetDevicePeriod(Some(&mut period), None)?;
+        (event, out.GetService::<IAudioRenderClient>()?, out.GetBufferSize()?, period)
     };
+    // In frames. The period is in 100 ns.
+    let period = (period as u64 * RATE as u64 / 10_000_000).max(1) as usize;
+    let mut passes = Passes::new(period, Instant::now());
     let mut lead = Lead::new(size as usize, Instant::now());
     let mut mix = vec![[0f32; 2]; size as usize];
     let mut limiter = Limiter::default();
@@ -1128,6 +1248,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
         }
     };
     begin(lead.now)?;
+    passes.start(lead.now);
     let result = (|| {
         let (mut underruns, mut cuts, mut rounds, mut last) = (0, 0, 0u32, 0f32);
         while !stop.load(Relaxed) {
@@ -1150,27 +1271,31 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
             for i in inputs.iter().filter(|i| !i.resting) {
                 i.keep_pace()?;
             }
-            // The device had nothing left to play: this thread came too late. A little more in the queue helps from now on.
-            // SAFETY: the client is running.
-            let late = rounds > LOOSE && unsafe { out.GetCurrentPadding()? } == 0;
+            let loose = rounds <= LOOSE;
             rounds = rounds.saturating_add(1);
-            lead.look(late, woke);
-            queue.store(lead.now as u32, Relaxed);
-            let free = loop {
+            let queued = loop {
                 for i in &mut inputs {
                     i.read(&shared.peaks[i.index])?;
                 }
+                let now = Instant::now();
                 // SAFETY: the client is running.
                 let queued = unsafe { out.GetCurrentPadding()? } as usize;
+                passes.saw(queued, woke, now);
                 let free = lead.now.saturating_sub(queued);
                 // A packet and our wake can land at the same moment, so a packet is sometimes just late.
-                if queued <= SPARE || !inputs.iter().any(|i| i.source.short(free)) {
-                    break free;
+                if passes.time_up(queued, now) || !inputs.iter().any(|i| i.source.short(free)) {
+                    break queued;
                 }
                 let since = Instant::now();
                 nap.until(&arrival);
                 waited += since.elapsed();
             };
+            // The device had nothing left to play: this thread came too late, or took too long once awake. A little more in the
+            // queue helps from now on.
+            let late = !loose && queued == 0;
+            lead.look(late, woke);
+            queue.store(lead.now as u32, Relaxed);
+            let free = lead.now.saturating_sub(queued);
             if free == 0 {
                 continue;
             }
@@ -1196,6 +1321,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 std::slice::from_raw_parts_mut(b as *mut [f32; 2], free).copy_from_slice(mix);
                 speaker.ReleaseBuffer(free as u32, 0)?;
             }
+            passes.wrote(queued + free);
             let sum = |f: fn(&Source) -> u32| inputs.iter().map(|i| f(&i.source)).sum::<u32>();
             let (u, c) = (sum(|s| s.underruns), sum(|s| s.cuts));
             shared.underruns.fetch_add((missed || u > underruns) as u32, Relaxed);
@@ -1223,6 +1349,7 @@ fn run(shared: &Shared, setup: &Setup, stop: &AtomicBool, missing: &Mutex<Vec<(u
                 }
                 lead.rest(Instant::now());
                 begin(lead.now)?;
+                passes.start(lead.now);
                 rounds = 0;
             }
         }
@@ -1371,6 +1498,618 @@ mod tests {
         assert_eq!(heard(&[from(0, 0.5), from(0, -0.7), from(1, 0.2)]), [0.7, 0.2]);
         assert_eq!(heard(&[from(2, 0.4), from(6, 0.6)]), [0.6, 0.4]);
         assert_eq!(heard(&[from(7, -0.3)]), [0.0, 0.3]);
+    }
+
+    /// What came out of `simulate`
+    #[derive(Debug, Default)]
+    struct Heard {
+        /// The device had less than a period: a gap for every channel
+        dry: u32,
+        underruns: u32,
+        cuts: u32,
+        /// Steepest step in what was played, against the steepest of the tone
+        jump: f32,
+        /// Frames between a frame coming in and going out, most and mean after the first seconds
+        most: f64,
+        mean: f64,
+        lead: usize,
+        naps: u64,
+        /// Rounds that knew they came too late
+        noticed: u32,
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// The device in `simulate`: it takes a period at each pass, which sets the event, and its padding only changes then.
+    struct Pass {
+        fifo: std::collections::VecDeque<([f32; 2], usize)>,
+        next: f64,
+        pass: usize,
+        period: Vec<usize>,
+        signaled: bool,
+        last: f32,
+        drift: f64,
+        steepest: f32,
+        heard: Heard,
+        sum: f64,
+        count: usize,
+        rounds: u32,
+        switch: Option<(f64, f64, Vec<usize>)>,
+    }
+
+    impl Pass {
+        fn run_to(&mut self, t: f64) {
+            while self.next <= t {
+                let now = self.next;
+                let period = match &self.switch {
+                    Some((from, until, other)) if (*from..*until).contains(&now) => other,
+                    _ => &self.period,
+                };
+                let p = period[self.pass % period.len()];
+                self.pass += 1;
+                self.next += p as f64 / RATE as f64;
+                self.signaled = true;
+                if self.fifo.len() < p && now > 1.0 && self.rounds > LOOSE {
+                    self.heard.dry += 1;
+                }
+                for i in 0..p {
+                    let (v, k) = self.fifo.pop_front().unwrap_or(([0.0; 2], usize::MAX));
+                    if now > 3.0 {
+                        self.heard.jump = self.heard.jump.max((v[0] - self.last).abs() / self.steepest);
+                        if k != usize::MAX {
+                            // `k` is the frame of the tone that it plays: how long ago was it made?
+                            let delay = (now + i as f64 / RATE as f64) * RATE as f64 * (1.0 + self.drift) - k as f64;
+                            self.heard.most = self.heard.most.max(delay);
+                            self.sum += delay;
+                            self.count += 1;
+                        }
+                    }
+                    self.last = v[0];
+                }
+            }
+        }
+    }
+
+    /// What happens in `simulate`
+    #[derive(Clone, Default)]
+    struct Case {
+        drift: f64,
+        /// Of the packets that come in, and what the device takes at each pass
+        sizes: Vec<usize>,
+        period: Vec<usize>,
+        /// Chance for a packet to be held back for up to `burst` seconds, and those after it come together with it
+        held: f64,
+        burst: f64,
+        /// Chance that the thread wakes up to `slow` seconds after the pass
+        late: f64,
+        slow: f64,
+        /// Chance that the thread, once awake, is kept from running for `stall` seconds, and seconds of work for each frame
+        /// that comes in
+        busy: f64,
+        stall: f64,
+        cost: f64,
+        /// Every ten seconds one packet comes this many seconds late
+        lag: f64,
+        /// The period that Windows tells, when it is not the real one
+        reported: Option<usize>,
+        /// From `.0` to `.1` seconds the device takes periods of `.2` instead, because another program asked for them
+        switch: Option<(f64, f64, Vec<usize>)>,
+        seconds: f64,
+    }
+
+    /// The loop of `run` in virtual time, with one channel that plays a tone.
+    fn simulate(c: &Case) -> Heard {
+        let Case {
+            drift,
+            ref sizes,
+            ref period,
+            held,
+            burst,
+            late,
+            slow,
+            busy,
+            stall,
+            cost,
+            lag,
+            reported,
+            ref switch,
+            seconds,
+        } = *c;
+        let seed = 7;
+        const HZ: f64 = 997.0;
+        let rate = RATE as f64;
+        let mut rng = Rng(seed);
+        let t0 = Instant::now();
+        let at = |t: f64| t0 + Duration::from_secs_f64(t);
+        let mut source = Source::new(&Plan::default());
+        let mut lead = Lead::new(1056, at(0.0));
+        let mut dev = Pass {
+            fifo: Default::default(),
+            next: 0.0,
+            pass: 0,
+            period: period.to_vec(),
+            signaled: false,
+            last: 0.0,
+            drift,
+            steepest: (0.5 * std::f64::consts::TAU * HZ / rate) as f32,
+            heard: Heard::default(),
+            sum: 0.0,
+            count: 0,
+            rounds: 0,
+            switch: switch.clone(),
+        };
+        // Packets: when made and when delivered, first frame, size
+        let mut packets = std::collections::VecDeque::<(f64, f64, usize, usize)>::new();
+        let (mut made, mut made_at, mut hold_until, mut last_delivery, mut size_at) = (0usize, 0.0f64, 0.0f64, 0.0f64, 0usize);
+        let (mut newest, mut t, mut index, mut naps, mut heard_late) = (0.0f64, 0.0f64, 0usize, 0u64, 0u32);
+        let mut lag_at = 10.0;
+        let mut buf = vec![[0f32; 2]; 1056];
+        let mut passes = Passes::new(reported.unwrap_or(period.iter().sum::<usize>() / period.len()), at(0.0));
+        let tone = |k: usize| (std::f64::consts::TAU * HZ * k as f64 / rate).sin() as f32 * 0.5;
+        loop {
+            let mut wake = t;
+            if !dev.signaled {
+                if dev.next >= seconds {
+                    break;
+                }
+                let p = dev.next;
+                dev.run_to(p);
+                wake = p + if rng.next() < late { rng.next() * slow } else { rng.next() * 0.0005 };
+            }
+            t = wake.max(t);
+            dev.run_to(t);
+            dev.signaled = false;
+            let woke = t;
+            if rng.next() < busy {
+                t += stall;
+            }
+            let loose = dev.rounds <= LOOSE;
+            dev.rounds = dev.rounds.saturating_add(1);
+            let queued = loop {
+                while made_at <= t + 1.0 {
+                    let n = sizes[size_at % sizes.len()];
+                    size_at += 1;
+                    made_at += n as f64 / (rate * (1.0 + drift));
+                    if rng.next() < held {
+                        hold_until = made_at + rng.next() * burst;
+                    }
+                    let mut delivery = made_at + rng.next() * 0.0003;
+                    if lag > 0.0 && made_at >= lag_at {
+                        lag_at += 10.0;
+                        delivery += lag;
+                    }
+                    let delivery = delivery.max(hold_until).max(last_delivery);
+                    last_delivery = delivery;
+                    packets.push_back((made_at, delivery, made, n));
+                    made += n;
+                }
+                while packets.front().is_some_and(|p| p.1 <= t) {
+                    let (when, _, first, n) = packets.pop_front().unwrap();
+                    let x: Vec<[f32; CHANNELS]> = (first..first + n)
+                        .map(|k| {
+                            let mut f = [0.0; CHANNELS];
+                            f[0] = tone(k);
+                            f
+                        })
+                        .collect();
+                    source.push(&x);
+                    t += n as f64 * cost;
+                    index += n;
+                    newest = when;
+                }
+                dev.run_to(t);
+                let queued = dev.fifo.len();
+                passes.saw(queued, at(woke), at(t));
+                let free = lead.now.saturating_sub(queued);
+                if passes.time_up(queued, at(t)) || !source.short(free) {
+                    break queued;
+                }
+                // The nap: until the next packet, or about a millisecond.
+                let arrival = packets.front().map_or(f64::MAX, |p| p.1);
+                t = (t + 0.001).min(arrival.max(t));
+                naps += 1;
+            };
+            let late_now = !loose && queued == 0;
+            lead.look(late_now, at(woke));
+            heard_late += late_now as u32;
+            let free = lead.now.saturating_sub(queued);
+            if free == 0 {
+                continue;
+            }
+            let out = &mut buf[..free];
+            out.fill([0.0; 2]);
+            let age = ((t - newest).max(0.0) * rate) as usize;
+            source.mix(out, age);
+            // The frame of the tone in the middle of the window, from the end of what is queued
+            let k = index.saturating_sub(source.ready() + 17);
+            for (j, v) in out.iter().enumerate() {
+                dev.fifo.push_back((*v, (k + j).saturating_sub(free)));
+            }
+            passes.wrote(dev.fifo.len());
+        }
+        let mut heard = dev.heard;
+        heard.underruns = source.underruns;
+        heard.cuts = source.cuts;
+        heard.mean = dev.sum / dev.count.max(1) as f64;
+        heard.lead = lead.now;
+        heard.naps = naps;
+        heard.noticed = heard_late;
+        heard
+    }
+
+    #[test]
+    fn a_late_packet_never_leaves_the_device_without_sound() {
+        // Over many minutes the packets come later and later against the wakes of the thread, until one is a whole period late.
+        for (sizes, held) in [(vec![480], 0.0), (vec![441], 0.0), (vec![480], 0.002), (vec![128], 0.002)] {
+            for drift in [-0.0003, 0.0003] {
+                let case = Case {
+                    drift,
+                    sizes: sizes.clone(),
+                    period: vec![480],
+                    held,
+                    burst: 0.03,
+                    seconds: 300.0,
+                    ..Case::default()
+                };
+                let h = simulate(&case);
+                assert_eq!(h.dry, 0, "packets of {sizes:?}, drift {drift}, held {held}: {h:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_that_takes_too_long_makes_the_queue_longer() {
+        // A game keeps the thread from running for 12 ms now and then, or makes the work take four times as long.
+        for (busy, cost) in [(0.0002, 0.0), (0.0, 1e-5)] {
+            for drift in [-0.0003, 0.0003] {
+                let case = Case {
+                    drift,
+                    sizes: vec![480],
+                    period: vec![480],
+                    busy,
+                    stall: 0.012,
+                    cost,
+                    seconds: 300.0,
+                    ..Case::default()
+                };
+                let h = simulate(&case);
+                assert!(h.noticed > 0 && h.lead > LEAD, "{h:?}");
+                assert!(h.dry <= 2 * h.noticed, "{h:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_packet_that_comes_a_little_late_is_waited_for() {
+        // Up to a little before the device takes its next period: a packet that comes in time costs no gap and no delay.
+        let periods = [vec![480], vec![479, 480, 481, 480, 479, 481], vec![160], vec![144], vec![128]];
+        for period in &periods {
+            for lag in [0.003, 0.005, 0.008, 0.012] {
+                let case = Case {
+                    sizes: vec![480],
+                    period: period.clone(),
+                    lag,
+                    seconds: 300.0,
+                    ..Case::default()
+                };
+                let h = simulate(&case);
+                let ms = h.mean / 48.0;
+                let what = format!("period {period:?}, {} ms late: {h:?}", lag * 1000.0);
+                // Later than that, only the late channel has a short gap, not every channel.
+                assert_eq!(h.dry, 0, "{what}");
+                if lag > 0.005 {
+                    assert!(h.underruns <= 5 && ms < 37.0, "{what}");
+                } else if period[0] >= 479 {
+                    assert!(h.underruns == 0 && ms < 31.0, "{what}");
+                } else {
+                    // With short periods a packet of 480 frames lasts several rounds, and this was so before as well.
+                    assert!(h.underruns <= 2 && ms < 26.0, "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_drifting_clock_never_runs_the_device_dry_and_keeps_gaps_and_delay_small() {
+        // Most gaps of the late channel, and most delay in ms. A slower channel slips a whole period every half minute at
+        // 300 ppm: its packet is then late for a moment.
+        let cases = [(-0.0003, 3, 32.0), (-0.0001, 1, 29.0), (0.0001, 0, 32.0), (0.0003, 0, 32.0)];
+        for period in [vec![480], vec![479, 480, 481, 480, 479, 481], vec![128]] {
+            for (drift, gaps, delay) in cases {
+                let case = Case {
+                    drift,
+                    sizes: vec![480],
+                    period: period.clone(),
+                    seconds: 120.0,
+                    ..Case::default()
+                };
+                let h = simulate(&case);
+                let what = format!("period {period:?}, drift {drift}: {h:?}");
+                assert_eq!(h.dry, 0, "{what}");
+                assert!(h.underruns <= gaps && h.mean / 48.0 < delay, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_period_other_than_the_one_windows_tells_is_found_in_the_padding() {
+        // Another program may have asked for a shorter period, or Windows tells one that is too short: what the padding shows
+        // counts, so it is as if Windows told the real one.
+        for (real, told) in [(128, 480), (144, 480), (160, 480), (480, 128), (480, 160)] {
+            for lag in [0.005, 0.008, 0.012] {
+                let case = |reported| Case {
+                    sizes: vec![480],
+                    period: vec![real],
+                    reported: Some(reported),
+                    lag,
+                    seconds: 120.0,
+                    ..Case::default()
+                };
+                let (h, right) = (simulate(&case(told)), simulate(&case(real)));
+                let what = format!("period {real}, told {told}, {} ms late: {h:?}, told right: {right:?}", lag * 1000.0);
+                assert_eq!(h.dry, 0, "{what}");
+                assert!(h.underruns == right.underruns && (h.mean - right.mean).abs() < 1.0, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_period_that_changes_while_sound_plays() {
+        // Another program asks for a shorter period from 5 to 60 s, or the period is longer for that time.
+        for (real, other) in [(480, 128), (480, 144), (480, 160), (128, 480), (160, 480)] {
+            for lag in [0.0, 0.005, 0.012] {
+                let case = Case {
+                    sizes: vec![480],
+                    period: vec![real],
+                    reported: Some(real),
+                    switch: Some((5.0, 60.0, vec![other])),
+                    lag,
+                    seconds: 120.0,
+                    ..Case::default()
+                };
+                let h = simulate(&case);
+                let what = format!("period {real}, {other} for a while, {} ms late: {h:?}", lag * 1000.0);
+                assert_eq!(h.dry, 0, "{what}");
+                let (gaps, delay) = if lag > 0.005 { (4, 36.0) } else { (2, 32.5) };
+                assert!(h.underruns <= gaps && h.mean / 48.0 < delay, "{what}");
+            }
+        }
+    }
+
+    /// `Passes` after a few seconds of passes of `period` frames, each seen at once and the queue filled to `lead` after it.
+    /// The last of them came at the returned time.
+    fn steady(period: usize, lead: usize) -> (Passes, Instant) {
+        let t0 = Instant::now();
+        let mut passes = Passes::new(480, t0);
+        passes.start(lead);
+        let mut t = t0;
+        for _ in 0..2000 {
+            t += Duration::from_secs_f64(period as f64 / RATE as f64);
+            passes.saw(lead - period, t, t);
+            passes.wrote(lead);
+        }
+        (passes, t)
+    }
+
+    #[test]
+    fn a_late_wake_is_not_taken_for_a_pass() {
+        // The cases of the review: 720 frames at 0, passes of 160 or 128 frames that are seen at once, no packet, and then a wake
+        // long after a pass. And one at 480 with more than SPARE left, and one where the thread also missed the passes before.
+        // Frames a pass, passes before the wake, how many of them were seen at once, and when the wake and the dry pass come, in ms
+        let cases = [
+            (160, 4, 3, 15.833, 16.667),
+            (128, 5, 4, 15.6, 16.0),
+            (480, 1, 0, 14.0, 20.0),
+            (160, 4, 0, 15.833, 16.667),
+        ];
+        for (period, count, seen, woke, dry) in cases {
+            let (mut passes, t0) = steady(period, 720);
+            let ms = |t: f64| t0 + Duration::from_secs_f64(t / 1000.0);
+            let pass = period as f64 / 48.0;
+            for k in 1..=seen {
+                passes.saw(720 - k * period, ms(k as f64 * pass), ms(k as f64 * pass));
+            }
+            let (left, last) = (720 - count * period, count as f64 * pass);
+            assert!(last < woke && woke < dry && dry - last < pass + 0.01);
+            // Naps of up to a millisecond, until the packet comes: it never does.
+            let mut now = woke;
+            passes.saw(left, ms(woke), ms(now));
+            while !passes.time_up(left, ms(now)) {
+                assert!(now + 1.0 < dry, "period {period}: waits at {now} ms, runs dry at {dry} ms");
+                now += 0.25;
+                passes.saw(left, ms(woke), ms(now));
+            }
+        }
+        // But a wake on time waits about as long as before: at 480, 8 ms for 240 frames.
+        let (mut passes, t0) = steady(480, 720);
+        let ms = |t: f64| t0 + Duration::from_secs_f64(t / 1000.0);
+        passes.saw(240, ms(10.0), ms(10.0));
+        assert!(!passes.time_up(240, ms(17.8)) && passes.time_up(240, ms(18.1)));
+    }
+
+    #[test]
+    fn a_wait_never_lasts_past_the_pass_that_runs_the_device_dry() {
+        // `Passes` alone, with periods that Windows tells wrong, that change, or that go from 479 to 481, a clock a little
+        // off, wakes that come late, even through passes, looks at other times, restarts, and a source that is often short.
+        let nap = 0.001;
+        let spare = SPARE as f64 / RATE as f64;
+        let (mut naps, mut stops, mut early, mut unseen) = (0u32, 0u32, 0u32, 0u32);
+        for seed in 1..=300u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut pick = |v: &[usize]| v[(rng.next() * v.len() as f64) as usize % v.len()];
+            let kinds: [&[usize]; 5] = [&[480], &[479, 480, 481, 480], &[128], &[144], &[160]];
+            let base = kinds[pick(&[0, 1, 2, 3, 4])];
+            let other = kinds[pick(&[0, 1, 2, 3, 4])];
+            let (lead, told) = (pick(&[720, 900, 1056]), pick(&[128, 160, 480]));
+            let drift = (rng.next() - 0.5) * 0.0006;
+            let (from, until) = (rng.next() * 5.0, rng.next() * 5.0 + 2.0);
+            let t0 = Instant::now();
+            let at = |t: f64| t0 + Duration::from_secs_f64(t);
+            let size = |t: f64, k: usize| {
+                let p = if (from..until).contains(&t) { other } else { base };
+                p[k % p.len()]
+            };
+            let step = |p: usize| p as f64 / RATE as f64 * (1.0 + drift);
+            // The device: when its next pass comes, which pass that is, what is queued, and what the last pass took
+            let mut dev = (rng.next() * 0.01, 0usize, lead, 0usize);
+            let run_to = |t: f64, dev: &mut (f64, usize, usize, usize)| {
+                while dev.0 <= t {
+                    let p = size(dev.0, dev.1);
+                    *dev = (dev.0 + step(p), dev.1 + 1, dev.2.saturating_sub(p), p);
+                }
+            };
+            // When the device runs dry, if nothing more is written, and whether a period longer than the one before comes
+            // first: nobody can see that coming.
+            let dry = |&(next, k, queued, last): &(f64, usize, usize, usize)| {
+                let (mut n, mut k, mut q, mut before, mut longer) = (next, k, queued, last, false);
+                loop {
+                    let p = size(n, k);
+                    longer |= before > 0 && p > before;
+                    if q < p {
+                        return (n, longer);
+                    }
+                    (q, n, k, before) = (q - p, n + step(p), k + 1, p);
+                }
+            };
+            let mut passes = Passes::new(told, at(0.0));
+            passes.start(lead);
+            let mut streak = 0;
+            let mut late = |rng: &mut Rng| {
+                if streak == 0 && rng.next() < 0.05 {
+                    streak = 1 + (rng.next() * 4.0) as usize;
+                }
+                if streak > 0 {
+                    streak -= 1;
+                    rng.next() * 0.003
+                } else {
+                    rng.next() * 0.0002
+                }
+            };
+            let mut t = 0.0;
+            while t < 5.0 {
+                if rng.next() < 0.002 {
+                    // A rest: the stream starts anew, at another time in the passes.
+                    t += 0.05 + rng.next() * 0.3;
+                    dev = (t + rng.next() * 0.01, dev.1, lead, 0);
+                    passes.start(lead);
+                }
+                let woke = dev.0 + late(&mut rng);
+                t = woke + if rng.next() < 0.05 { rng.next() * 0.002 } else { 0.0 };
+                run_to(t, &mut dev);
+                passes.saw(dev.2, at(woke), at(t));
+                let mut short = rng.next() < 0.5;
+                while short && !passes.time_up(dev.2, at(t)) {
+                    naps += 1;
+                    let (end, longer) = dry(&dev);
+                    assert!(t + nap < end || longer, "seed {seed}: waits at {t:.5} s, runs dry at {end:.5} s");
+                    unseen += (t + nap >= end) as u32;
+                    short = rng.next() > 0.1;
+                    // Until the event, or a nap: the thread may come late from either.
+                    let pass = dev.0 + late(&mut rng);
+                    t = pass.min(t + (0.5 + rng.next() * 0.5) * nap).max(t);
+                    run_to(t, &mut dev);
+                    passes.saw(dev.2, at(woke), at(t));
+                }
+                if short {
+                    stops += 1;
+                    early += (dry(&dev).0 - t > spare + 2.0 * nap) as u32;
+                }
+                dev.2 = dev.2.max(lead);
+                passes.wrote(dev.2);
+            }
+        }
+        println!("{naps} naps, {stops} stops, {early} of them early, {unseen} naps into a longer period");
+        assert!(naps > 100_000 && stops > 10_000, "{naps} naps, {stops} stops");
+        assert!(early * 5 < stops, "{early} of {stops} stops early");
+    }
+
+    #[test]
+    fn a_late_wake_and_a_late_packet_together() {
+        // The thread wakes up late, up to nearly the pass that would run the device dry, and one packet every ten seconds is
+        // late as well: the chance of a late wake, how late at most, and how late the packet is.
+        let cases = [
+            (128, 0.5, 0.0125, 0.012),
+            (128, 0.2, 0.013, 0.008),
+            (160, 0.3, 0.012, 0.012),
+            (160, 0.02, 0.012, 0.008),
+            (480, 0.3, 0.009, 0.012),
+            (480, 0.3, 0.0095, 0.012),
+        ];
+        for (period, late, slow, lag) in cases {
+            let case = Case {
+                sizes: vec![480],
+                period: vec![period],
+                late,
+                slow,
+                lag,
+                seconds: 300.0,
+                ..Case::default()
+            };
+            let h = simulate(&case);
+            assert_eq!(
+                h.dry,
+                0,
+                "period {period}, late wakes {late} up to {slow} s, {} ms late: {h:?}",
+                lag * 1000.0
+            );
+        }
+    }
+
+    /// Prints what happens with every kind of packet and period that devices have.
+    #[test]
+    #[ignore = "minutes"]
+    fn clocks_packets_and_bursts_of_a_wireless_headset() {
+        let base = Case {
+            sizes: vec![480],
+            period: vec![480],
+            seconds: 600.0,
+            ..Case::default()
+        };
+        let src = vec![479, 480, 481, 480, 479, 481];
+        let with = |name: &'static str, f: &dyn Fn(&mut Case)| {
+            let mut c = base.clone();
+            f(&mut c);
+            (name, c)
+        };
+        // Seconds of work for each frame that comes in: four channels with everything on take about 1.2 ms for 10 ms.
+        let work = 2.5e-6;
+        let cases = [
+            with("480", &|_| ()),
+            with("128", &|c| c.sizes = vec![128]),
+            with("144", &|c| c.sizes = vec![144]),
+            with("160", &|c| c.sizes = vec![160]),
+            with("441", &|c| c.sizes = vec![441]),
+            with("480 src out", &|c| c.period = src.clone()),
+            with("1056", &|c| c.sizes = vec![1056]),
+            with("mixed", &|c| c.sizes = vec![128, 480, 144, 1056, 160, 441]),
+            with("480 bursts", &|c| (c.held, c.burst) = (0.002, 0.03)),
+            with("128 bursts", &|c| (c.sizes, c.held, c.burst) = (vec![128], 0.002, 0.03)),
+            with("480 late thread", &|c| (c.late, c.slow) = (0.002, 0.009)),
+            with("480 on 128", &|c| c.period = vec![128]),
+            with("480 on 144", &|c| c.period = vec![144]),
+            with("160 on 160", &|c| (c.sizes, c.period) = (vec![160], vec![160])),
+            with("1056 on 128", &|c| (c.sizes, c.period) = (vec![1056], vec![128])),
+            with("work 1x", &|c| c.cost = work),
+            with("work 2x", &|c| c.cost = 2.0 * work),
+            with("work 4x", &|c| c.cost = 4.0 * work),
+            with("work 4x 128", &|c| (c.cost, c.period) = (4.0 * work, vec![128])),
+            with("stall 12 ms", &|c| (c.busy, c.stall) = (0.0002, 0.012)),
+            with("stall 12 ms 4x", &|c| (c.busy, c.stall, c.cost) = (0.0002, 0.012, 4.0 * work)),
+        ];
+        for (name, case) in &cases {
+            for drift in [-0.0003, 0.0, 0.0003] {
+                let h = simulate(&Case { drift, ..case.clone() });
+                println!("{name:>16} {drift:+.4}: {h:?}");
+            }
+        }
     }
 
     fn devices() -> Vec<Device> {

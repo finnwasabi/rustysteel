@@ -191,7 +191,7 @@ impl Source {
     }
 
     /// Frames that can still be read.
-    fn ready(&self) -> usize {
+    pub(crate) fn ready(&self) -> usize {
         (self.queue.len() - self.at).saturating_sub(TAPS)
     }
 

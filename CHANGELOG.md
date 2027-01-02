@@ -7,6 +7,10 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 ### Added
 - The window, tray menu and notifications are available in Turkish. Choose it on the first start or under Settings > General.
 
+### Fixed
+- A sound packet that comes late no longer makes every channel drop out.
+- After a gap caused by heavy load, the sound gets a longer queue instead of breaking again and again.
+
 ## [0.13.21] - 2027-01-02
 
 ### Fixed
