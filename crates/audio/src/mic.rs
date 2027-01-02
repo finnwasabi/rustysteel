@@ -16,7 +16,10 @@ use rustysteel_dsp::{
 };
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU32, AtomicUsize,
+            Ordering::{Relaxed, Release, SeqCst},
+        },
         Arc, Mutex,
     },
     thread::JoinHandle,
@@ -129,6 +132,15 @@ impl Tape {
     }
 }
 
+fn running(take: usize) -> bool {
+    take & 1 != 0
+}
+
+/// Which recording `take` is. It stays the same when the recording stops.
+fn which(take: usize) -> usize {
+    take >> 1
+}
+
 fn next_play_token(current: &AtomicUsize) -> usize {
     let mut old = current.load(Relaxed);
     loop {
@@ -165,7 +177,11 @@ struct Shared {
     rewire: AtomicBool,
     /// Place in `PIECES`
     pace: AtomicUsize,
-    recording: AtomicBool,
+    /// The test recording: odd while it runs. Each start moves it on to a new odd number under the lock of `tape`, a stop
+    /// makes it even. So one look tells which recording it is and whether it runs.
+    take: AtomicUsize,
+    /// Frames for the tape that the effects worker still has. They come within a few milliseconds.
+    owed: AtomicUsize,
     /// Odd while playing. The generation prevents an old playback from stopping a newer one.
     play_token: AtomicUsize,
     /// The test recording. Only ever in memory.
@@ -181,6 +197,68 @@ struct Shared {
     peak: AtomicU32,
     /// Sounds of the soundboard for whoever listens to the microphone
     board: Queue,
+}
+
+impl Shared {
+    /// Begins a new test recording of up to `frames`.
+    fn record(&self, one_input: bool, frames: usize) {
+        self.stop_test();
+        self.play_token.fetch_and(!1, Relaxed);
+        let mut tape = lock(&self.tape);
+        *tape = Tape {
+            samples: Vec::with_capacity(frames),
+            one_input,
+            ..Tape::default()
+        };
+        self.taped.store(0, Relaxed);
+        self.cut_off.store(0, Relaxed);
+        // Under the lock, so that late sound of the last recording cannot come onto this tape. In one step, so that a stop
+        // from another thread comes either before or after it.
+        let mut take = self.take.load(Relaxed);
+        while let Err(now) = self.take.compare_exchange_weak(take, (take | 1) + 2, Relaxed, Relaxed) {
+            take = now;
+        }
+    }
+
+    /// Stops the test recording. True when one ran. Sound that the audio thread took for it before is in `owed` by now,
+    /// see `Effects::feed`.
+    fn stop_test(&self) -> bool {
+        running(self.take.fetch_and(!1, SeqCst))
+    }
+
+    fn recording(&self) -> bool {
+        running(self.take.load(Relaxed))
+    }
+
+    /// After a stop: waits until the tape has all that the audio thread took for it, but not long. Not for the audio thread.
+    fn settle(&self) {
+        let until = Instant::now() + Duration::from_millis(250);
+        while self.owed.load(SeqCst) > 0 {
+            if Instant::now() >= until {
+                // What is still out there must not come onto a tape that is read now. A new number makes it old sound.
+                let _tape = lock(&self.tape);
+                let take = self.take.load(Relaxed);
+                if !running(take) {
+                    _ = self.take.compare_exchange(take, take + 2, Relaxed, Relaxed);
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The tape for Play, after a stop
+    fn played(&self) -> Vec<f32> {
+        self.settle();
+        lock(&self.tape).samples.clone()
+    }
+
+    /// Stops the tuning recording and takes its tape.
+    fn tuned(&self) -> Tape {
+        self.stop_test();
+        self.settle();
+        std::mem::take(&mut *lock(&self.tape))
+    }
 }
 
 /// Runs until dropped.
@@ -261,7 +339,7 @@ impl Mic {
     /// Starts or stops the test recording, or plays it.
     pub fn test(&self, what: Test) {
         let s = &self.shared;
-        s.recording.store(false, Relaxed);
+        s.stop_test();
         s.play_token.fetch_and(!1, Relaxed);
         match what {
             Test::Idle => {}
@@ -269,7 +347,7 @@ impl Mic {
                 self.record_test(false);
             }
             Test::Playing => {
-                self.play_sample(lock(&s.tape).samples.clone());
+                self.play_sample(s.played());
             }
         }
     }
@@ -280,18 +358,7 @@ impl Mic {
     }
 
     fn record_test(&self, one_input: bool) {
-        let s = &self.shared;
-        s.recording.store(false, Relaxed);
-        s.play_token.fetch_and(!1, Relaxed);
-        let mut tape = lock(&s.tape);
-        *tape = Tape {
-            samples: Vec::with_capacity(TAPE * RATE as usize),
-            one_input,
-            ..Tape::default()
-        };
-        s.taped.store(0, Relaxed);
-        s.cut_off.store(0, Relaxed);
-        s.recording.store(true, Relaxed);
+        self.shared.record(one_input, TAPE * RATE as usize);
         self.wake();
     }
 
@@ -314,7 +381,7 @@ impl Mic {
 
     /// Hand the tuning recording over to the review. It is never written to disk.
     pub fn take_tuning_tape(&self) -> std::io::Result<(String, Vec<f32>)> {
-        let tape = std::mem::take(&mut *lock(&self.shared.tape));
+        let tape = self.shared.tuned();
         self.shared.taped.store(0, Relaxed);
         if tape.changed {
             return Err(std::io::Error::other("The microphone changed during tuning. Please tune again."));
@@ -339,7 +406,7 @@ impl Mic {
             input: lock(&s.input).clone(),
             problem: lock(&s.problem).clone(),
             echo_reference_failed: s.echo_reference_failed.load(Relaxed),
-            test: match (s.recording.load(Relaxed), s.play_token.load(Relaxed) & 1 != 0) {
+            test: match (s.recording(), s.play_token.load(Relaxed) & 1 != 0) {
                 (true, _) => Test::Recording,
                 (_, true) => Test::Playing,
                 _ => Test::Idle,
@@ -389,7 +456,7 @@ impl Setup {
         let ends = |all: &[Device]| all.iter().find(|d| d.part() == Some(PART)).cloned();
         let me = std::process::id();
         let listen = shared.listen.load(Relaxed);
-        let used = listen || shared.recording.load(Relaxed) || shared.beside.load(Relaxed);
+        let used = listen || shared.recording() || shared.beside.load(Relaxed);
         let programs = match known {
             Some(k) => k,
             None => {
@@ -541,7 +608,7 @@ fn supervise(shared: &Arc<Shared>) {
             }
         }
         // A test cannot go on, and must not start by itself later. The reason stays for a while, or nobody would see it.
-        if problem.is_some() && shared.recording.swap(false, Relaxed) {
+        if problem.is_some() && shared.stop_test() {
             shown = Instant::now() + Duration::from_secs(5);
         }
         if problem != said && (problem.is_some() || session.is_some() || Instant::now() >= shown) {
@@ -570,6 +637,14 @@ fn supervise(shared: &Arc<Shared>) {
         shared.reopen.store(true, Relaxed);
         let _ = t.join();
     }
+}
+
+#[path = "mic_effects.rs"]
+mod effects;
+use effects::Effects;
+
+fn offload(plan: &Plan) -> bool {
+    plan.settings.clean.is_some()
 }
 
 /// The real microphone.
@@ -634,7 +709,7 @@ impl Capture {
     }
 
     /// Gives every packet that has arrived to `chain`, and what comes out of that to `out`.
-    fn read(&mut self, chain: &mut Chain, health: &mut Health, out: &mut Out<'_>) -> Result<()> {
+    fn read(&mut self, chain: &mut Effects, health: &mut Health, out: &mut Out<'_>) -> Result<()> {
         // SAFETY: the packet has `frames` frames in the format from `new`, and is not used after its release.
         unsafe {
             while self.packets.GetNextPacketSize()? > 0 {
@@ -662,10 +737,10 @@ impl Capture {
                     flags & windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
                     truncated > 0,
                 );
-                out.packet(chain, &self.mono);
+                chain.feed(&mut self.mono, health, out)?;
             }
         }
-        Ok(())
+        chain.feed(&mut [], health, out)
     }
 }
 
@@ -830,10 +905,13 @@ struct Out<'a> {
 impl Out<'_> {
     /// Takes one packet of the microphone through `chain`. The effects and the soundboard hand it on in pieces, but the
     /// queues have to last until the next whole packet.
-    fn packet(&mut self, chain: &mut Chain, mono: &[[f32; 1]]) {
+    fn packet(&mut self, chain: &mut Chain, mono: &[[f32; 1]], take: Option<usize>) {
         let before = self.new;
-        chain.process(mono, |x| self.put(x.as_flattened()));
-        let frames = self.new - before;
+        chain.process(mono, |x| self.put(x.as_flattened(), take));
+        self.note_arrival(self.new - before);
+    }
+
+    fn note_arrival(&mut self, frames: usize) {
         self.line.note_arrival(frames);
         if let Some((_, line)) = &mut self.monitor {
             line.note_arrival(frames);
@@ -841,8 +919,25 @@ impl Out<'_> {
     }
 
     /// Takes the voice, and adds the soundboard to it. The recording is of the voice alone.
-    fn put(&mut self, x: &[f32]) {
-        self.tape(x);
+    fn put(&mut self, x: &[f32], take: Option<usize>) {
+        self.tape(x, take);
+        self.voice(x);
+    }
+
+    /// Sound that the effects worker made from several packets at once. The queues wait as if it had come one packet at a
+    /// time, `most` being the most that one packet made. Only `taped`, what came from sound captured while recording
+    /// `take` ran, goes on its tape, also when it has stopped since.
+    fn batch(&mut self, x: &[f32], most: usize, take: usize, taped: std::ops::Range<usize>) {
+        if let Some(new) = x.get(taped).filter(|new| !new.is_empty()) {
+            self.tape(new, Some(take));
+        }
+        for x in x.chunks(most.max(1)) {
+            self.voice(x);
+        }
+        self.note_arrival(most);
+    }
+
+    fn voice(&mut self, x: &[f32]) {
         if !self.shared.board.busy() {
             return self.pass(x);
         }
@@ -866,15 +961,21 @@ impl Out<'_> {
         }
     }
 
-    fn tape(&self, x: &[f32]) {
-        if self.shared.recording.load(Relaxed) {
-            // Only starting a new recording holds this lock, and that throws the old sound away anyway.
-            if let Ok(mut tape) = self.shared.tape.try_lock() {
-                let done = tape.append(self.input, x);
-                self.shared.taped.store(tape.samples.len(), Relaxed);
-                if done {
-                    self.shared.recording.store(false, Relaxed);
-                }
+    /// Sound of recording `take` came in while it ran, so it counts even when the recording has stopped since. `None` is
+    /// sound for no recording.
+    fn tape(&self, x: &[f32], take: Option<usize>) {
+        let Some(take) = take else { return };
+        // Only starting a new recording holds this lock, and that throws the old sound away anyway. The others wait for
+        // `owed` first.
+        if let Ok(mut tape) = self.shared.tape.try_lock() {
+            // A new recording begins only under this lock.
+            if which(self.shared.take.load(Relaxed)) != take {
+                return;
+            }
+            let done = tape.append(self.input, x);
+            self.shared.taped.store(tape.samples.len(), Relaxed);
+            if done {
+                self.shared.take.fetch_and(!1, Relaxed);
             }
         }
     }
@@ -1026,6 +1127,8 @@ fn echo_reference(shared: &Shared, result: Result<()>) {
 fn run(shared: &Shared, setup: &Setup) -> Result<()> {
     let mut health = Health::default();
     let result = run_session(shared, setup, &mut health);
+    // What the worker had went with the session.
+    shared.owed.store(0, Release);
     log!("microphone session: {health:?}");
     result
 }
@@ -1041,7 +1144,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
     shared.fresh.store(false, Relaxed);
     let plan = lock(&shared.plan).clone();
     let Some(plan) = plan else { return Ok(()) };
-    let mut chain = Chain::new(&plan);
+    let mut chain = Effects::new(&plan);
     let mut capture = Capture::new(&setup.input.id, setup.echo.as_deref(), setup.raw)?;
     if let Some(output) = &setup.echo {
         // SAFETY: the capture client is initialised and the string lives through the call.
@@ -1062,6 +1165,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
         mut size,
     } = Wire::open(shared, setup, &event)?;
     health.opened(wire.alone, size);
+    chain.opened(period);
     let monitor = match &setup.monitor {
         Some(id) => {
             let p = Player::new(id, 0, true)?;
@@ -1107,7 +1211,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             }
         }
         out.new = 0;
-        capture.cut_off = shared.recording.load(Relaxed).then_some(0);
+        capture.cut_off = shared.recording().then_some(0);
         // The shared wire queues only one period. Its event may already be late:
         // waiting from the wake time can miss the next drain even when Line is full.
         // Drain all available input now and count this batch as just in time.
@@ -1146,6 +1250,7 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             unsafe { ResetEvent(event.0)? };
             Wire { player: wire, period, size } = Wire::open(shared, setup, &event)?;
             health.opened(wire.alone, size);
+            chain.opened(period);
             wire.start()?;
             piece.resize(size.max(LEAD), 0.0);
             // The shared mixer does not keep it up to date.
@@ -1155,7 +1260,8 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             previous_shared_wake = None;
             continue;
         }
-        if woke.elapsed() + Duration::from_micros(300) > period {
+        let busy = woke.elapsed();
+        if busy + Duration::from_micros(300) > period {
             shared.late.fetch_add(1, Relaxed);
             health.late += 1;
         }
@@ -1164,6 +1270,8 @@ fn run_session(shared: &Shared, setup: &Setup, health: &mut Health) -> Result<()
             line.take(&mut piece[..free], 0);
             p.write(&piece[..free])?;
         }
+        // After both writes, as it may start the worker
+        chain.wrote(busy, period);
     }
     // SAFETY: stopping is allowed in any state.
     unsafe {
@@ -1428,7 +1536,7 @@ mod tests {
         }
     }
 
-    fn voice_plan(steady: f32) -> Plan {
+    pub(super) fn voice_plan(steady: f32) -> Plan {
         use rustysteel_dsp::{
             eq::{Band, Kind, SECTIONS},
             polish,
@@ -1473,9 +1581,9 @@ mod tests {
             while made + 480 <= now {
                 let mono: [[f32; 1]; 480] = std::array::from_fn(|i| [((made + i) as f32 * 0.13).sin() * 0.3]);
                 if whole {
-                    out.packet(&mut chain, &mono);
+                    out.packet(&mut chain, &mono, None);
                 } else {
-                    chain.process(&mono, |x| out.put(x.as_flattened()));
+                    chain.process(&mono, |x| out.put(x.as_flattened(), None));
                 }
                 made += mono.len();
             }
@@ -1517,8 +1625,8 @@ mod tests {
             after.new = 0;
             while made + 480 <= round * x.len() {
                 let mono: [[f32; 1]; 480] = std::array::from_fn(|i| [((made + i) as f32 * 0.13).sin() * 0.3]);
-                a.process(&mono, |v| before.put(v.as_flattened()));
-                after.packet(&mut b, &mono);
+                a.process(&mono, |v| before.put(v.as_flattened(), None));
+                after.packet(&mut b, &mono, None);
                 made += mono.len();
             }
             before.line.take(&mut x, before.new);

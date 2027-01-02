@@ -4,6 +4,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 
 ## [Unreleased]
 
+### Fixed
+- AI noise cancelling moves off the microphone output while it makes the output late, and back when it fits again, or for good when the output uses 3 ms pieces, so that slow moments of it are less likely to break the sound.
+
 ## [0.13.22] - 2027-01-02
 
 ### Added
