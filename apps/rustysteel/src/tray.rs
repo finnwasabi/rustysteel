@@ -3,6 +3,7 @@ use crate::{
     app::App,
     chime,
     overlay::{self, Note},
+    update,
 };
 use rustysteel_common::{
     config::{Config, General},
@@ -656,7 +657,7 @@ fn menu(hwnd: HWND, app: &Arc<App>) {
             // Away from the message loop: the whole file is read once more.
             let app = app.clone();
             named("install", move || {
-                if let Err(e) = app.install_update(offered.as_deref()) {
+                if let Err(e) = app.install_update(offered.as_deref(), update::Origin::Tray) {
                     log!("update: {e}");
                 }
             });

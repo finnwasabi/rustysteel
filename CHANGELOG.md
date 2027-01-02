@@ -8,8 +8,12 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a new mino
 - The window, tray menu and notifications are available in Turkish. Choose it on the first start or under Settings > General.
 
 ### Fixed
-- A sound packet that comes late no longer makes every channel drop out.
+- Reduce the risk that a late sound packet makes every channel drop out.
 - After a gap caused by heavy load, the sound gets a longer queue instead of breaking again and again.
+- Updates started from the window reopen it after restarting; tray updates remain in the tray and keep their usual notification. While the installer is running, another update cannot overwrite the original restart choice. The fix applies to updates started after installing this version.
+
+### Changed
+- The existing microphone health log now records shared-mode render wake intervals, their longest duration and the number at least 1.5 times the nominal period. These are diagnostic observations, not underrun counts or a fix for virtual microphone glitches. Audio processing and scheduling are unchanged by the diagnostics.
 
 ## [0.13.21] - 2027-01-02
 
