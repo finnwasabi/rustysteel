@@ -14,10 +14,12 @@ const MARGIN: Duration = Duration::from_micros(300);
 /// only after three misses within 20 s.
 const APART: u64 = RATE as u64 / 2;
 const WITHIN: u64 = 20 * RATE as u64;
-/// Handed over blocks come back to the output thread after this much sound in which nine in ten of the wake-ups would
-/// have had half of their period to spare with the blocks there. When two signs hand them over again within `WITHIN` of
-/// sound after that, the next test is twice as long. So a wrong decision either way costs a few seconds, and blocks that
-/// are really too slow spend less and less time on the output thread.
+/// Handed over blocks come back to the output thread after this much sound in which 99 in 100 of the wake-ups would
+/// have had half of their period to spare with the blocks there. At the measured speed nearly all do, but with blocks
+/// twice as slow about 2 in 100 take more than half of 10 ms, so nine in ten would let them come back too often. When
+/// two signs hand them over again within `WITHIN` of sound after that, the next test is twice as long. So a wrong
+/// decision either way costs a few seconds, and blocks that are really too slow spend less and less time on the output
+/// thread.
 const BACK: u64 = 2 * RATE as u64;
 
 /// Sizes of the packets in a batch, so that the worker takes them through the chain one by one, as the audio thread would.
@@ -372,7 +374,7 @@ impl Effects {
             self.tight += frames as u64;
         }
         if self.calm >= self.wait {
-            if self.tight * 10 <= self.calm {
+            if self.tight * 100 <= self.calm {
                 self.come_back();
             }
             (self.calm, self.tight) = (0, 0);
@@ -1293,7 +1295,7 @@ mod tests {
         fx.wrote(us(100.0), fx.period);
     }
 
-    /// The blocks come back after two seconds of sound in which nine in ten wake-ups would have had half of their period
+    /// The blocks come back after two seconds of sound in which 99 in 100 wake-ups would have had half of their period
     /// to spare on the output thread. When they have to go to the worker again soon after, the next test is twice as long.
     /// At 3 ms they stay.
     #[test]
@@ -1319,12 +1321,12 @@ mod tests {
         fx.wake.count(Duration::ZERO, 480);
         fx.wrote(us(100.0), period);
         assert_eq!(fx.calm, 0);
-        // Two seconds with 21 wake-ups in 200 without half of the period to spare are not enough, with 20 they are.
+        // Two seconds with 3 wake-ups in 200 without half of the period to spare are not enough, with 2 they are.
         for k in 0..400 {
             match k % 200 {
-                0..5 => kept(&mut fx, 9800.0, 1),
-                5..20 => kept(&mut fx, 5000.0, 1),
-                20 if k < 200 => kept(&mut fx, 5000.0, 1),
+                0 => kept(&mut fx, 9800.0, 1),
+                1 => kept(&mut fx, 5000.0, 1),
+                2 if k < 200 => kept(&mut fx, 5000.0, 1),
                 _ => kept(&mut fx, 1236.0, 1),
             }
             assert_eq!(fx.offload, k < 399, "wake-up {k}");
@@ -1524,16 +1526,8 @@ mod tests {
                 } else if load >= 2.0 {
                     // Slow blocks: mostly with the worker, from the second sign of them on
                     // Half a second of sound between the two signs, and the tests of the way back, cost some at twice
-                    // the load in these short runs: at most three quarters of the gaps of main. In runs of 60 s it is a
-                    // quarter to a third.
-                    assert!(
-                        if load < 4.0 {
-                            policy.0 * 4 <= inline.0 * 3
-                        } else {
-                            policy.0 * 4 < inline.0
-                        },
-                        "pace {pace}, load {load}"
-                    );
+                    // the load in these short runs.
+                    assert!(policy.0 * if load < 4.0 { 2 } else { 4 } < inline.0, "pace {pace}, load {load}");
                     assert!(load < 4.0 || policy.4 as u64 == seeds, "pace {pace}");
                 }
             }
