@@ -161,6 +161,7 @@ mod tests {
         assert_eq!(preferred(["en-GB", "vi-VN"]), "en");
         assert_eq!(preferred(["vix", "fr-FR"]), "en");
         assert_eq!(preferred(["VI-vn"]), "vi");
+        assert_eq!(preferred(["tr-TR", "en-US"]), "tr");
         assert_eq!(resolve("", false, "vi"), "vi");
         assert_eq!(resolve("", true, "vi"), "en");
         assert_eq!(resolve("en", false, "vi"), "en");
@@ -184,6 +185,8 @@ mod tests {
         assert_eq!(decoded.render(&general), "Alt+S is taken");
         general.language = "vi".into();
         assert_eq!(decoded.render(&general), "Alt+S đã được dùng");
+        general.language = "tr".into();
+        assert_eq!(decoded.render(&general), "Alt+S kullanımda");
     }
     #[test]
     fn language_is_backwards_compatible_and_persisted() {

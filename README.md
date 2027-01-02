@@ -170,7 +170,7 @@ Separate synthetic microphone tests reduced the transient from an intentionally 
 
 1. Get `RustySteel-...-setup.exe` from the [releases](https://github.com/finnwasabi/rustysteel/releases/latest) and run it. It needs no administrator.
 2. Windows may show a SmartScreen warning because the setup is not Authenticode-signed. Verify the official release file first using [SECURITY.md](SECURITY.md). If Defender or another antivirus reports a detection, do not disable protection; please report the detection name and which release you used.
-3. Open RustySteel. On first launch, choose English or Vietnamese (the Windows display language is preselected when supported); you can change it later in **Settings > General**. Follow the setup window. It sees which case your PC is:
+3. Open RustySteel. On first launch, choose English, Vietnamese or Turkish (the Windows display language is preselected when supported); you can change it later in **Settings > General**. Follow the setup window. It sees which case your PC is:
 
 | Your PC | What RustySteel does |
 |---|---|
@@ -235,7 +235,7 @@ Clips are in `Videos\RustySteel`, which you can change in Settings. Settings and
 <details>
 <summary><b>What is missing?</b></summary>
 
-There is no Streamer mode, no control of lights or SteelSeries hardware, and no HDR recording. The window supports English and Vietnamese; choose your language on the first start or under Settings → General. The installer and technical diagnostics remain in English.
+There is no Streamer mode, no control of lights or SteelSeries hardware, and no HDR recording. The window supports English, Vietnamese and Turkish; choose your language on the first start or under Settings → General. The installer and technical diagnostics remain in English.
 </details>
 
 ## Contribute

@@ -226,7 +226,7 @@ test('Vietnamese first-run Welcome preselects the detected language and saves it
       assert.equal(children[0].textContent, 'Chào mừng bạn đến với RustySteel');
       if (steps === 1) {
         const lang = T.segments.findLast(s => s.label === 'Ngôn ngữ');
-        assert.deepEqual(lang.options, [['en', 'English'], ['vi', 'Tiếng Việt']]);
+        assert.deepEqual(lang.options, [['en', 'English'], ['vi', 'Tiếng Việt'], ['tr', 'Türkçe']]);
         assert.equal(lang.value, 'vi');
         T.buttons.findLast(b => b.textContent === 'Tiếp tục').onclick();
       } else {

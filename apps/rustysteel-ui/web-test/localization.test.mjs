@@ -13,7 +13,7 @@ const { chooseLanguage, currentLanguage, count, t, saveLanguage, setReloadGuard,
 const placeholders = s => [...new Set([...s.matchAll(/\{([a-zA-Z_][\w]*)\}/g)].map(m => m[1]))].sort();
 
 test('every supported language has every catalog key, equivalent placeholders and intact Unicode', async () => {
-  assert.deepEqual(catalog.languages.map(l => l.id), ['en','vi']);
+  assert.deepEqual(catalog.languages.map(l => l.id), ['en','vi','tr']);
   const baseline = Object.keys(catalog.messages.en).sort();
   assert.ok(baseline.length > 1000);
   for (const section of [catalog.messages, catalog.nativeMessages]) {
@@ -55,6 +55,11 @@ test('fallback, named parameters, literal user data and plurals', () => {
   assert.equal(t('missing.key', 'Fallback {name}', {name:'x'}), 'Fallback x');
   assert.equal(count('moments.value_value_deleted', '', 1), 'Đã xóa 1 clip');
   assert.equal(count('moments.value_value_deleted', '', 2), 'Đã xóa 2 clip');
+  chooseLanguage(catalog, 'tr');
+  assert.equal(currentLanguage(), 'tr');
+  assert.equal(t('settings.record_program', 'Record {name}', { name: 'VALORANT.exe' }), 'Kaydet: VALORANT.exe');
+  assert.equal(count('moments.value_value_deleted', '', 1), '1 klip silindi');
+  assert.equal(count('moments.value_value_deleted', '', 2), '2 klip silindi');
   chooseLanguage(catalog, 'de');
   assert.equal(currentLanguage(), 'en');
   assert.equal(count('moments.value_value_deleted', '', 1), '1 clip deleted');
